@@ -6,7 +6,7 @@ namespace NexusBrowser.Native;
 /// <summary>
 /// The Task Scheduler 2.0 API (taskschd.dll), root folder, through source-generated COM interop: no schtasks.exe, no
 /// PowerShell, no `dynamic` binder, so the engine stays trimmable and Native AOT compatible. Same interfaces as the
-/// NexusApps maintenance engine (Nexus.Core/ScheduledTasks.cs).
+/// NexusSystem maintenance engine (Nexus.Core/ScheduledTasks.cs).
 /// </summary>
 internal sealed partial class WindowsTaskStore : ITaskStore
 {
