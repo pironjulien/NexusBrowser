@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.1] - 2026-11-30
+
 ### Added
 - `scripts/publish-store.ps1 -Replace`: when an earlier version is still in Google's review, cancels that review and
   sends the requested version in its place, so one review covers both. Without it the script still stops and says so.
@@ -2272,7 +2274,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...HEAD
+[2.40.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.0...v2.40.1
 [2.40.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.39.0...v2.40.0
 [2.39.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.38.1...v2.39.0
 [2.38.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.38.0...v2.38.1
