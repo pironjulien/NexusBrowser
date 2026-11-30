@@ -9,6 +9,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `scripts/publish-store.ps1 -Replace`: when an earlier version is still in Google's review, cancels that review and
   sends the requested version in its place, so one review covers both. Without it the script still stops and says so.
 
+### Changed
+- Development checks: devtools-protocol 0.0.1751165 (types only, nothing shipped).
+
+### Fixed
+- Outward-action check: the element checked is the one the extension acts on. A locator's `nth` is read as the
+  extension reads it (`"1"` and `1.0` are the second match; they were checked as the first, so a "Send" button could
+  be clicked without an accord), a negative `nth` counts from the true number of matches, and an `nth` past the 100
+  candidates the check reads is refused instead of let through unchecked.
+- Outward-action check: a locator that finds an element inside a button (the icon of "Send", by `testId`, `altText`
+  or `title`) is checked as that button; only the icon's own name was read.
+- The accord summary masks fields named like a secret (`cardnumber`, `cvv`, `otp`, `iban`, `pwd`...) even without
+  `type=password` or `autocomplete`, as page reads already do: their value was shown in clear.
+- `browser_click` and `browser_fill` without `timeout_ms` wait their documented 1200 ms for a target rendered late;
+  the outward-action check failed at once with "Element not found".
+- `browser_wait_for` reports a dialog opened while waiting (`dialogOpened`, then `browser_handle_dialog`) instead of
+  "Page not readable while waiting".
+- A `browser_fill_form` stopped on an unconfirmed field is no longer classified `not_done` / `retry_safe` (earlier
+  fields were typed).
+- Pairing: a newer pairing offer made between an extension's hello and its proof is refused; the bridge stored a key
+  derived from a secret that extension never saw, and every later connection was refused.
+- Cooperative shutdown: an extension that disconnects (or an emergency stop) during the tab-ownership probe gets the
+  "bridge kept" answer; the request was left unanswered.
+- Chrome detection: a `chrome.exe` that exits while it is being read no longer counts as the user's Chrome.
+
 ## [2.40.0] - 2026-11-28
 
 ### Added

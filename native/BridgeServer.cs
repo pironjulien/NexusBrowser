@@ -655,7 +655,7 @@ public sealed class BridgeServer : IAsyncDisposable
         byte[] sessKey = BridgeAuth.SessionKey(token, clientNonce, serverNonce, role, extensionId);
         if (auth == "pair")
         {
-            _pairing.Complete(clientNonce, serverNonce, extensionId);
+            _pairing.Complete(token, clientNonce, serverNonce, extensionId);
             var pairChannel = new BridgeAuth.Channel(sessKey, "s2c", "c2s");
             var sealedOk = pairChannel.Seal("{\"type\":\"auth_ok\"}");
             byte[] okBytes = Encoding.UTF8.GetBytes(sealedOk.ToJsonString(JsonOptions));
@@ -1198,7 +1198,9 @@ public sealed class BridgeServer : IAsyncDisposable
                     Log("INFO", $"cooperative shutdown accepted instance={_instanceId}: no command running, no agent-owned tab");
                     _shutdown.TrySetResult();
                 }
-                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)
+                // An extension that disconnects during the probe (IOException) or an emergency stop that cancels it
+                // also keeps the bridge, and says so: unanswered, the installer only saw a dropped connection.
+                catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or IOException or CommandCancelledException)
                 {
                     await SendJsonResponseAsync(stream, 409, new JsonObject { ["success"] = false, ["deferred"] = true, ["error"] = ex.Message });
                 }

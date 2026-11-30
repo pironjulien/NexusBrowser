@@ -2686,6 +2686,22 @@ test("trigger_probe.js (accord des gestes sortants) : lecture sans geste du déc
     assert.deepEqual(click.recipients, ['bob@example.com', 'eve@example.com']);
     assert.deepEqual(click.fields.map(f => [f.label, f.value || null, !!f.masked]), [['Message', 'See you tomorrow', false], ['Password', null, true]]);
     assert.ok(!JSON.stringify(click).includes('Secret!1'));
+    // Champs nommés comme un secret, sans type=password ni autocomplete : masqués comme dans les lectures de page
+    // (leur valeur partait en clair dans le résumé de l'accord) ; « cc » seul (copie d'un courriel) reste lisible.
+    const pay = richDom((h) => [h('form', {id: 'pay'},
+        h('label', {for: 'n'}, 'Card number'), h('input', {id: 'n', type: 'text', name: 'cardnumber'}),
+        h('label', {for: 'c'}, 'Code'), h('input', {id: 'c', name: 'cvv'}),
+        h('label', {for: 'o'}, 'SMS'), h('input', {id: 'otp', name: 'x'}),
+        h('label', {for: 'i'}, 'Account'), h('input', {id: 'i', name: 'iban'}),
+        h('label', {for: 'cc'}, 'Copy'), h('input', {id: 'cc', name: 'cc'}),
+        h('button', {id: 'pay-now', type: 'submit'}, 'Pay'))]);
+    const secrets = {n: '4111111111111111', c: '737', otp: '845512', i: 'FR7630006000011234567890189'};
+    for (const [id, value] of Object.entries(secrets)) pay.byId(id).value = value;
+    pay.byId('cc').value = 'team@example.com';
+    const paying = probeIn(pay)({selector: '#pay-now'});
+    assert.equal(paying.fields.filter(f => f.masked).length, 4, JSON.stringify(paying.fields));
+    for (const value of Object.values(secrets)) assert.ok(!JSON.stringify(paying).includes(value), value);
+    assert.ok(JSON.stringify(paying).includes('team@example.com'));
     assert.equal(probe({mark: 7}).label, 'Send');
     assert.equal(probe({text: 'Pricing'}).label, 'Pricing');
     assert.equal(probe({id: 'send', tag: 'button'}).label, 'Send');  // candidat de l'action find

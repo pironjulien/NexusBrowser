@@ -102,6 +102,30 @@ public sealed class BridgeShutdownTests : IDisposable
     }
 
     [Fact]
+    public async Task AnExtensionThatDisconnectsDuringTheOwnershipProbeStillGetsTheBridgeKeptAnswer()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        using var ws = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(ws, token, "native", "service_worker");
+        // The extension goes away as soon as the probe reaches it (Chrome closing, service worker reloaded).
+        var leaves = Task.Run(async () => { await FakeExtension.ReceiveAsync(ws, TestContext.Current.CancellationToken); ws.Abort(); }, TestContext.Current.CancellationToken);
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Add(BridgeSecurity.TokenHeader, token);
+        string url = $"http://127.0.0.1:{bridge.HttpPort}";
+        var state = JsonNode.Parse(await http.GetStringAsync(url + "/api/status", TestContext.Current.CancellationToken))!;
+        using var body = new StringContent(new JsonObject { ["pid"] = Environment.ProcessId, ["instance_id"] = state["instance_id"]!.ToString() }.ToJsonString(), Encoding.UTF8, "application/json");
+        using var kept = await http.PostAsync(url + "/api/shutdown", body, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, kept.StatusCode);
+        var answer = JsonNode.Parse(await kept.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!;
+        Assert.True((bool)answer["deferred"]!);
+        Assert.False(bridge.ShutdownRequested.IsCompleted);
+        await leaves;
+    }
+
+    [Fact]
     public void InstallerNeverTerminatesAnExistingBridgeOrDaemon()
     {
         string install = File.ReadAllText(Repo.File("native", "Installer.cs")) + File.ReadAllText(Repo.File("get.ps1")) + File.ReadAllText(Repo.File("install.ps1"));

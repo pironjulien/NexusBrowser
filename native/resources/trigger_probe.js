@@ -44,9 +44,24 @@ function triggerProbe(spec) {
     const editable = (n) => isTextInput(n) || tag(n) === "TEXTAREA" || tag(n) === "SELECT" || !!(n && n.isContentEditable)
         || ["textbox", "searchbox", "combobox"].includes(roleOf(n));
     const isField = (n) => !!n && editable(n) && !activating(n);
+    // Même règle que les lectures de page (locator_kit.js, sensitiveName) : un champ nommé comme un secret (cardnumber,
+    // cvv, otp, iban, pwd...) est masqué aussi sans type=password ni autocomplete, sinon sa valeur partait en clair
+    // dans le résumé de l'accord.
+    const SENSITIVE_NAME = /passw|pwd|passcode|mot.?de.?passe|mdp/i;
+    const SENSITIVE_WORDS = new Set(["cvc", "cvv", "cvv2", "csc", "cvn", "ccv", "otp", "totp", "hotp", "pin", "iban",
+        "pincode", "otpcode", "cardnumber", "cardnum", "cardno", "ccnumber", "ccnum", "ccno", "creditcard",
+        "securitycode", "cardcode", "cardcvc", "cardcvv", "cardcsc", "cccsc", "cccvc", "cccvv"]);
+    const sensitiveName = (text) => {
+        const raw = String(text || "");
+        if (SENSITIVE_NAME.test(raw)) return true;
+        const words = raw.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+            .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        return words.some((w, i) => SENSITIVE_WORDS.has(w) || (i > 0 && SENSITIVE_WORDS.has(words[i - 1] + w)));
+    };
     const sensitive = (n) => {
         const ac = String(attr(n, "autocomplete") || "").toLowerCase();
-        return typeOf(n) === "password" || /one-time-code|cc-|password/.test(ac);
+        if (typeOf(n) === "password" || /one-time-code|cc-|password/.test(ac)) return true;
+        return (tag(n) === "INPUT" || tag(n) === "TEXTAREA") && sensitiveName(String(attr(n, "name") || "") + " " + String(attr(n, "id") || ""));
     };
     // Texte rendu : shadow roots et contenu distribué dans les <slot> compris (innerText s'arrête à l'hôte).
     const SKIP_TEXT = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);

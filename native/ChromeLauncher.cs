@@ -73,7 +73,7 @@ internal sealed class ChromeLauncher
                 try
                 {
                     running = running || !process.HasExited && process.SessionId == session &&
-                        IsUserBrowser(EngineProcesses.Read(process.Id).CommandLine, defaultProfile);
+                        IsUserBrowser(EngineProcesses.Read(process.Id), defaultProfile);
                 }
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { /* exited or inaccessible: not ours */ }
         return running;
@@ -88,6 +88,10 @@ internal sealed class ChromeLauncher
     /// utility processes carry --type=), not headless, on the default user data folder (no --user-data-dir, or that
     /// very folder). An unreadable command line (null) counts as the user's, as before: never "closed" by doubt.
     /// </summary>
+    internal static bool IsUserBrowser((bool Exited, string? Image, string? CommandLine) read, string defaultUserDataDir) =>
+        // A process gone between the listing and the read is no Chrome at all: its null command line is not "unreadable".
+        !read.Exited && IsUserBrowser(read.CommandLine, defaultUserDataDir);
+
     internal static bool IsUserBrowser(string? commandLine, string defaultUserDataDir)
     {
         if (commandLine is null) return true;

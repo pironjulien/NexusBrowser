@@ -99,7 +99,13 @@ public sealed class BridgeAuthTests : IDisposable
         string secret = (string)offer["secret"]!;
         Assert.Equal(43, secret.Length);
         Assert.Equal(secret, store.PendingSecret());
-        string derived = store.Complete(c, s, ExtensionId);
+        // A newer offer made between the hello and the proof replaces the secret the extension proved: refused, never
+        // completed with a key derived from a secret that extension never saw.
+        string newer = (string)store.Offer()["secret"]!;
+        Assert.Throws<AuthException>(() => store.Complete(secret, c, s, ExtensionId));
+        Assert.Throws<AuthException>(() => store.KeyFor(ExtensionId));
+        secret = newer;
+        string derived = store.Complete(secret, c, s, ExtensionId);
         Assert.Equal(PairingStore.PairedKey(secret, c, s, ExtensionId), derived);
         Assert.Equal(derived, store.KeyFor(ExtensionId));
         // The paired key survives a reload from disk.

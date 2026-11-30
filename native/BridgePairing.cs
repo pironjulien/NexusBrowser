@@ -88,11 +88,15 @@ public sealed class PairingStore
         }
     }
 
-    public string Complete(string clientNonce, string serverNonce, string extensionId)
+    /// <summary>Ends the pairing with the secret the extension proved. A newer offer made between the hello and the
+    /// proof replaced it: refused, or the bridge would store a key derived from a secret the extension never saw
+    /// (auth_ok, then every paired connection refused).</summary>
+    public string Complete(string secret, string clientNonce, string serverNonce, string extensionId)
     {
         lock (_lock)
         {
-            string secret = PendingSecret();
+            if (!BridgeAuth.Same(PendingSecret(), secret))
+                throw new AuthException("pairing replaced by a newer one: use the latest pairing page");
             string key = PairedKey(secret, clientNonce, serverNonce, extensionId);
             _offer = null;
             var keys = ReadLocked();

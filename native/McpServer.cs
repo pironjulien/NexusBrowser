@@ -1676,7 +1676,10 @@ public sealed partial class McpServer : IDisposable
         string typed = "";
         bool focusOk = false;
         var target = Targeting(args);
+        // The check waits for the target as long as the gesture itself would (default 1200 ms of browser_click and
+        // browser_fill): without it, an element rendered 300 ms later failed at once with "Element not found".
         if (args["timeout_ms"] is not null) target["timeoutMs"] = args["timeout_ms"]!.DeepClone();
+        else if (name is "browser_click" or "browser_fill") target["timeoutMs"] = 1200;
         switch (name)
         {
             case "browser_click":
@@ -1823,10 +1826,23 @@ public sealed partial class McpServer : IDisposable
         if (found?["candidates"] is not JsonArray candidates) throw UnreadableTrigger("unexpected answer to find");
         var available = candidates.OfType<JsonObject>().ToArray();
         if (available.Length == 0) return [new JsonObject { ["notFound"] = true, ["reason"] = "No element matches the locator" }];
-        int index = TryGetInt(locator, "nth") ?? 0;
-        if (index < 0) index += available.Length;
-        if ((!locator.ContainsKey("nth") && available.Length > 1) || index < 0 || index >= available.Length)
-            return [new JsonObject { ["success"] = true, ["ambiguous"] = true }];
+        // The element checked here must be the one the extension will act on: nth read as it reads it (a number or a
+        // string of digits; 1.0 and "1" are 1), a negative nth counted from the true total, never from the 100
+        // candidates returned. An nth this check cannot follow is refused, not let through unchecked.
+        int total = Math.Max(TryGetInt(found, "count") ?? available.Length, available.Length);
+        int index = 0;
+        bool hasNth = locator["nth"] is not null;
+        if (hasNth)
+        {
+            double asked = locator["nth"] is JsonValue nth && nth.GetValueKind() == JsonValueKind.Number ? Number(nth)
+                : double.TryParse(GetString(locator, "nth"), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out double parsed) ? parsed : double.NaN;
+            if (!double.IsInteger(asked) || Math.Abs(asked) > int.MaxValue) throw UnreadableTrigger("nth is not a whole number");
+            index = (int)asked;
+        }
+        if (index < 0) index += total;
+        if ((!hasNth && total > 1) || index < 0 || index >= total)
+            return [new JsonObject { ["success"] = true, ["ambiguous"] = true }]; // the extension refuses these itself
+        if (index >= available.Length) throw UnreadableTrigger($"nth points past the first {available.Length} matches: narrow the locator");
         var candidate = available[index];
         string role = (GetString(candidate, "role") ?? "").ToLowerInvariant(), tag = (GetString(candidate, "tag") ?? "").ToLowerInvariant();
         bool clickable = new[] { "button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch", "treeitem" }.Contains(role) || tag is "button" or "a" or "summary";
@@ -1848,6 +1864,12 @@ public sealed partial class McpServer : IDisposable
             {
                 foreach (var key in new[] { "form", "submits", "fields", "recipients", "attachments", "tabUrl", "tabTitle" }) data[key] = form[key]?.DeepClone();
                 data["formUnknown"] = false;
+                // The candidate can be an inner element (the icon of a "Send" button, found by testId or altText): the
+                // click lands on the control around it, whose label the probe read. Both labels are checked.
+                if (GetBool(form, "clickable", false) && GetString(form, "label") is { Length: > 0 } around && around != GetString(data, "label"))
+                {
+                    data["alsoLabels"] = new JsonArray(Strings(form["alsoLabels"]).Append(around).Select(l => (JsonNode?)JsonValue.Create(l)).ToArray());
+                }
             }
         }
         if (GetBool(data, "formUnknown", false))
@@ -2208,7 +2230,7 @@ public sealed partial class McpServer : IDisposable
                 if (!verified)
                 {
                     await Final(true);
-                    return Failed($"Field {step.Name}: value not confirmed (refused or reset by the page)");
+                    return Failed($"Field {step.Name}: value not confirmed (rejected or reset by the page)");
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2258,6 +2280,8 @@ public sealed partial class McpServer : IDisposable
                     ["tab_id"] = tabId,
                 };
                 var found = await CallBridgeRawAsync("find", findParams, Math.Min(20.0, Math.Max(5.0, left + 2.0)), identity, pid, ct) as JsonObject;
+                // A dialog opened while waiting blocks the page: said as such (browser_handle_dialog), like every read.
+                if (found is not null && GetBool(found, "dialogOpened", false)) return PageEnvelope(found, identity, findParams);
                 if (found is null || TryGetInt(found, "count") is not { } count)
                     return ErrorJson("Page not readable while waiting");
 

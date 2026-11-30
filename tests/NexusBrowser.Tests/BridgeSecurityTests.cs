@@ -114,6 +114,9 @@ public sealed class ChromeLauncherTests
         Assert.True(ChromeLauncher.IsUserBrowser(exe + " --profile-directory=Default", profile));
         Assert.True(ChromeLauncher.IsUserBrowser(exe + " --user-data-dir=\"" + profile.ToUpperInvariant() + "\"", profile));
         Assert.True(ChromeLauncher.IsUserBrowser(null, profile)); // unreadable: never "closed" by doubt
+        Assert.True(ChromeLauncher.IsUserBrowser((Exited: false, Image: null, CommandLine: null), profile));
+        // A process gone between the listing and the read (a headless Chrome ending) is not the user's Chrome.
+        Assert.False(ChromeLauncher.IsUserBrowser((Exited: true, Image: null, CommandLine: null), profile));
     }
 
     [Fact]

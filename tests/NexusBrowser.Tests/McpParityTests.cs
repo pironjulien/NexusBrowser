@@ -236,6 +236,95 @@ public sealed partial class McpParityTests
         var result = await session.CallAsync("browser_fill_form", Args("""{"tab_id":7,"fields":[{"mark":1,"value":"a"},{"mark":2,"value":"b"}]}"""));
         Assert.True((bool)result["isError"]!);
         Assert.Equal(1, session.Actions.Count(a => a == "fill"));
+        // The first field was typed: never "nothing reached the page, resend".
+        Assert.NotEqual("not_done", (string?)Payload(result)["outcome"]);
+        Assert.NotEqual(true, (bool?)Payload(result)["retry_safe"]);
+    }
+
+    private static JsonObject Button(string name) => new() { ["role"] = "button", ["tag"] = "button", ["name"] = name };
+
+    private static JsonObject PageOnly() => new()
+    {
+        ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["tabUrl"] = "https://example.test/", ["tabTitle"] = "Example" } },
+    };
+
+    [Theory]
+    [InlineData("\"1\"")] // the extension reads nth with parseInt: "1" and 1.0 are the second match
+    [InlineData("1.0")]
+    [InlineData("-1")]
+    public async Task TheCheckedCandidateIsTheOneTheExtensionActsOn(string nth)
+    {
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "find" => new JsonObject { ["count"] = 2, ["candidates"] = new JsonArray(Button("Save draft"), Button("Send")) },
+            "cdp-send" => PageOnly(),
+            _ => new JsonObject(),
+        });
+        var result = await session.CallAsync("browser_click", Args("""{"tab_id":7,"locator":{"role":"button","nth":""" + nth + "}}"));
+        Accord(result);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
+    [Theory]
+    [InlineData("-1")]   // counted from the 150 real matches, not from the 100 candidates returned
+    [InlineData("120")]
+    [InlineData("\"second\"")]
+    public async Task AnNthTheCheckCannotFollowIsRefusedNotLetThrough(string nth)
+    {
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "find" => new JsonObject { ["count"] = 150, ["candidates"] = new JsonArray(Enumerable.Range(0, 100).Select(i => (JsonNode)Button("Row " + i)).ToArray()) },
+            "cdp-send" => PageOnly(),
+            _ => new JsonObject(),
+        });
+        var result = await session.CallAsync("browser_click", Args("""{"tab_id":7,"locator":{"role":"button","nth":""" + nth + "}}"));
+        Assert.True((bool)result["isError"]!, result.ToJsonString());
+        Assert.Contains("Outward-action check", (string)Payload(result)["error"]!);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
+    [Fact]
+    public async Task ALocatorOnTheIconInsideASendButtonIsCheckedAsThatButton()
+    {
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "find" => new JsonObject { ["count"] = 1, ["candidates"] = new JsonArray(new JsonObject
+            {
+                ["role"] = "img", ["tag"] = "img", ["name"] = "arrow",
+                ["box"] = new JsonObject { ["x"] = 10, ["y"] = 10, ["width"] = 16, ["height"] = 16 },
+            }) },
+            "cdp-send" => Trigger("Send"),
+            _ => new JsonObject(),
+        });
+        var result = await session.CallAsync("browser_click", Args("""{"tab_id":7,"locator":{"testId":"send-icon"}}"""));
+        Accord(result);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
+    [Fact]
+    public async Task AClickWithoutTimeoutWaitsItsDefaultForATargetRenderedLate()
+    {
+        int probes = 0;
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "cdp-send" => new JsonObject { ["result"] = new JsonObject { ["value"] = Interlocked.Increment(ref probes) == 1
+                ? new JsonObject { ["notFound"] = true, ["reason"] = "No element matches" }
+                : new JsonObject { ["success"] = true, ["label"] = "Next", ["clickable"] = true } } },
+            _ => new JsonObject { ["method"] = "cdp" },
+        });
+        var result = await session.CallAsync("browser_click", Args("""{"tab_id":7,"selector":"#next"}"""));
+        Assert.False((bool)result["isError"]!, result.ToJsonString());
+        Assert.Contains("click", session.Actions);
+    }
+
+    [Fact]
+    public async Task WaitForReportsADialogOpenedWhileWaiting()
+    {
+        using var session = new EngineSession((_, _) => new JsonObject { ["dialogOpened"] = true, ["message"] = "An alert is open: use browser_handle_dialog." });
+        var result = await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":500}"""));
+        var answer = Payload(result);
+        Assert.True((bool?)answer["dialogOpened"], answer.ToJsonString());
+        Assert.Contains("browser_handle_dialog", (string)answer["error"]!);
     }
 
     [Fact]
