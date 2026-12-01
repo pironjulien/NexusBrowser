@@ -36,7 +36,9 @@ Do not create a question card just to report progress.
   `browser_network_response` and `browser_logs` writes the payload there and answers only its path, size and an
   excerpt. `json_path="$.data.items[*].id"` returns one part of a JSON response body (secrets already masked).
   `browser_logs(level="error", since_ms=..., limit=...)` filters the console; call stacks only with
-  `include_stack=True`.
+  `include_stack=True`. A tool failure you cannot explain (timeout, refusal, bridge down):
+  `browser_logs(scope="tool", level="error")`, no tab needed, reads NexusBrowser's own logs (your journal,
+  `bridge.log`, `engine.log`, `install.log`).
 - `browser_scroll(tab_id, selector=... | mark=N | locator=...)` scrolls the panel holding that element (a mail list,
   a chat); without a target, the page, or its largest scrollable panel when the page itself does not scroll (Gmail,
   Slack, Sheets). `at_end=True`: nothing more in that direction.

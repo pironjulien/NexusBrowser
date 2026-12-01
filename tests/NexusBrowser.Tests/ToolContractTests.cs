@@ -547,7 +547,7 @@ public sealed partial class ToolContractTests
     }
 }
 
-/// <summary>The journal keeps the kind of a thrown failure, not "exception" (process environment: its own journal).</summary>
+/// <summary>The journal keeps the type and cleaned start of a thrown failure, not "exception" (process environment: its own journal).</summary>
 [Collection(ProcessEnvironmentCollection.Name)]
 public sealed class JournalFailureTests : IDisposable
 {
@@ -574,6 +574,6 @@ public sealed class JournalFailureTests : IDisposable
         string file = Assert.Single(Directory.GetFiles(Path.Join(_dir.Path, "journal", "browser", "codex"), "*.jsonl"));
         var line = File.ReadAllLines(file).Select(l => (JsonObject)JsonNode.Parse(l)!).Single(l => (string?)l["action"] == "screenshot");
         Assert.Equal("✗", (string?)line["issue"]);
-        Assert.Equal("timeout", (string?)line["erreur"]);
+        Assert.Equal("InvalidOperationException: Command … timed out after 20s.", (string?)line["erreur"]);
     }
 }

@@ -354,7 +354,9 @@ its model provider under its own privacy policy.
 - **Where it goes**: tool results are returned to the AI client you connected (Antigravity, Claude, Codex…), which
   may send them to its model provider under its own privacy policy.
 - **What it stores**, under `~/.nexus/nexus-browser/`: the bridge token, `bridge.log`
-  (connection and emergency-stop events, rotated at 1 MB, three backups), `install.log`, screenshots (at most 50,
+  (connection, emergency-stop and command-timeout events, and the failures the extension set aside: where, error
+  type and a cleaned message, never an address or a value; rotated at 1 MB, three backups), `install.log`,
+  `engine.log` (the engine's fatal errors), screenshots (at most 50,
   each kept under 24 hours) and the exports you ask for. The extension keeps tab ownership in Chrome's local
   storage, cleared when Chrome starts.
 - **Gmail unread counter (off by default)**: a box in the toolbar popup, for the
@@ -367,9 +369,11 @@ its model provider under its own privacy policy.
   without the counter (`scripts/store-package.ps1 -WithoutGmailCounter`) drops it.
 - **Journal**, under `~\.nexus\journal\browser\<agent>\<YYYY-MM>.jsonl` (or `NEXUS_JOURNAL_HOME`), shared
   format of the Nexus tools: one line per tool call with the calling AI, the action, the outcome, the duration, the
-  technique, the registrable domain of the tab (`google.com`, never the address) and an error category from a fixed
-  list. Never page text, typed value, title or image. Nothing is sent anywhere; months are kept until you delete
-  them: delete the `browser` folder (or single month files) at any time.
+  technique, the registrable domain of the tab (`google.com`, never the address) and the error's type and start,
+  cleaned (no address, path, quoted text or token, 80 characters at most); an AI other than the three is written
+  under `unknown`. Never page text, typed value, title or image. Nothing is sent anywhere; months are kept until you
+  delete them: delete the `browser` folder (or single month files) at any time. `browser_logs(scope="tool")` lets
+  the AI read these logs itself (its own journal, `bridge.log`, `engine.log`, `install.log`) to find a failure.
 - **Removing it**: remove the extension from Chrome, delete the scheduled tasks `NexusBrowser Bridge`,
   `NexusBrowser MCP` and `NexusBrowser Update` (`Nexus Browser ...` before 2.35.12; both at once:
   `Get-ScheduledTask -TaskName 'Nexus*Browser *' | Unregister-ScheduledTask`) and the

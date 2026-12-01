@@ -1045,8 +1045,9 @@ public sealed partial class McpServer : IDisposable
             // done and the answer says so (outcome not_done), but the host does not show it as a failed call.
             bool isError = failed && parsedAnswer?["accord_required"]?.GetValue<bool>() != true;
 
-            if (name != "browser_batch")
-                WriteJournalLine(name, args, parsedAnswer, failed: false, started, appel, identity);
+            // browser_batch too: its steps have their own lines, and its own line says where it stopped (an invalid or
+            // nested step never reaches a step line).
+            WriteJournalLine(name, args, parsedAnswer, failed: false, started, appel, identity);
 
             var callResult = new JsonObject
             {
@@ -1071,8 +1072,7 @@ public sealed partial class McpServer : IDisposable
         catch (Exception ex) when (Boundary.Recoverable(ex))
         {
             // Deliberate boundary: any tool failure is journaled and returned as a tool error
-            if (name != "browser_batch")
-                WriteJournalLine(name, args, null, failed: true, started, appel, identity, ex.Message);
+            WriteJournalLine(name, args, null, failed: true, started, appel, identity, ex);
 
             var errPayload = new JsonObject
             {
@@ -1101,10 +1101,15 @@ public sealed partial class McpServer : IDisposable
         double started,
         string appel,
         (string Agent, string Id) identity,
-        string? exceptionMessage = null)
+        Exception? exception = null)
     {
         try
         {
+            if (name == "browser_batch")
+            {
+                WriteBatchJournalLine(arguments, answer, failed, started, appel, identity, exception);
+                return;
+            }
             int? tabId = TryGetInt(arguments, "tab_id");
             var data = answer?["data"] as JsonObject;
             string? url = data is null ? null : GetString(data, "url") ?? GetString(data, "pendingUrl");
@@ -1131,8 +1136,9 @@ public sealed partial class McpServer : IDisposable
                 ["issue"] = Journal.Issue(answer, failed),
                 ["ms"] = (int)Math.Round((EmergencyStop.NowMonotonic() - started) * 1000.0),
                 ["premier_plan"] = name == "browser_select_tab" && GetBool(arguments, "focus_window", false),
-                // A thrown failure is classified by its own message (timeout, bridge unavailable...), like an error answer.
-                ["erreur"] = Journal.ErreurPropre(failed ? exceptionMessage : rawError) is { } ep ? JsonValue.Create(ep) : (failed ? "exception" : null),
+                // A thrown failure keeps its exception type and the start of its cleaned message, like an error answer.
+                ["erreur"] = (failed ? Journal.ErreurPropre(exception?.Message, exception?.GetType().Name ?? "Exception") : Journal.ErreurPropre(rawError))
+                    is { } ep ? JsonValue.Create(ep) : null,
             };
             Journal.Ecrire(identity.Agent, ligne);
         }
@@ -1140,6 +1146,55 @@ public sealed partial class McpServer : IDisposable
         {
             // Deliberate boundary: never fail a tool call on a journal write
         }
+    }
+
+    /// <summary>
+    /// The line of a browser_batch call (action "batch"), beside its steps' lines (same appel): its whole duration, and
+    /// when it stopped, the step that stopped it ("step N tool: cause"), invalid and nested steps included.
+    /// </summary>
+    private void WriteBatchJournalLine(
+        JsonObject arguments,
+        JsonObject? answer,
+        bool failed,
+        double started,
+        string appel,
+        (string Agent, string Id) identity,
+        Exception? exception)
+    {
+        int? tabId = TryGetInt(arguments, "tab_id");
+        string? appDomain = tabId.HasValue && _tabDomains.TryGetValue((identity.Id, tabId.Value), out var d) ? d : null;
+        string issue = Journal.Issue(answer, failed);
+        string? erreur;
+        if (failed)
+            erreur = Journal.ErreurPropre(exception?.Message, exception?.GetType().Name ?? "Exception");
+        else if (answer is not null && GetString(answer, "status") == "error" && TryGetInt(answer, "stopped_at") is int stoppedAt)
+        {
+            var step = (answer["steps"] as JsonArray)?.ElementAtOrDefault(stoppedAt) as JsonObject;
+            var stepResult = step?["result"] as JsonObject;
+            string tool = GetString(step ?? new JsonObject(), "tool") is { Length: > 0 } t ? Journal.Nettoyer(t, 40) : "?";
+            if (tool.StartsWith("browser_", StringComparison.Ordinal)) tool = tool["browser_".Length..];
+            string cause = Journal.ErreurPropre(stepResult is null ? null : GetString(stepResult, "error")) ?? "error";
+            erreur = $"step {stoppedAt} {tool}: {cause}";
+            if (erreur.Length > Journal.ErreurChars) erreur = erreur[..Journal.ErreurChars].TrimEnd();
+            if (stepResult is not null) issue = Journal.Issue(stepResult, false);
+        }
+        else
+            erreur = answer is null ? null : Journal.ErreurPropre(GetString(answer, "error"));
+
+        Journal.Ecrire(identity.Agent, new JsonObject
+        {
+            ["ts"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+            ["outil"] = BridgeSecurity.Version,
+            ["appel"] = appel,
+            ["app"] = appDomain != null ? JsonValue.Create(appDomain) : null,
+            ["cadre"] = null,
+            ["action"] = "batch",
+            ["technique"] = null,
+            ["issue"] = issue,
+            ["ms"] = (int)Math.Round((EmergencyStop.NowMonotonic() - started) * 1000.0),
+            ["premier_plan"] = false,
+            ["erreur"] = erreur is not null ? JsonValue.Create(erreur) : null,
+        });
     }
 
     private async Task<string> ExecuteToolAsync(
@@ -1494,6 +1549,9 @@ public sealed partial class McpServer : IDisposable
             }
 
             case "browser_logs":
+                // scope "tool": NexusBrowser's own logs, read from disk without a tab, the bridge or the extension.
+                if (GetString(args, "scope") == "tool")
+                    return ToolLogs.Answer(identity.Agent, args);
                 return await CallBridgeFormattedAsync("logs", RequireTabParams(args), 20.0, identity, pid, ct: ct);
 
             case "browser_screenshot":

@@ -5,7 +5,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.4] - 2026-12-01
+
+### Added
+- `browser_logs(scope="tool")` reads NexusBrowser's own logs without a tab, even when the bridge or the extension is
+  down: the calling agent's shared journal (this month and the last), `bridge.log`, `engine.log` and `install.log`,
+  merged by time, each entry with its source and level; `level="error"` keeps failures only, `since_ms` and `limit`
+  (50 by default, at most 500) bound it, `output_path` writes it to a file. Each file is read from its last 256 KB.
+
 ### Fixed
+- The shared journal's `erreur` field keeps the exception type and the start of the cleaned message (an address,
+  a file path, an e-mail address, quoted text and long tokens removed, 80 characters at most) instead of one of 17
+  categories, where "error" took everything the patterns missed.
+- A tool call from an agent other than Claude, Codex and Antigravity is journaled under `unknown` instead of being
+  dropped without a trace.
+- `browser_batch` has its own journal line (action `batch`, same `appel` as its steps): its duration, and when it
+  stops, the step that stopped it (`step N tool: cause`), invalid and nested steps included, which had no line at all.
+- A command's timeout at the bridge, whether the extension never took it or never answered it, is written to
+  `bridge.log` (action, agent, extension, delay; never its parameters).
+- The failures the extension sets aside (tab closed meanwhile, debugger detached...) are kept in a ring of the last
+  200, brought to the engine by the keepalive and written to `bridge.log` (where, error type, cleaned message, count,
+  extension version); they were only traced in the service worker's DevTools console (extension 2.40.4).
 - A tab the user opens themselves (Ctrl+T, the New Tab button, Alt+Enter in the address bar) while an agent's tab is
   in front no longer goes to that agent, which could then drive or close it: Chrome gives such a tab the active tab as
   its opener. A tab is now the agent's only when its page opened it (a `target=_blank` link, `window.open`).
@@ -2328,7 +2348,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...HEAD
+[2.40.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...v2.40.4
 [2.40.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...v2.40.3
 [2.40.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...v2.40.2
 [2.40.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.0...v2.40.1

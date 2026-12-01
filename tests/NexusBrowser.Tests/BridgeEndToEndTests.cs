@@ -271,6 +271,76 @@ public sealed class BridgeEndToEndTests : IDisposable
         await extension;
     }
 
+    private static async Task<string> LogLineAsync(string logFile, string marker)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        for (int i = 0; i < 100; i++)
+        {
+            if (File.Exists(logFile))
+            {
+                using var stream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                string text = await new StreamReader(stream).ReadToEndAsync(ct);
+                if (text.Contains(marker, StringComparison.Ordinal)) return text;
+            }
+            await Task.Delay(100, ct);
+        }
+        Assert.Fail($"bridge.log has no line with {marker}");
+        return "";
+    }
+
+    [Fact]
+    public async Task ACommandTimeoutIsWrittenToBridgeLogWithoutItsParameters()
+    {
+        string logFile = _dir["bridge.log"];
+        await using var bridge = new BridgeServer(port: 0, httpPort: 0, tokenFile: _tokenFile, logFile: logFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        using var http = Http();
+        using var workerWs = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(workerWs, _token, "native", "service_worker");
+        // The extension takes the command and never answers.
+        var answer = await CommandAsync(http, bridge.HttpPort, "navigate", new JsonObject { ["tab_id"] = 42, ["url"] = "https://example.com/private?q=secret-term" }, "Claude", "claude-session1", timeout: 1);
+        Assert.False((bool)answer["success"]!);
+        Assert.Contains("timed out", (string?)answer["error"]);
+        string log = await LogLineAsync(logFile, "Command timeout:");
+        string line = log.Split('\n').Single(l => l.Contains("Command timeout:", StringComparison.Ordinal));
+        Assert.Contains(" WARNING ", line, StringComparison.Ordinal);
+        Assert.Contains("action=navigate agent=Claude", line, StringComparison.Ordinal);
+        Assert.Contains("no answer", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-term", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("example.com", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FailuresTheExtensionSetAsideReachBridgeLogCleaned()
+    {
+        string logFile = _dir["bridge.log"];
+        await using var bridge = new BridgeServer(port: 0, httpPort: 0, tokenFile: _tokenFile, logFile: logFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        var ct = TestContext.Current.CancellationToken;
+        using var workerWs = await FakeExtension.ConnectAsync(bridge.WsPort);
+        var (_, _, channel) = await FakeExtension.HandshakeAsync(workerWs, _token, "native", "service_worker");
+        var keepalive = new JsonObject
+        {
+            ["event"] = "keepalive",
+            ["timestamp"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            ["version"] = "2.40.4",
+            ["swallowed"] = new JsonArray(
+                new JsonObject { ["at"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ["where"] = "debugger detach", ["type"] = "Error", ["error"] = "Debugger is not attached to the tab with id: 7.", ["count"] = 3 },
+                // An older or foreign extension sending raw text: cleaned by the engine too.
+                new JsonObject { ["where"] = "tab address", ["error"] = "Cannot access https://bank.example/a?token=abc and \"typed value\"" }),
+        };
+        await FakeExtension.SendAsync(workerWs, channel.Seal(keepalive.ToJsonString()), ct);
+        string log = await LogLineAsync(logFile, "where=tab address");
+        var lines = log.Split('\n').Where(l => l.Contains("Extension set aside:", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.All(lines, l => Assert.Contains(" WARNING ", l, StringComparison.Ordinal));
+        Assert.Contains("version=2.40.4", lines[0], StringComparison.Ordinal);
+        Assert.Contains("where=debugger detach error=Error: Debugger is not attached to the tab with id: 7. (x3)", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("bank.example", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("token=abc", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("typed value", log, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task UploadFromASecretsFolderIsRefusedBeforeReachingTheExtension()
     {

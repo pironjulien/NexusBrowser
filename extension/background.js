@@ -13,9 +13,52 @@ if (typeof importScripts === "function") importScripts("export_kit.js");
  * absent, page gone): the command goes on without it. Traced at debug level (DevTools, "Verbose" level) so a real
  * problem stays visible when looking for it, never shown to the agent. Code serialized into pages cannot call it:
  * its catch blocks say why the failure is harmless instead.
+ * Also kept in a bounded ring (the last SWALLOWED_KEPT, a repeat counted on the previous entry) that the next
+ * keepalive brings to the engine, which writes it to bridge.log: where, error type and a cleaned message only.
  */
+const SWALLOWED_KEPT = 200;
+let swallowedRing = [];
+let swallowedSeq = 0;
+let swallowedSentSeq = 0;
+
+/** Error text safe for a log: first line, no address, path, e-mail, quoted text (page text, a value) or long token. */
+function cleanLogText(text, max) {
+    let t = String(text ?? "").trim().split(/\r?\n/)[0];
+    t = t.replace(/\b[a-z][a-z0-9+.\-]{1,15}:\/\/[^\s"'<>]*|\bwww\.[^\s"'<>]+/gi, "<url>")
+        .replace(/\b[a-z]:[\\/][^\s"'<>]*|\\\\[^\s"'<>]+/gi, "<path>")
+        .replace(/[^\s@'"]+@[^\s@'"]+\.[a-z]{2,}/gi, "<email>")
+        .replace(/"[^"]*"|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|`[^`]*`|“[^”]*”|‘[^’]*’|«[^»]*»/gu, "…")
+        .replace(/(?:["`“‘«]|(?<![\p{L}\p{N}])').*$/u, "…")
+        .replace(/[A-Za-z0-9_\-+/=]{24,}/g, "…")
+        .replace(/\s+/g, " ").trim();
+    return t.length > max ? t.slice(0, max) + "…" : t;
+}
+
 function swallowed(where, error) {
     console.debug(`[NexusBrowser] ${where}: ${error?.message || error}`);
+    try {
+        const type = typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(error.name) ? error.name : null;
+        const entry = { where: cleanLogText(where, 80), type, error: cleanLogText(error?.message ?? error, 160) };
+        const last = swallowedRing[swallowedRing.length - 1];
+        if (last && last.seq > swallowedSentSeq && last.where === entry.where && last.type === entry.type && last.error === entry.error) {
+            last.count++;
+            last.at = Date.now();
+            return;
+        }
+        swallowedRing.push({ seq: ++swallowedSeq, at: Date.now(), count: 1, ...entry });
+        if (swallowedRing.length > SWALLOWED_KEPT) swallowedRing.splice(0, swallowedRing.length - SWALLOWED_KEPT);
+    } catch (_) { /* the trace itself must never throw from a catch block */ }
+}
+
+/** The keepalive sent to the bridge, with the failures set aside since the last one (then counted as sent). */
+function keepaliveMessage() {
+    const message = { event: "keepalive", timestamp: Date.now(), version: chrome.runtime?.getManifest?.()?.version || null };
+    const fresh = swallowedRing.filter((e) => e.seq > swallowedSentSeq);
+    if (fresh.length) {
+        message.swallowed = fresh.map(({ at, where, type, error, count }) => ({ at, where, type, error, count }));
+        swallowedSentSeq = fresh[fresh.length - 1].seq;
+    }
+    return message;
 }
 
 // Fonctions du code RÉELLEMENT chargé, annoncées par ping : la validation réelle les compare à cette même liste lue
@@ -33,7 +76,7 @@ const AGY_FEATURES = [
     "history-navigation-cdp", "full-page-capture", "opener-tabs-webnav",
     "installer-reload", "tab-list-redaction", "download-ownership", "gmail-counter", "wait-load-navigation",
     "map-field-labels", "bridge-pairing", "scroll-panel", "bridge-watch", "reload-drain",
-    "page-errors"
+    "page-errors", "set-aside-log"
 ];
 
 let attachedDebuggers = new Set();
@@ -563,7 +606,7 @@ function openBridgeLink(auth) {
                 if (keepaliveInterval) clearInterval(keepaliveInterval);
                 let tours = 0;
                 keepaliveInterval = setInterval(() => {
-                    if (bridgeLink && bridgeLink.ready) bridgeLink.send({ event: "keepalive", timestamp: Date.now() });
+                    if (bridgeLink && bridgeLink.ready) bridgeLink.send(keepaliveMessage());
                     if (++tours % 3 === 0) envoyerCompteurs(); // une fois par minute
                 }, 20000);
             },

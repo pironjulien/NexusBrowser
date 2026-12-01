@@ -285,7 +285,12 @@ public sealed partial class McpServer
                 {
                     if (envelope["data"] is not JsonArray entries) return answer;
                     long? since = args["since_ms"] is JsonValue s && s.TryGetValue<long>(out long ms) ? ms : null;
-                    var kept = FilterLogs(entries, GetString(args, "level"), since, TryGetInt(args, "limit"), GetBool(args, "include_stack", false));
+                    // The tool's own logs come already filtered (ToolLogs): only output_path applies to them.
+                    bool toolScope = GetString(args, "scope") == "tool";
+                    if (toolScope && outputPath is null) return answer;
+                    var kept = toolScope
+                        ? entries
+                        : FilterLogs(entries, GetString(args, "level"), since, TryGetInt(args, "limit"), GetBool(args, "include_stack", false));
                     if (outputPath is null) { envelope["data"] = kept; break; }
                     var data = new JsonObject { ["count"] = kept.Count };
                     await MoveToOutputAsync(data, "entries", kept.ToJsonString(CompactJson), outputPath, ct);

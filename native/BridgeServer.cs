@@ -545,6 +545,10 @@ public sealed class BridgeServer : IAsyncDisposable
                 {
                     EcrireCompteurs(data);
                 }
+                else if (TryGetString(data, "event") == "keepalive" && data["swallowed"] is JsonArray setAside)
+                {
+                    LogSetAside(client, data, setAside);
+                }
             }
         }
         catch (Exception ex) when (Boundary.Recoverable(ex))
@@ -1008,6 +1012,7 @@ public sealed class BridgeServer : IAsyncDisposable
                         _activeConnections.Remove(chosen);
                     }
                     chosen.WebSocket.Abort(); // ends its receive loop, which releases the commands waiting on it
+                    LogTimeout(normalizedAction, client, chosen, timeout, "not sent, the extension took nothing; its connection is closed");
                     throw new TimeoutException($"Command '{action}' was not sent: the extension took nothing for {timeout}s, its connection is closed. Nothing was sent.");
                 }
                 break;
@@ -1048,6 +1053,7 @@ public sealed class BridgeServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
+            LogTimeout(normalizedAction, client, chosen, timeout, "sent, no answer from the extension");
             throw new TimeoutException($"Command '{action}' timed out after {timeout}s.");
         }
         finally
@@ -1058,6 +1064,38 @@ public sealed class BridgeServer : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>Most failures of one keepalive written to bridge.log (the extension keeps 200).</summary>
+    internal const int SetAsideLogged = 200;
+    private static readonly Regex ErrorTypeName = new("^[A-Za-z][A-Za-z0-9_]{0,39}$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Failures the extension set aside (swallowed(): tab closed meanwhile, debugger detached, optional API absent),
+    /// brought by its keepalive, written to bridge.log one per line: where, error type, cleaned message, count and
+    /// time. Cleaned here too (Journal.Nettoyer), whatever an older or foreign extension sends: never an address, a
+    /// value or a secret.
+    /// </summary>
+    private void LogSetAside(BridgeClientConnection client, JsonObject data, JsonArray entries)
+    {
+        string version = Journal.Nettoyer(TryGetString(data, "version"), 20) is { Length: > 0 } v ? v : "?";
+        foreach (var entry in entries.OfType<JsonObject>().Take(SetAsideLogged))
+        {
+            string where = Journal.Nettoyer(TryGetString(entry, "where"), 80);
+            string error = Journal.Nettoyer(TryGetString(entry, "error"), 160);
+            string type = TryGetString(entry, "type") is { } t && ErrorTypeName.IsMatch(t) ? t + ": " : "";
+            int count = entry["count"] is JsonValue c && c.TryGetValue(out int n) && n > 1 ? n : 1;
+            string when = entry["at"] is JsonValue a && a.TryGetValue(out double ms) && ms > 0 && ms < 253402300800000
+                ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) : "?";
+            Log("WARNING", $"Extension set aside: version={version} extension={client.ExtensionId} at={when} " +
+                $"where={(where.Length > 0 ? where : "?")} error={type}{error}{(count > 1 ? $" (x{count})" : "")}");
+        }
+    }
+
+    /// <summary>A command's timeout in bridge.log: its action, agent, extension and delay, never its parameters (an
+    /// address, a value typed, a script).</summary>
+    private void LogTimeout(string action, (string Agent, string Id)? client, BridgeClientConnection connection, double timeout, string what) =>
+        Log("WARNING", $"Command timeout: action={action} agent={client?.Agent ?? "-"} role={connection.Role} " +
+            $"extension={connection.ExtensionId} after={timeout.ToString(CultureInfo.InvariantCulture)}s ({what})");
 
     // -------------------------------------------------------------------------
     // HTTP REST Server (127.0.0.1:(port + 1))

@@ -4154,6 +4154,26 @@ test('version annoncée lue dans le manifeste, jamais une valeur codée en dur',
     assert.ok(!/["v]2\.0\.0/.test(source), 'version codée en dur');
 });
 
+test('échecs écartés (swallowed) : tampon borné à 200, remonté par le keepalive au moteur, nettoyé, envoyé une fois', async () => {
+    const h = harness({}, {runtime: {getManifest: () => ({version: '9.8.7'})}});
+    for (let i = 0; i < 2; i++) h.evalInContext(`swallowed("tab address", new TypeError('Cannot access "https://bank.example/a?token=abc" with \\'typed value\\' now'))`);
+    h.evalInContext('swallowed("debugger detach", "Debugger is not attached to the tab with id: 7.")');
+    const first = plain(h.evalInContext('keepaliveMessage()'));
+    assert.equal(first.event, 'keepalive');
+    assert.equal(first.version, '9.8.7');
+    assert.equal(first.swallowed.length, 2, 'la répétition est comptée sur l\'entrée précédente');
+    assert.deepEqual({...first.swallowed[0], at: 0}, {at: 0, where: 'tab address', type: 'TypeError', error: 'Cannot access … with … now', count: 2});
+    assert.deepEqual({...first.swallowed[1], at: 0}, {at: 0, where: 'debugger detach', type: null, error: 'Debugger is not attached to the tab with id: 7.', count: 1});
+    const text = JSON.stringify(first);
+    for (const leak of ['bank.example', 'token=abc', 'typed value']) assert.ok(!text.includes(leak), leak);
+    assert.equal(plain(h.evalInContext('keepaliveMessage()')).swallowed, undefined, 'déjà remontés : pas renvoyés');
+    h.evalInContext('for (let i = 0; i < 250; i++) swallowed(`step ${i}`, new Error("gone"))');
+    const bounded = plain(h.evalInContext('keepaliveMessage()')).swallowed;
+    assert.equal(bounded.length, 200);
+    assert.equal(bounded[0].where, 'step 50');
+    assert.equal(bounded[199].where, 'step 249');
+});
+
 test('icône de la barre : 16, 20, 24 et 32 px déclarés à leur taille ; la pièce qui tourne part de l\'icône fixe de même taille', async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
     const icons = manifest.action.default_icon;

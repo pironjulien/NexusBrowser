@@ -660,26 +660,22 @@ public static class Journal
         ["antigravity"] = "antigravity",
     };
 
-    private static readonly (Regex Pattern, string Kind)[] ErrorPatterns =
-    [
-        (new Regex(@"emergency stop", RegexOptions.IgnoreCase | RegexOptions.Compiled), "emergency stop"),
-        (new Regex(@"accord", RegexOptions.IgnoreCase | RegexOptions.Compiled), "accord required"),
-        (new Regex(@"dialog", RegexOptions.IgnoreCase | RegexOptions.Compiled), "dialog open"),
-        (new Regex(@"timeout|timed out", RegexOptions.IgnoreCase | RegexOptions.Compiled), "timeout"),
-        (new Regex(@"covered|obscured|intercept", RegexOptions.IgnoreCase | RegexOptions.Compiled), "element covered"),
-        (new Regex(@"not visible|hidden", RegexOptions.IgnoreCase | RegexOptions.Compiled), "element not visible"),
-        (new Regex(@"not driven|not owned|owned by|another agent|another session", RegexOptions.IgnoreCase | RegexOptions.Compiled), "tab not owned"),
-        (new Regex(@"not found|no element|no match|not resolved", RegexOptions.IgnoreCase | RegexOptions.Compiled), "not found"),
-        (new Regex(@"tab closed|closed during|no tab", RegexOptions.IgnoreCase | RegexOptions.Compiled), "tab closed"),
-        (new Regex(@"debugger|detached|cdp attach", RegexOptions.IgnoreCase | RegexOptions.Compiled), "debugger unavailable"),
-        (new Regex(@"refused|forbidden|not allowed|protected|guardrail|sensitive", RegexOptions.IgnoreCase | RegexOptions.Compiled), "refused"),
-        (new Regex(@"bridge|extension|disconnected|connection|not connected", RegexOptions.IgnoreCase | RegexOptions.Compiled), "bridge unavailable"),
-        (new Regex(@"net::|navigation", RegexOptions.IgnoreCase | RegexOptions.Compiled), "navigation failed"),
-        (new Regex(@"too large", RegexOptions.IgnoreCase | RegexOptions.Compiled), "too large"),
-        (new Regex(@"invalid|missing|unknown|must be|needs|cannot|unreadable|empty|expected|at most", RegexOptions.IgnoreCase | RegexOptions.Compiled), "invalid request"),
-        (new Regex(@"unavailable", RegexOptions.IgnoreCase | RegexOptions.Compiled), "unavailable"),
-        (new Regex(@"exception|evaluat|threw|webmcp|error", RegexOptions.IgnoreCase | RegexOptions.Compiled), "page error"),
-    ];
+    /// <summary>Folder of the lines whose agent is none of the three: written there rather than lost.</summary>
+    public const string UnknownAgent = "unknown";
+
+    // Cleaning of an error text before it reaches a log: what may come from a page, a field or a secret goes.
+    private static readonly Regex UrlText = new(@"\b[a-z][a-z0-9+.\-]{1,15}://[^\s""'<>]*|\bwww\.[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex PathText = new(@"\b[a-z]:[\\/][^\s""'<>]*|\\\\[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex EmailText = new(@"[^\s@'""]+@[^\s@'""]+\.[a-z]{2,}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // An apostrophe inside a word (isn't, agent's) opens nothing.
+    private static readonly Regex QuotedText = new(@"""[^""]*""|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|`[^`]*`|“[^”]*”|‘[^’]*’|«[^»]*»", RegexOptions.Compiled);
+    private static readonly Regex OpenQuote = new(@"(?:[""`“‘«]|(?<![\p{L}\p{N}])').*$", RegexOptions.Compiled);
+    private static readonly Regex TokenText = new(@"[A-Za-z0-9_\-+/=]{24,}", RegexOptions.Compiled);
+    private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
+    private static readonly Regex NetCode = new(@"\bnet::ERR_[A-Z_]{2,60}\b", RegexOptions.Compiled);
+    private static readonly Regex ExceptionType = new(@"^[A-Za-z][A-Za-z0-9_]{0,59}$", RegexOptions.Compiled);
+    /// <summary>Length of the erreur field (FORMAT.md of the shared journal).</summary>
+    public const int ErreurChars = 80;
 
     private static readonly HashSet<string> PublicSecondLevels = new(StringComparer.Ordinal)
     {
@@ -721,17 +717,53 @@ public static class Journal
         return Path.Join(BridgeSecurity.HomeDir(), ".nexus", "journal", "browser");
     }
 
-    public static string? ErreurPropre(string? texte)
+    /// <summary>
+    /// An error text made safe for a log: its first line, addresses (any URL, with its parameters), file paths, e-mail
+    /// addresses, quoted text (a field's value, a page's text, a selector) and long tokens (secrets) replaced, then cut
+    /// to <paramref name="max"/> characters. Empty when nothing is left.
+    /// </summary>
+    public static string Nettoyer(string? texte, int max = 200)
     {
-        if (string.IsNullOrEmpty(texte))
-            return null;
-        foreach (var (pattern, kind) in ErrorPatterns)
-        {
-            if (pattern.IsMatch(texte))
-                return kind;
-        }
-        return "error";
+        if (string.IsNullOrWhiteSpace(texte))
+            return "";
+        string text = texte.Trim();
+        int end = text.IndexOfAny(['\r', '\n']);
+        if (end >= 0) text = text[..end];
+        text = UrlText.Replace(text, "<url>");
+        text = PathText.Replace(text, "<path>");
+        text = EmailText.Replace(text, "<email>");
+        text = QuotedText.Replace(text, "…");  // replaced without quotes, so OpenQuote below sees none of them
+        text = OpenQuote.Replace(text, "…"); // a quote left open: everything after it may be page text
+        text = TokenText.Replace(text, "…");
+        text = Spaces.Replace(text, " ").Trim();
+        return text.Length > max ? text[..max].TrimEnd() + "…" : text;
     }
+
+    /// <summary>
+    /// The erreur field of the shared journal: the exception type when there is one, then the start of the cleaned
+    /// message, cut at its first colon followed by a space, parenthesis, bracket or brace (what follows may come from
+    /// the page), a Chrome network code kept (net::ERR_…), <see cref="ErreurChars"/> characters at most. Never a whole
+    /// address, a field's value or a secret. Null without any text.
+    /// </summary>
+    public static string? ErreurPropre(string? texte, string? typeException = null)
+    {
+        string message = Nettoyer(texte, 400);
+        int cut = message.IndexOf(": ", StringComparison.Ordinal);
+        int bracket = message.IndexOfAny(['(', '[', '{']);
+        if (bracket >= 0 && (cut < 0 || bracket < cut)) cut = bracket;
+        if (cut >= 0) message = message[..cut].TrimEnd(' ', '.', ',', ';', ':');
+        if (texte is not null && NetCode.Match(texte) is { Success: true } code && !message.Contains(code.Value, StringComparison.Ordinal))
+            message = (message + " " + code.Value).Trim();
+        string type = typeException is { Length: > 0 } t && ExceptionType.IsMatch(t) ? t : "";
+        string erreur = type.Length == 0 ? message : message.Length == 0 ? type : $"{type}: {message}";
+        if (erreur.Length == 0)
+            return null;
+        return erreur.Length > ErreurChars ? erreur[..ErreurChars].TrimEnd() : erreur;
+    }
+
+    /// <summary>The journal folder of an agent: one of the three, otherwise <see cref="UnknownAgent"/>.</summary>
+    public static string NomAgent(string? agent) =>
+        !string.IsNullOrWhiteSpace(agent) && AgentsMap.TryGetValue(agent.Trim(), out var nom) ? nom : UnknownAgent;
 
     public static string? Domaine(string? rawUrl)
     {
@@ -847,9 +879,8 @@ public static class Journal
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(agent) || !AgentsMap.TryGetValue(agent.Trim(), out var nom))
-                return;
-
+            // An agent outside the three (another MCP host) is written under "unknown", never dropped without a trace.
+            string nom = NomAgent(agent);
             var record = new JsonObject
             {
                 ["v"] = 1,
