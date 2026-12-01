@@ -298,6 +298,23 @@ public sealed class InstallerTests : IDisposable
     }
 
     [Fact]
+    public void AClientConfigurationThatFailsWithBothEnginesStillLetsTheRestoreFinish()
+    {
+        string first = Package("2.36.0", "first");
+        Make().Switch(first, From(first, Options()), null, sandbox: false);
+        string firstExe = Current()["exe"]!.ToString();
+
+        string second = Package("2.36.1", "second");
+        // An unreadable client configuration fails the declaration whatever the engine, the restored one included.
+        _host.OnEngine = (exe, args) => args[0] == "--register" ? (1, "Codex: failed (config unreadable)") : null;
+        var error = Assert.Throws<InvalidOperationException>(() => Make().Switch(second, From(second, Options()), new string('d', 64), sandbox: false));
+        Assert.Contains("the previous version is restored", error.Message);
+        Assert.Equal(firstExe, Current()["exe"]!.ToString());
+        Assert.Equal("2.36.0", Current()["version"]!.ToString());
+        foreach (string leftover in new[] { ".next", ".previous", ".failed" }) Assert.False(Directory.Exists(_layout.App + leftover), leftover);
+    }
+
+    [Fact]
     public void ARestoreIsRefusedWhenThePreviousPackageChangedMeanwhile()
     {
         string first = Package("2.36.0", "first");

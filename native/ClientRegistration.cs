@@ -417,19 +417,45 @@ public static partial class ClientRegistration
         return null;
     }
 
-    private static (int, string) RunProcess(string file, string[] args)
+    /// <summary>One argument quoted for a Windows command line (CommandLineToArgvW rules), always in quotes.</summary>
+    internal static string Quoted(string argument)
     {
-        // npm shims (claude.cmd) need cmd.exe; arguments stay a list.
-        var info = file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".bat", StringComparison.OrdinalIgnoreCase)
-            ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/d", "/c", file } }
-            : new ProcessStartInfo(file);
-        foreach (string a in args) info.ArgumentList.Add(a);
+        var text = new StringBuilder("\"");
+        int slashes = 0;
+        foreach (char c in argument)
+        {
+            if (c == '\\') { slashes++; continue; }
+            text.Append('\\', c == '"' ? slashes * 2 + 1 : slashes).Append(c);
+            slashes = 0;
+        }
+        return text.Append('\\', slashes * 2).Append('"').ToString();
+    }
+
+    internal static (int, string) RunProcess(string file, string[] args, int timeoutMs = 60_000)
+    {
+        ProcessStartInfo info;
+        if (file.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+        {
+            // npm shims (claude.cmd) need cmd.exe. /s with the whole line in one more pair of quotes: without it cmd
+            // strips the first and the last quote of a line that holds more than two, and a shim under a profile with
+            // a space ("C:\Users\Jean Dupont\...\claude.cmd" mcp add ... "C:\...\NexusBrowser.exe") was not found.
+            info = new ProcessStartInfo("cmd.exe") { Arguments = "/d /s /c \"" + string.Join(' ', args.Prepend(file).Select(Quoted)) + "\"" };
+        }
+        else
+        {
+            info = new ProcessStartInfo(file);
+            foreach (string a in args) info.ArgumentList.Add(a);
+        }
         info.UseShellExecute = false; info.CreateNoWindow = true; info.RedirectStandardOutput = true; info.RedirectStandardError = true;
         using var process = Process.Start(info) ?? throw new IOException($"{file} not started");
+        // Both streams read in the background: a synchronous read of stderr came before the wait, so a client that
+        // hung kept it open and the timeout was never reached.
         var stdout = process.StandardOutput.ReadToEndAsync();
-        string stderr = process.StandardError.ReadToEnd();
-        if (!process.WaitForExit(60_000)) { process.Kill(entireProcessTree: true); return (1, "timed out"); }
-        return (process.ExitCode, stderr.Length > 0 ? stderr : stdout.Result);
+        var stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(timeoutMs)) { process.Kill(entireProcessTree: true); return (1, "timed out"); }
+        Task.WaitAll([stdout, stderr], 5_000);
+        string errors = stderr.IsCompletedSuccessfully ? stderr.Result : "", written = stdout.IsCompletedSuccessfully ? stdout.Result : "";
+        return (process.ExitCode, errors.Length > 0 ? errors : written);
     }
 
     public static int Run(string? backups, string? engineExe = null, string? sourceRoot = null, bool updateOnly = false)
@@ -442,7 +468,7 @@ public static partial class ClientRegistration
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             exe, backups ?? Path.Join(BridgeSecurity.DefaultDataDir(), "backups"), source,
-            Which, RunProcess, () => Process.GetProcessesByName("Antigravity").Length > 0);
+            Which, (file, args) => RunProcess(file, args), () => Process.GetProcessesByName("Antigravity").Length > 0);
         Console.OutputEncoding = new UTF8Encoding(false);
         return Register(context, Environment.GetEnvironmentVariable("NEXUS_PACK_TARGETS"), Environment.GetEnvironmentVariable("NEXUS_PACK") == "1", Console.Out, updateOnly);
     }

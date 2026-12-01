@@ -2705,8 +2705,14 @@ public sealed partial class McpServer : IDisposable
     private static int GetInt(JsonObject obj, string key, int defaultValue) =>
         TryGetInt(obj, key) ?? defaultValue;
 
-    private static int? TryGetInt(JsonObject? obj, string key) =>
-        obj?[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<int>(out int val) ? val : null;
+    // A whole number written 4.0 or 1e3 passes the schema ("integer") and is read as that number: it was dropped in
+    // silence (mark 4.0 lost, the keys went to the focused field; index 1.0 clicked element 0).
+    private static int? TryGetInt(JsonObject? obj, string key)
+    {
+        if (obj?[key] is not JsonValue v || v.GetValueKind() != JsonValueKind.Number) return null;
+        if (v.TryGetValue<int>(out int val)) return val;
+        return v.TryGetValue<double>(out double d) && double.IsInteger(d) && d is >= int.MinValue and <= int.MaxValue ? (int)d : null;
+    }
 
     private static bool GetBool(JsonObject obj, string key, bool defaultValue) =>
         obj[key] is JsonValue v && (v.GetValueKind() is JsonValueKind.True or JsonValueKind.False) && v.TryGetValue<bool>(out bool b) ? b : defaultValue;

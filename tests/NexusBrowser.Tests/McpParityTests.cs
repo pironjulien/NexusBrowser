@@ -318,6 +318,20 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task AWholeNumberWrittenWithADecimalPointIsReadNotDropped()
+    {
+        using var session = new EngineSession((action, _) => action == "cdp-send"
+            ? new JsonObject { ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["label"] = "Next", ["clickable"] = true } } }
+            : new JsonObject { ["method"] = "cdp" });
+        await session.CallAsync("browser_click", Args("""{"tab_id":7,"selector":".row","index":1.0}"""));
+        await session.CallAsync("browser_click", Args("""{"tab_id":7,"mark":4.0}"""));
+        var clicks = session.Commands.Where(c => (string)c["action"]! == "click").Select(c => (JsonObject)c["params"]!).ToArray();
+        Assert.Equal(2, clicks.Length);
+        Assert.Equal(1, (int)clicks[0]["index"]!);
+        Assert.Equal(4, (int)clicks[1]["mark"]!);
+    }
+
+    [Fact]
     public async Task WaitForReportsADialogOpenedWhileWaiting()
     {
         using var session = new EngineSession((_, _) => new JsonObject { ["dialogOpened"] = true, ["message"] = "An alert is open: use browser_handle_dialog." });

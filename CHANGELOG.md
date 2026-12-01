@@ -5,6 +5,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.2] - 2026-12-01
+
+### Changed
+- `/api/status` reads whether Chrome runs at most once per second (it scanned every `chrome.exe` on each poll, four
+  times per second while an agent waited for Chrome).
+- The bridge token's permissions are set without starting `whoami.exe` (the user's SID comes from the process token).
+- CI: zizmor action 0.9.2.
+
+### Fixed
+- A command's timeout also covers its sending: an extension that stopped reading its socket (service worker paused,
+  Chrome frozen) held the send, and every later command behind it, with no answer at all. The command now fails with
+  "Nothing was sent" and that connection is closed.
+- A whole number written `4.0` or `1e3` (`mark`, `index`, `timeout_ms`...) is read as that number; it passed the
+  schema and was then dropped in silence (`mark: 4.0` sent the keys to the focused field, `index: 1.0` clicked the
+  first element).
+- `--self-update` hands over to NexusSystem's maintenance when its engine (`NexusMaintenance.exe`) is installed; it
+  only knew the older PowerShell worker and downloaded the release by itself.
+- Declaring the server to Claude Code works when `claude.cmd` sits under a path with a space (a Windows profile such
+  as `C:\Users\Jean Dupont`): the entry was removed, then not created again.
+- The timeouts of the commands the installer and the updater start (`claude`, `gh`) apply: a command that hung with
+  its error stream open was waited for without end.
+- A client configuration that cannot be read no longer keeps a failed update from restoring the previous version (the
+  declaration failed again with the restored engine, at every maintenance).
+- The counters of two Chrome profiles reporting at the same moment are both kept.
+- README: what `install.ps1` does without `-Register`.
+
 ## [2.40.1] - 2026-11-30
 
 ### Added
@@ -2274,7 +2300,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...HEAD
+[2.40.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...v2.40.2
 [2.40.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.0...v2.40.1
 [2.40.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.39.0...v2.40.0
 [2.39.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.38.1...v2.39.0

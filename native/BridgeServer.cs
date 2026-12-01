@@ -70,6 +70,9 @@ public sealed class BridgeServer : IAsyncDisposable
     private readonly string _tokenFile;
     private readonly string? _logFile;
     private readonly PairingStore _pairing;
+    // /api/status is polled every 250 ms while the engine waits for Chrome: the scan of every chrome.exe (command line
+    // of each) is read at most once per second.
+    private readonly TimedValue<bool> _chromeRunning = new(ChromeLauncher.IsRunning, 1.0, EmergencyStop.NowMonotonic);
     private readonly EmergencyStop _emergencyStop;
     private readonly HashSet<string> _allowedOrigins = new(StringComparer.Ordinal);
     private readonly object _stateLock = new();
@@ -711,7 +714,16 @@ public sealed class BridgeServer : IAsyncDisposable
     // Compteurs & Emergency Stop Watch
     // -------------------------------------------------------------------------
 
-    private static void EcrireCompteurs(JsonObject data)
+    private static readonly Lock CompteursLock = new();
+
+    /// <summary>One read-modify-write at a time: two connections (two Chrome profiles, store and unpacked copies)
+    /// reporting together read the same file and wrote the same .tmp, and one source's counter was lost.</summary>
+    internal static void EcrireCompteurs(JsonObject data)
+    {
+        lock (CompteursLock) EcrireCompteursLocked(data);
+    }
+
+    private static void EcrireCompteursLocked(JsonObject data)
     {
         string fichier = Path.Join(BridgeSecurity.DefaultDataDir(), "compteurs.json");
         string? rawSource = TryGetString(data, "source");
@@ -984,9 +996,23 @@ public sealed class BridgeServer : IAsyncDisposable
                 var ordered = new JsonObject { ["requestId"] = reqId };
                 foreach (var kv in wire)
                     ordered[kv.Key] = kv.Value?.DeepClone();
-                await chosen.SendAsync(ordered);
+                // The command's own timeout covers its sending: an extension that stops reading its socket (service
+                // worker paused, Chrome frozen) held the send, and every later command behind it, with no answer at all.
+                using var sendLimit = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+                try { await chosen.SendAsync(ordered, sendLimit.Token); }
+                catch (OperationCanceledException) when (sendLimit.IsCancellationRequested)
+                {
+                    lock (_stateLock)
+                    {
+                        _pendingRequests.Remove(reqId);
+                        _activeConnections.Remove(chosen);
+                    }
+                    chosen.WebSocket.Abort(); // ends its receive loop, which releases the commands waiting on it
+                    throw new TimeoutException($"Command '{action}' was not sent: the extension took nothing for {timeout}s, its connection is closed. Nothing was sent.");
+                }
                 break;
             }
+            catch (TimeoutException) { throw; }
             catch (Exception caught) when (Boundary.Recoverable(caught))
             {
                 // Deliberate boundary: any send failure makes this connection unusable; try the next one
@@ -1123,7 +1149,7 @@ public sealed class BridgeServer : IAsyncDisposable
                     ["version"] = BridgeSecurity.Version,
                     ["fingerprint"] = RestartRequest.RuntimeFingerprint,
                     ["connected_clients"] = count,
-                    ["chrome_running"] = ChromeLauncher.IsRunning(),
+                    ["chrome_running"] = _chromeRunning.Value,
                     ["clients"] = clientsArr,
                     ["target"] = target?.Describe(),
                     ["emergency_stop_s"] = Math.Round(_emergencyStop.RemainingSeconds(), 1),

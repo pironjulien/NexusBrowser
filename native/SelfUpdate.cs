@@ -27,10 +27,32 @@ internal static partial class SelfUpdate
     [GeneratedRegex(@"^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$")]
     private static partial Regex SumLine();
 
+    internal const string CentralTask = "NexusSystem Update";
+
+    /// <summary>Who updates this product: NexusSystem's maintenance engine through its task ("engine"), its older
+    /// PowerShell worker ("worker"), or this product alone ("standalone"). The engine replaced and removed the worker
+    /// (NexusSystem 1.6.55): reading the worker alone sent those PCs to the standalone download.</summary>
+    internal static string Route(string home)
+    {
+        string root = Path.Join(home, ".nexus", "nexussystem", "maintenance");
+        return File.Exists(Path.Join(root, "NexusMaintenance.exe")) ? "engine" : File.Exists(Path.Join(root, "get-nexus.ps1")) ? "worker" : "standalone";
+    }
+
     public static int Run(TextWriter output)
     {
+        string route = Route(BridgeSecurity.HomeDir());
+        if (route == "engine")
+        {
+            var tasks = new WindowsTaskStore();
+            if (tasks.State(CentralTask) != "Absent")
+            {
+                tasks.Run(CentralTask);
+                output.WriteLine($"NexusSystem maintenance requested (task '{CentralTask}').");
+                return 0;
+            }
+        }
         string central = Path.Join(BridgeSecurity.HomeDir(), ".nexus", "nexussystem", "maintenance", "get-nexus.ps1");
-        if (File.Exists(central))
+        if (route == "worker")
         {
             var info = new ProcessStartInfo(Path.Join(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
             { UseShellExecute = false, CreateNoWindow = true };
@@ -90,10 +112,12 @@ internal static partial class SelfUpdate
         var info = new ProcessStartInfo(file) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string arg in args) info.ArgumentList.Add(arg);
         using var process = Process.Start(info) ?? throw new IOException($"{file} not started");
+        // Both streams read in the background, so the timeout below is reached when gh hangs with stderr open.
         var stdout = process.StandardOutput.ReadToEndAsync();
-        string stderr = process.StandardError.ReadToEnd();
+        var stderr = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(120_000)) { process.Kill(entireProcessTree: true); return (1, "timed out"); }
-        return (process.ExitCode, (stdout.Result + stderr).Trim());
+        Task.WaitAll([stdout, stderr], 5_000);
+        return (process.ExitCode, ((stdout.IsCompletedSuccessfully ? stdout.Result : "") + (stderr.IsCompletedSuccessfully ? stderr.Result : "")).Trim());
     }
 
     /// <summary>Build provenance of the package (Sigstore, signed by NexusSystem's shared release workflow), checked

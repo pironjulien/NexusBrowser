@@ -422,13 +422,14 @@ pwsh -NoProfile -File install.ps1
   their settings and disabled state, and never starts a second bridge or daemon beside one still running.
 - Native host `com.nexus.browser_auth` declared to Chrome (HKCU): it computes the extension's proofs, the token never
   reaches Chrome.
-- Antigravity only, through its plugin (server and skill), and only when the shared MCP daemon token is present:
-  the plugin points to the shared HTTP daemon (`NexusBrowser.exe --http 16182`) with `?agent=antigravity`.
-  Without that token, `install.ps1` warns and skips the daemon and this registration; the bridge, native host and
-  task are still installed. `install.ps1 -Register` (what the one-line installer runs) declares the server over
-  stdio to Claude Code, Claude Desktop and Codex, and as a `nexus-browser` plugin to Antigravity, when found
-  (`NexusBrowser.exe --register`), with `NEXUS_BROWSER_AGENT` set to the client's name (its tab group); without it,
-  add the server yourself. `NEXUS_PACK=1` (the Nexus pack) runs it with no question, wait or window.
+- `install.ps1 -Register` (what the one-line installer runs) declares the server over stdio to Claude Code, Claude
+  Desktop and Codex, and as a `nexus-browser` plugin to Antigravity, when found (`NexusBrowser.exe --register`), with
+  `NEXUS_BROWSER_AGENT` set to the client's name (its tab group). Where the shared MCP daemon token is present,
+  Antigravity's plugin (server and skill) points to the shared HTTP daemon (`NexusBrowser.exe --http 16182`) with
+  `?agent=antigravity`; without that token the installer warns and skips the daemon. Without `-Register` nothing new
+  is declared: the clients already declared follow the new engine, the bridge, native host and task are still
+  installed, and you add the server yourself. `NEXUS_PACK=1` (the Nexus pack) runs it with no question, wait or
+  window.
 - When the bridge has to relaunch Chrome, it uses the `Default` profile; extra Chrome flags (language...)
   can be added with the `NEXUS_CHROME_EXTRA_ARGS` environment variable (allowlist: `--lang`, `--accept-lang`,
   `--variations-override-country`, `--disable-features=Glic…`, `--force-dark-mode`; anything else is ignored).

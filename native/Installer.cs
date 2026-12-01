@@ -167,7 +167,7 @@ internal sealed class WindowsInstallHost : IInstallHost, IDisposable
 internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWriter output)
 {
     public sealed record Options(string ControllerExe, bool Register = false, bool UpdateOnly = false, bool SkipLaunch = false,
-        bool Pack = false, string? Candidate = null);
+        bool Pack = false, string? Candidate = null, bool Restoring = false);
 
     public const int Port = 16182;
     /// <summary>Further 30-second waits for an extension connected before the update (90 s in all: the extension's
@@ -310,7 +310,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
                 if (PayloadDigest.Compute(app) != previousDigest)
                     throw new InvalidDataException("Previous payload changed after the update started: rollback refused before changing the installation.");
                 // This controller registers the restored payload: its verified files and engine only, never its scripts.
-                Core(app, options with { Candidate = null });
+                Core(app, options with { Candidate = null, Restoring = true });
             }
             catch (Exception restore) when (Boundary.Recoverable(restore))
             {
@@ -566,7 +566,10 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         if (!o.Register) registrationArgs.Add("--update-only");
         var registration = host.RunEngine(controlExe, registrationArgs, 120);
         if (!o.Pack) Say(registration.Output);
-        if (registration.Code != 0) throw new InvalidOperationException("Declaring the server to the AI clients failed (see above).");
+        // A client whose configuration cannot be read fails with either engine: while restoring the previous version
+        // it is reported, never a reason to leave the restore unfinished (and to fail again at every maintenance).
+        if (registration.Code != 0 && o.Restoring) Warn("Declaring the server to the AI clients failed (see above); the restored version is kept.");
+        else if (registration.Code != 0) throw new InvalidOperationException("Declaring the server to the AI clients failed (see above).");
 
         // --- 9. Bridge, extension and daemon checked.
         if (!o.SkipLaunch)

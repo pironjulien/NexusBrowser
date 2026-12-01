@@ -15,7 +15,7 @@ namespace NexusBrowser.Native;
 
 public static partial class BridgeSecurity
 {
-    public const string Version = "2.40.1";
+    public const string Version = "2.40.2";
     public const string TokenFileName = "bridge-token";
     public const string TokenHeader = "X-Nexus-Browser-Token";
     public const string AgentHeader = "X-Nexus-Browser-Agent";
@@ -188,32 +188,19 @@ public static partial class BridgeSecurity
         return Path.Join(DefaultDataDir(), TokenFileName);
     }
 
-    private static string? CurrentUserSid()
+    /// <summary>SID of the current user, read from the process token: no child process (it was whoami.exe, started
+    /// before the bridge listened and with no bound on its output read).</summary>
+    internal static string? CurrentUserSid()
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (!OperatingSystem.IsWindows())
             return null;
         try
         {
-            var psi = new ProcessStartInfo("whoami", "/user /fo csv /nh")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return null;
-            string output = proc.StandardOutput.ReadToEnd().Trim();
-            proc.WaitForExit(5000);
-            if (proc.ExitCode != 0 || string.IsNullOrEmpty(output))
-                return null;
-            var parts = output.Split(',');
-            var sid = parts[^1].Trim().Trim('"');
-            return sid.StartsWith("S-1-", StringComparison.Ordinal) ? sid : null;
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return identity.User?.Value;
         }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException)
         {
-            // whoami missing, blocked or too slow: no SID
             return null;
         }
     }
