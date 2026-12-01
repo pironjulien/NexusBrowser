@@ -509,7 +509,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
         emit: (tabId, method, params = {}) => onEvent({tabId}, method, params),
         emitFrom: (source, method, params = {}) => onEvent(source, method, params),
         removeTab: (tabId) => onRemoved(tabId),
-        createdTab: (tab) => onCreated(tab),
+        createdTab: (tab) => onCreated?.(tab),  // tabs.onCreated de Chrome ; aucun écouteur n'est requis
         navigationTarget: (details) => onNavTarget(details),
         fireIdleTimers: async () => {
             const due = idleTimers.splice(0).filter(t => !t.cleared);
@@ -5284,9 +5284,10 @@ test('onglet ouvert par un onglet d\'agent (target=_blank, popup) : au même cli
     const h = harness({}, {autoOwn: false});
     await h.own(5);
     await h.own(6, TEST_CLIENT, 'adopted');
-    h.createdTab({id: 50, openerTabId: 5});
-    h.createdTab({id: 60, openerTabId: 6});
-    h.createdTab({id: 70, openerTabId: 1});  // onglet de l'utilisateur
+    h.createdTab({id: 50, openerTabId: 5});  // window.open : openerTabId, puis la navigation issue de la page
+    h.navigationTarget({tabId: 50, sourceTabId: 5});
+    h.navigationTarget({tabId: 60, sourceTabId: 6});
+    h.navigationTarget({tabId: 70, sourceTabId: 1});  // onglet de l'utilisateur
     h.createdTab({id: 80});
     h.navigationTarget({tabId: 51, sourceTabId: 5});  // lien target=_blank : pas d'openerTabId, seulement ce signal
     h.navigationTarget({tabId: 61, sourceTabId: 6});
@@ -5301,9 +5302,22 @@ test('onglet ouvert par un onglet d\'agent (target=_blank, popup) : au même cli
     for (const id of [60, 61, 70, 80]) assert.equal(owners[id], undefined, String(id));
     // Un onglet qui a déjà un propriétaire le garde.
     await h.own(90, {agent: 'Autre', id: 'autre-1'});
-    h.createdTab({id: 90, openerTabId: 5});
+    h.navigationTarget({tabId: 90, sourceTabId: 5});
     await new Promise(setImmediate);
     assert.equal(h.owners()[90].client, 'autre-1');
+});
+
+test('onglet ouvert par l\'utilisateur (Ctrl+T, bouton +) pendant que l\'onglet de l\'agent est devant : jamais à l\'agent', async () => {
+    // Chrome donne à cet onglet l'openerTabId de l'onglet actif, sans navigation issue de la page : ce seul signal
+    // ne prouve pas que la page de l'agent l'a ouvert.
+    const h = harness({}, {autoOwn: false});
+    await h.own(5);
+    h.createdTab({id: 50, openerTabId: 5, pendingUrl: 'chrome://newtab/', active: true});
+    await new Promise(setImmediate);
+    assert.equal(h.owners()[50], undefined);
+    const refused = await h.run('close_tab', {tabId: 50});
+    assert.ok(refused.error, 'fermer l\'onglet de l\'utilisateur doit être refusé');
+    assert.equal(refused.data, undefined);
 });
 
 test('précédent / suivant par l\'historique CDP (les pages quittées sans geste comptent) ; bout de l\'historique : erreur claire', async () => {
@@ -6054,7 +6068,7 @@ test('onglet ouvert par l\'onglet de fond d\'un agent (target=_blank, window.ope
     updates.length = 0;
     opens(52, 20);
     onActivated({tabId: 52, windowId: 20});
-    h.createdTab({id: 52, openerTabId: 5});
+    h.navigationTarget({tabId: 52, sourceTabId: 5});
     await settle();
     assert.deepEqual(plain(updates), []);
     assert.deepEqual(plain(windowUpdates), [[20, {state: 'minimized'}]]);
@@ -6064,7 +6078,7 @@ test('onglet ouvert par l\'onglet de fond d\'un agent (target=_blank, window.ope
     for (const [id, opener] of [[53, 7], [54, 6]]) {
         opens(id);
         onActivated({tabId: id, windowId: 10});
-        h.createdTab({id, openerTabId: opener});
+        h.navigationTarget({tabId: id, sourceTabId: opener});
         await settle();
         front(7);
         onActivated({tabId: 7, windowId: 10});
@@ -6074,11 +6088,11 @@ test('onglet ouvert par l\'onglet de fond d\'un agent (target=_blank, window.ope
     onActivated({tabId: 5, windowId: 10});
     opens(55);
     onActivated({tabId: 55, windowId: 10});
-    h.createdTab({id: 55, openerTabId: 5});
+    h.navigationTarget({tabId: 55, sourceTabId: 5});
     await settle();
     // Onglet ouvert sans passer devant : rien à rendre.
     tabs.set(56, {id: 56, windowId: 10, active: false});
-    h.createdTab({id: 56, openerTabId: 5});
+    h.navigationTarget({tabId: 56, sourceTabId: 5});
     await settle();
     assert.deepEqual(plain(updates), []);
     assert.deepEqual(plain(windowUpdates), []);

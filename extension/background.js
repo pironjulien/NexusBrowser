@@ -893,8 +893,10 @@ if (chrome.tabs?.onRemoved?.addListener) {
 // Onglet ouvert PAR un onglet d'agent (lien target=_blank, window.open, fenêtre de connexion OAuth) : il revient au
 // même client, sinon l'agent perdait la main sur la suite de sa tâche. Seulement depuis un onglet qu'il a créé lui-même
 // (pas adopté chez l'utilisateur) et jamais un onglet qui a déjà un propriétaire.
-// Deux signaux : openerTabId de l'onglet, et webNavigation.onCreatedNavigationTarget, seul présent pour un lien
-// target=_blank (noopener implicite) : sans lui, l'onglet ouvert restait à l'utilisateur (mesuré le 20/10).
+// Un seul signal : webNavigation.onCreatedNavigationTarget, émis quand une page ouvre un onglet pour une navigation
+// (lien target=_blank, window.open). Jamais openerTabId de tabs.onCreated : Chrome le renseigne aussi pour un onglet
+// que l'utilisateur ouvre lui-même (Ctrl+T, bouton +, Alt+Entrée dans la barre d'adresse) pendant que l'onglet de
+// l'agent est devant, et cet onglet de l'utilisateur passait à l'agent, qui pouvait le piloter ou le fermer.
 function inheritOpenerOwner(tabId, openerTabId) {
     extensionStateReady.then(async () => {
         const opener = Number.isInteger(openerTabId) ? tabOwners.get(openerTabId) : null;
@@ -939,9 +941,6 @@ async function keepOpenedTabBehind(tabId) {
         if ((await chrome.tabs.query({ windowId: tab.windowId })).length !== 1) return;
         await chrome.windows.update(tab.windowId, { state: "minimized" });
     } catch (error) { swallowed("opened tab kept behind", error); }
-}
-if (chrome.tabs?.onCreated?.addListener) {
-    chrome.tabs.onCreated.addListener((tab) => inheritOpenerOwner(tab?.id, tab?.openerTabId));
 }
 if (chrome.webNavigation?.onCreatedNavigationTarget?.addListener) {
     chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => inheritOpenerOwner(details?.tabId, details?.sourceTabId));

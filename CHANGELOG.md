@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- A tab the user opens themselves (Ctrl+T, the New Tab button, Alt+Enter in the address bar) while an agent's tab is
+  in front no longer goes to that agent, which could then drive or close it: Chrome gives such a tab the active tab as
+  its opener. A tab is now the agent's only when its page opened it (a `target=_blank` link, `window.open`).
+
 ## [2.40.3] - 2026-12-01
 
 ### Removed
