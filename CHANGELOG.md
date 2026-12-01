@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.5] - 2026-12-01
+
+### Fixed
+- `scripts/registre-reel.ps1`, out of a package (a Claude session): a state query of the one-shot scheduled task that
+  failed for an instant while other tasks were registered or removed no longer writes its error after the value read
+  (the workstation sync then took Chrome's correct link command for a wrong one, one pass in three). The answer file
+  stays the signal; the next poll asks again.
+- The same one-shot task is now removed and checked gone, with short retries: a single silent
+  `Unregister-ScheduledTask` that failed for an instant left the task behind for good (six in one afternoon).
+
 ## [2.40.4] - 2026-12-01
 
 ### Added
@@ -2348,7 +2358,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...HEAD
+[2.40.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...v2.40.5
 [2.40.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...v2.40.4
 [2.40.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...v2.40.3
 [2.40.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...v2.40.2

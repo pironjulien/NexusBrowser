@@ -344,6 +344,48 @@ public sealed class ScriptTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task OutOfPackageCallsSideBySideAnswerCleanlyAndLeaveNoTaskBehind()
+    {
+        // 2026-12-01: the workstation sync reads Chrome's keys this way from a Claude session, several at once. A state query
+        // of the one-shot task failed for an instant ("The system cannot find the file specified") and its message followed
+        // the value read, and a single silent Unregister-ScheduledTask left six tasks behind in an afternoon. Four calls side
+        // by side through the task path itself (Invoke-RegistreHorsPaquet works out of a package too): each answers its
+        // value alone on stdout, nothing on stderr, and no task of theirs remains.
+        string key = @"HKCU\Software\NexusBrowser.Tests-" + Guid.NewGuid().ToString("N");
+        string script = Repo.File("scripts", "registre-reel.ps1");
+        static string[] Taches() => [.. Shells.Lines(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", "/query /fo csv /nh")
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!.StandardOutput.ReadToEnd())
+            .Select(l => l.Split(',')[0].Trim('"').TrimStart('\\')).Where(n => n.StartsWith("NexusBrowser-registre-", StringComparison.Ordinal))];
+        var avant = Taches().ToHashSet();
+        try
+        {
+            var appels = Enumerable.Range(0, 4).Select(i =>
+            {
+                string probe = _dir[$"registry-side-by-side-{i}.ps1"];
+                string cle = Shells.Quote(key + @"\k" + i), fichier = Shells.Quote(script);
+                File.WriteAllText(probe, $$"""
+                    . {{fichier}}
+                    $null = Invoke-RegistreHorsPaquet @(@{ action = 'set'; cle = {{cle}}; valeur = 'v{{i}}' }) {{fichier}}
+                    "get=[$((Invoke-RegistreHorsPaquet @(@{ action = 'get'; cle = {{cle}} }) {{fichier}})[0])]"
+                    """);
+                return Shells.FileAsync(Shells.Pwsh, probe);
+            }).ToList();
+            var resultats = await Task.WhenAll(appels);
+            for (var i = 0; i < resultats.Length; i++)
+            {
+                var (code, stdout, stderr) = resultats[i];
+                Assert.True(code == 0 && stderr.Trim().Length == 0, stdout + stderr);
+                Assert.Equal([$"get=[v{i}]"], Shells.Lines(stdout));
+            }
+            Assert.DoesNotContain(Taches(), n => !avant.Contains(n));
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false);
+        }
+    }
+
     [Theory]
     [InlineData(Shells.WindowsPowerShell)]
     [InlineData(Shells.Pwsh)]

@@ -95,6 +95,22 @@ function Test-RegistreEmpaquete {
     return $false
 }
 
+# Removes the one-shot task and checks it is gone. A single silent Unregister-ScheduledTask could fail for an instant (task
+# still stopping, or the scheduler busy with other tasks) and leave the task behind for good: six were left on 2026-12-01
+# by one afternoon of workstation syncs. A few short retries; whatever still fails is left to the sync's cleanup.
+function Remove-RegistreTache([string]$Nom) {
+    for ($essai = 0; $essai -lt 10; $essai++) {
+        Stop-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $Nom -Confirm:$false -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 200
+        # Gone only when two reads agree: the same passing scheduler error also answers "not found" for a live task.
+        if (-not (Get-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue)) {
+            Start-Sleep -Milliseconds 200
+            if (-not (Get-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue)) { return }
+        }
+    }
+}
+
 function Invoke-RegistreHorsPaquet([object[]]$Operations, [string]$Fichier) {
     $nom = "NexusBrowser-registre-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
     # Outside %AppData% / %LocalAppData% (virtualized as well for a packaged app), so the task sees these files.
@@ -117,19 +133,22 @@ function Invoke-RegistreHorsPaquet([object[]]$Operations, [string]$Fichier) {
         $fin = (Get-Date).AddSeconds(90)
         do {
             Start-Sleep -Milliseconds 200
-            $info = Get-ScheduledTaskInfo -TaskName $nom
-            $termine = $info.LastTaskResult -notin @(0x41303, 0x41301, 0x41325) -and (Get-ScheduledTask -TaskName $nom).State -ne "Running"
+            # The answer file is the signal; the task's state only ends the wait early. A state query can fail for an
+            # instant while other tasks are registered or removed ("The system cannot find the file specified", 2026-12-01):
+            # that error used to reach the caller's output, after the value read, and the next poll simply asks again.
+            $info = Get-ScheduledTaskInfo -TaskName $nom -ErrorAction SilentlyContinue
+            $tache = Get-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue
+            $termine = $info -and $tache -and $info.LastTaskResult -notin @(0x41303, 0x41301, 0x41325) -and $tache.State -ne "Running"
         } while (-not (Test-Path -LiteralPath $reponse) -and -not $termine -and (Get-Date) -lt $fin)
         if (-not (Test-Path -LiteralPath $reponse)) {
-            $etat = "{0} (0x{1:X8})" -f (Get-ScheduledTask -TaskName $nom).State, (Get-ScheduledTaskInfo -TaskName $nom).LastTaskResult
+            $etat = "{0} (0x{1:X8})" -f (Get-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue).State, (Get-ScheduledTaskInfo -TaskName $nom -ErrorAction SilentlyContinue).LastTaskResult
             throw "Real registry out of package: no answer from task $nom within 90 s (task $etat)"
         }
         $answer = [IO.File]::ReadAllText($reponse, $utf8) | ConvertFrom-Json
         if (-not $answer.ok) { throw "Real registry out of package: $($answer.erreur)" }
         return , @($answer.resultats)
     } finally {
-        Stop-ScheduledTask -TaskName $nom -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $nom -Confirm:$false -ErrorAction SilentlyContinue
+        Remove-RegistreTache $nom
         Remove-Item -LiteralPath $script, $requete, $reponse, "$reponse.tmp" -Force -ErrorAction SilentlyContinue
     }
 }
