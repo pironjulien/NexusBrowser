@@ -15,6 +15,8 @@
     const HANDSHAKE_TIMEOUT_MS = 10000;
     const NONCE_RE = /^[A-Za-z0-9_-]{43}$/;
     const encoder = new TextEncoder();
+    // Limite du pont pour une trame (BridgeServer.MaxRequestBytes, 16 Mio), moins l'enveloppe (seq, mac).
+    const MAX_FRAME_BYTES = 16 * 1024 * 1024 - 4096;
 
     // Échec attendu, sans suite à donner (socket déjà fermée, écouteur de l'appelant en erreur) : tracé, jamais muet.
     function swallowed(where, error) {
@@ -183,7 +185,19 @@
         send(payload) {
             if (!this.ready) return false;
             const seq = ++this.sent;
-            const body = JSON.stringify(payload);
+            let body = JSON.stringify(payload);
+            // Le pont refuse une trame de plus de 16 Mio en fermant la liaison : toutes les commandes en cours, celles
+            // des autres agents comprises, échouaient alors en « disconnected ». La réponse trop grosse est remplacée
+            // par une erreur claire pour sa seule commande.
+            if (body.length > MAX_FRAME_BYTES / 8 && payload && payload.requestId !== undefined) {
+                const bytes = encoder.encode(JSON.stringify(body)).length;
+                if (bytes > MAX_FRAME_BYTES) {
+                    body = JSON.stringify({
+                        requestId: payload.requestId, success: false, data: null,
+                        error: `The command ran, but its answer is too large for the bridge (${(bytes / 1048576).toFixed(1)} MB, limit 16 MB): ask for less (output_path, a selector, a region, max_bytes).`
+                    });
+                }
+            }
             this.sending = this.sending
                 .then(async () => {
                     const mac = await this._mac("c2s", seq, body);

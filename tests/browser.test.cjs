@@ -3492,6 +3492,127 @@ test('guet du pont : aucune connexion tant que le port 9224 n\'écoute pas, conn
     }
 });
 
+test('guet du pont : liaison refusée -> la pause de reconnexion tient, le guet ne relance pas chaque seconde', async () => {
+    const sockets = controlledSockets();
+    const host = nativeHostMock();
+    const native = nativePortMock();
+    const h = harness({}, {
+        WebSocket: sockets.ControlledWebSocket,
+        runtime: {id: EXT_ID, lastError: undefined, connectNative: (n) => native.connectNative(n),
+            sendNativeMessage: (name, msg, cb) => host.sendNativeMessage(name, msg, cb)}
+    });
+    try {
+        h.evalInContext('connectBridgeWS()');
+        native.ports[0].say({op: 'watch', listening: true});
+        assert.equal(sockets.instances.length, 1);
+        h.evalInContext('bridgeLink.fail("jeton refusé par le pont")');
+        for (let i = 0; i < 3; i++) native.ports[0].say({op: 'watch', listening: true});
+        assert.equal(sockets.instances.length, 1, 'refus : aucune nouvelle tentative avant la fin de la pause');
+        assert.equal(h.evalInContext('!!reconnectTimer'), true);
+        h.evalInContext('connectBridgeWS()');  // fin de la pause
+        assert.equal(sockets.instances.length, 2);
+        // Pont simplement arrêté puis relancé (fermeture sans refus) : rejoint dès que le guet le dit à l'écoute.
+        h.evalInContext('bridgeLink.close()');
+        native.ports[0].say({op: 'watch', listening: true});
+        assert.equal(sockets.instances.length, 3);
+    } finally {
+        h.evalInContext('if (bridgeLink) bridgeLink.close(); clearTimeout(reconnectTimer); clearInterval(keepaliveInterval);');
+    }
+});
+
+test('pont : réponse plus grosse que la limite du pont -> erreur pour cette seule commande, liaison gardée', async () => {
+    const bridge = bridgeHarness();
+    const {h, ws, server, stop} = bridge;
+    try {
+        await authenticated(bridge);
+        h.evalInContext('bridgeLink.send({requestId: "gros", success: true, data: "x".repeat(17 * 1024 * 1024), error: undefined})');
+        await until(() => server.replies().some(r => r.requestId === 'gros'), 'réponse', 20000);
+        const reply = server.replies().find(r => r.requestId === 'gros');
+        assert.equal(reply.success, false);
+        assert.equal(reply.data, null);
+        assert.match(reply.error, /too large for the bridge \(1\d\.\d MB, limit 16 MB\)/);
+        server.send({requestId: 'r2', action: 'eval', params: {tabId: 1, code: '1 + 1'}, client: TEST_CLIENT});
+        await until(() => server.replies().some(r => r.requestId === 'r2'), 'commande suivante');
+        assert.equal(server.replies().find(r => r.requestId === 'r2').data, 2);
+        assert.equal(ws.readyState, 1);
+    } finally { stop(); }
+});
+
+test('wait_download : URL signée et référent masqués, dans la réponse comme dans les erreurs', async () => {
+    const now = new Date().toISOString();
+    const tabs = {get: async (id) => ({id, url: 'http://127.0.0.1:5/full', windowId: 10})};
+    const item = {id: 9, url: 'http://127.0.0.1:5/f.txt?X-Amz-Signature=abc123def&page=2', referrer: 'http://127.0.0.1:5/full?access_token=secret987',
+        filename: 'C:\\Users\\x\\Downloads\\f.txt', mime: 'text/plain', startTime: now, danger: 'safe', totalBytes: 12, bytesReceived: 12, fileSize: 12};
+    let h = harness({}, {virtualTime: true, tabs, downloads: downloadsMock([[{...item, state: 'complete'}]]).api});
+    const done = await h.run('wait_download', {tabId: 1, timeoutMs: 1000});
+    assert.equal(done.data.url, 'http://127.0.0.1:5/f.txt?X-Amz-Signature=[masked]&page=2');
+    assert.equal(done.data.referrer, 'http://127.0.0.1:5/full?access_token=[masked]');
+    h = harness({}, {virtualTime: true, tabs, downloads: downloadsMock([[{...item, state: 'interrupted', error: 'NETWORK_FAILED'}]]).api});
+    const cut = await h.run('wait_download', {tabId: 1, timeoutMs: 500});
+    assert.match(cut.error, /interrupted \(NETWORK_FAILED\)/);
+    h = harness({}, {virtualTime: true, tabs, downloads: downloadsMock([[{...item, filename: '', state: 'in_progress'}]]).api});
+    const slow = await h.run('wait_download', {tabId: 1, timeoutMs: 300});
+    for (const res of [done, cut, slow]) for (const secret of ['abc123def', 'secret987']) assert.ok(!JSON.stringify(res).includes(secret), JSON.stringify(res));
+});
+
+test('wait_load : onglet fermé pendant l\'attente -> dit tout de suite, jamais un délai dépassé rendu comme réussi', async () => {
+    let gets = 0;
+    const h = harness({}, {tabs: {get: async (id) => {
+        if (++gets > 4) throw new Error('No tab with id: 1.');
+        return {id, url: 'about:blank', pendingUrl: 'https://example.invalid/', status: 'loading', windowId: 10};
+    }}});
+    const res = await h.run('wait_load', {tabId: 1, timeoutMs: 4000});
+    assert.match(String(res.error), /Tab 1 was closed while waiting/);
+    assert.equal(res.data, undefined);
+});
+
+test('débogueur : deux commandes pendant l\'attachement -> un seul attachement, aucune commande avant sa fin', async () => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const h = harness({}, {debuggerSendCommand: async (target, method) => { if (method === 'Page.enable') await held; return undefined; }});
+    const first = h.run('eval', {tabId: 1, code: '1'});
+    const second = h.run('eval', {tabId: 1, code: '2'});
+    for (let i = 0; i < 5; i++) await settle();
+    assert.equal(h.calls.filter(c => c.method === 'Runtime.evaluate').length, 0, 'aucune évaluation avant la fin de l\'attachement');
+    release();
+    assert.deepEqual([(await first).data, (await second).data], [1, 2]);
+    assert.equal(h.calls.filter(c => c.method === 'Page.enable' && !c.target.sessionId).length, 1);
+    assert.equal(h.calls.filter(c => c.method === 'Target.setAutoAttach' && !c.target.sessionId && c.params?.autoAttach === false).length, 0, 'pas pris pour une reprise');
+});
+
+test('2.9 deux images qui se chevauchent sur un onglet : champs sensibles masqués dans les deux, puis remis', async () => {
+    const page = (h) => [h('input', {id: 'card', name: 'cardNumber', value: '4970101234567890'}), h('input', {id: 'otp', name: 'otp', value: '482913'})];
+    const style = () => {
+        const props = {};
+        return {props, getPropertyValue: (p) => (props[p] ? props[p][0] : ''), getPropertyPriority: (p) => (props[p] ? props[p][1] : ''),
+            setProperty(p, v, prio = '') { props[p] = [v, prio]; }, removeProperty(p) { delete props[p]; }};
+    };
+    let dom;
+    let open;
+    const gate = new Promise((resolve) => { open = resolve; });
+    const seen = [];
+    const snapshot = () => ['card', 'otp'].map(id => dom.byId(id).style.getPropertyValue('-webkit-text-security'));
+    const r = richHarness(page, {debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.captureScreenshot') { await gate; seen.push(['capture', ...snapshot()]); return {data: 'AAAA'}; }
+        if (method === 'Page.printToPDF') { seen.push(['pdf', ...snapshot()]); return {data: 'AAAA'}; }
+        return undefined;
+    }});
+    dom = r.dom;
+    dom.win.location = {href: 'https://boutique.example.invalid/paiement'};
+    for (const id of ['card', 'otp']) dom.byId(id).style = style();
+    await r.h.run('pdf', {tabId: 1});  // monde isolé de l'onglet créé avant les deux commandes simultanées
+    seen.length = 0;
+    const shot = r.h.run('screenshot', {tabId: 1});
+    const pdf = r.h.run('pdf', {tabId: 1});
+    // La capture est retenue jusqu'à la fin du PDF (ancien code : il remettait les champs en clair) ou 400 ms.
+    Promise.race([pdf, new Promise((resolve) => setTimeout(resolve, 400))]).then(open);
+    const [a, b] = await Promise.all([shot, pdf]);
+    assert.equal(a.error, undefined, JSON.stringify(a.error));
+    assert.equal(b.error, undefined, JSON.stringify(b.error));
+    assert.deepEqual(plain(seen.map(s => s.slice(1))), [['disc', 'disc'], ['disc', 'disc']], JSON.stringify(seen));
+    assert.deepEqual(plain(snapshot()), ['', '']);
+});
+
 test('guet du pont : hôte natif ancien (opération inconnue) -> tentatives à l\'aveugle comme avant', async () => {
     const sockets = controlledSockets();
     const native = nativePortMock();

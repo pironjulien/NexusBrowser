@@ -5,6 +5,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.3] - 2026-12-01
+
+### Removed
+- CI: the zizmor workflow audit. CodeQL (language `actions`) and OpenSSF Scorecard already audit the workflows.
+
+### Fixed
+- An answer larger than the bridge's 16 MB limit (a long PDF, a large capture) no longer closes the extension's link:
+  every command in flight, other agents' included, failed with "disconnected". That command alone now fails with
+  "its answer is too large for the bridge" (extension 2.40.3).
+- Two images asked on one tab at the same time (a screenshot and a PDF, two captures) are taken one after the other:
+  the first one to finish put every sensitive field back in clear, and stopped the frame stream, while the second was
+  still capturing (extension 2.40.3).
+- Two commands arriving while a tab's debugger attaches wait for that one attachment; the second one ran before the
+  out-of-process iframes were followed, or dropped their sessions (extension 2.40.3).
+- `browser_wait_download` masks signed download addresses and referrers (`X-Amz-Signature`, `token=`...), in its
+  answer and in its errors, as the network log does (extension 2.40.3).
+- A link refused by the bridge (token, extension id, another program on the port) is retried with its growing pause
+  again: the bridge watch restarted an attempt, and a native host process, every second (extension 2.40.3).
+- A tab closed while `browser_wait_load`, a navigation or a capture waits for it is said at once ("Tab N was closed
+  while waiting"), never returned as a successful timeout (extension 2.40.3).
+
 ## [2.40.2] - 2026-12-01
 
 ### Changed
@@ -2300,7 +2321,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...HEAD
+[2.40.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...v2.40.3
 [2.40.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.1...v2.40.2
 [2.40.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.0...v2.40.1
 [2.40.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.39.0...v2.40.0

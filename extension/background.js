@@ -349,6 +349,7 @@ let lastBridgeAuthError = null;
 let reconnectTimer = null;
 let keepaliveInterval = null;
 let reconnectAttempts = 0;
+let bridgeRefused = false;  // dernière liaison fermée sur un refus (authentification), pas sur un simple arrêt du pont
 
 // Méthode d'authentification : l'hôte natif d'abord (installé par install.ps1) ; s'il manque à Chrome (application
 // du Microsoft Store, qui ne peut pas le déclarer) et que l'extension a été appairée (pair.html), la clé d'appairage.
@@ -491,8 +492,11 @@ function watchBridge() {
     port.onMessage.addListener((message) => {
         if (port !== bridgeWatch || message?.op !== "watch") return;
         bridgeListening = message.listening === true;
-        if (bridgeListening) {
-            reconnectAttempts = 0;
+        // Pont à l'écoute mais dernière liaison REFUSÉE (jeton, identifiant, autre programme sur le port) : le guet
+        // parle chaque seconde et annulait la pause, soit une tentative et un hôte natif par seconde sans fin. La
+        // pause en cours est laissée ; un pont simplement relancé (fermeture sans refus) est rejoint aussitôt.
+        if (bridgeListening && !(bridgeRefused && reconnectTimer)) {
+            if (!bridgeRefused) reconnectAttempts = 0;
             connectBridgeWS();
         }
     });
@@ -551,6 +555,7 @@ function openBridgeLink(auth) {
                 if (link.error) lastBridgeAuthError = link.error;
                 if (link.state !== "ready") return;
                 lastBridgeAuthError = null;
+                bridgeRefused = false;
                 reconnectAttempts = 0;
                 console.log("[NexusBrowser] Service worker authentifié auprès du pont " + BRIDGE_WS_URL);
                 link.send({ event: "bridge_connected", timestamp: Date.now() });
@@ -565,6 +570,7 @@ function openBridgeLink(auth) {
             onClose: (link) => {
                 if (link !== bridgeLink) return;
                 if (link.error) lastBridgeAuthError = link.error;
+                bridgeRefused = !!link.error;
                 bridgeLink = null;
                 if (keepaliveInterval) {
                     clearInterval(keepaliveInterval);
@@ -3756,29 +3762,43 @@ async function ensureDebugger(tabId) {
     }
 
     const target = { tabId };
-    if (!attachedDebuggers.has(tabId)) {
-        let resumed = false;
-        try {
-            await chrome.debugger.attach(target, "1.3");
-        } catch (e) {
-            if (!(e.message && e.message.includes("is already attached"))) {
-                console.log("[CDP Attach]", e.message);
-                throw new Error(`CDP attach error: ${e.message}`);
-            }
-            // Déjà attaché par CETTE extension avant un redémarrage du service worker : session reprise (domaines,
-            // réseau et suivi des iframes relancés), sinon les cadres hors processus seraient perdus.
-            resumed = true;
+    // Un seul attachement à la fois par onglet : une seconde commande arrivée pendant l'attachement attend sa fin
+    // (elle repartait avant le suivi des iframes, ou prenait « already attached » pour une reprise et coupait les
+    // sessions d'iframes de la première).
+    if (!attachedDebuggers.has(tabId) || debuggerAttaching.has(tabId)) {
+        let attaching = debuggerAttaching.get(tabId);
+        if (!attaching) {
+            attaching = attachDebugger(target).finally(() => debuggerAttaching.delete(tabId));
+            debuggerAttaching.set(tabId, attaching);
         }
-        attachedDebuggers.add(tabId);
-        try {
-            await setupDebuggerSession(target, resumed);
-        } catch (error) {
-            attachedDebuggers.delete(tabId);
-            throw new Error(`CDP attach error: ${error.message || error}`);
-        }
+        await attaching;
     }
     scheduleDebuggerDetach(tabId);
     return target;
+}
+const debuggerAttaching = new Map();  // tabId -> attachement en cours
+
+async function attachDebugger(target) {
+    const tabId = target.tabId;
+    let resumed = false;
+    try {
+        await chrome.debugger.attach(target, "1.3");
+    } catch (e) {
+        if (!(e.message && e.message.includes("is already attached"))) {
+            console.log("[CDP Attach]", e.message);
+            throw new Error(`CDP attach error: ${e.message}`);
+        }
+        // Déjà attaché par CETTE extension avant un redémarrage du service worker : session reprise (domaines,
+        // réseau et suivi des iframes relancés), sinon les cadres hors processus seraient perdus.
+        resumed = true;
+    }
+    attachedDebuggers.add(tabId);
+    try {
+        await setupDebuggerSession(target, resumed);
+    } catch (error) {
+        attachedDebuggers.delete(tabId);
+        throw new Error(`CDP attach error: ${error.message || error}`);
+    }
 }
 
 /**
@@ -4424,7 +4444,10 @@ async function settleNavigation(tabId, tab, { before = null, url = null } = {}) 
     while (Date.now() < deadline) {
         if (pendingDialogs.has(tabId)) return { data: { ...current, ...dialogInterruption(pendingDialogs.get(tabId)) } };
         await sleepMs(100);
-        try { current = await chrome.tabs.get(tabId); } catch (_) { break; }
+        try { current = await chrome.tabs.get(tabId); } catch (error) {
+            if (TAB_GONE.test(String(error?.message || ""))) return { error: tabGoneMessage(tabId) };
+            break;
+        }
         if (current?.pendingUrl || current?.status === "loading") continue;
         if (url && before && current?.url === before && before !== url) {
             const scheme = String(url).split(":")[0].toLowerCase();
@@ -5640,13 +5663,28 @@ async function maskSensitiveFields(tabId, on) {
 
 /** work() (capture, PDF) exécuté avec les champs sensibles masqués dans l'image, puis remis comme avant. */
 async function withSensitiveFieldsMasked(tabId, work) {
-    await maskSensitiveFields(tabId, true);
+    // Une image à la fois par onglet : deux captures qui se chevauchaient partageaient le masquage, la première
+    // finie remettait TOUS les champs en clair (et arrêtait le flux d'images) pendant que la seconde capturait.
+    const previous = captureMaskQueues.get(tabId) || Promise.resolve();
+    let release;
+    const tail = previous.then(() => new Promise((resolve) => { release = resolve; }));
+    captureMaskQueues.set(tabId, tail);
+    await previous;
     try {
-        return await work();
+        await maskSensitiveFields(tabId, true);
+        try {
+            return await work();
+        } finally {
+            await maskSensitiveFields(tabId, false).catch(() => {});
+        }
     } finally {
-        await maskSensitiveFields(tabId, false).catch(() => {});
+        // previous est résolue : la promesse de tail est déjà créée, release est posé.
+        await Promise.resolve();
+        if (captureMaskQueues.get(tabId) === tail) captureMaskQueues.delete(tabId);
+        release();
     }
 }
+const captureMaskQueues = new Map();  // tabId -> fin de la dernière image demandée sur cet onglet
 
 // Attente bornée d'une page prête avant une capture (navigation, document, première image) : une seule échéance
 // partagée par toutes les étapes d'une même capture, jamais une pause fixe.
@@ -5669,7 +5707,9 @@ async function settleBeforeCapture(tabId) {
                 const state = await evaluateIsolated({ tabId, code: "document.readyState" });
                 loading = state?.data === "loading" || state?.data === "interactive";
             }
-        } catch (_) {
+        } catch (error) {
+            // Onglet fermé : rien à attendre (la capture attendait 5 s puis échouait ailleurs).
+            if (TAB_GONE.test(String(error?.message || ""))) throw new Error(tabGoneMessage(tabId));
             // Contexte détruit par la navigation en cours : la nouvelle page n'est pas encore là.
             loading = true;
         }
@@ -6961,8 +7001,9 @@ function publicDownload(d) {
     return {
         id: d.id,
         path: d.filename || null,
-        url: d.finalUrl || d.url,
-        referrer: d.referrer || null,
+        // Masquées comme dans le journal réseau : une URL signée (X-Amz-Signature, token=) sortait en clair.
+        url: maskUrl(d.finalUrl || d.url || ""),
+        referrer: d.referrer ? maskUrl(d.referrer) : null,
         state: d.state,
         danger: d.danger,
         mime: d.mime,
@@ -7005,7 +7046,7 @@ async function waitForDownload(params = {}, client = null) {
             return { data: { success: true, ...publicDownload(chosen), waited_ms: Date.now() - start } };
         }
         if (chosen && chosen.state === "interrupted") {
-            return { error: `Download interrupted (${chosen.error || "unknown reason"}): ${chosen.finalUrl || chosen.url}` };
+            return { error: `Download interrupted (${chosen.error || "unknown reason"}): ${maskUrl(chosen.finalUrl || chosen.url || "")}` };
         }
         if (Date.now() - start >= timeoutMs) break;
         await sleepMs(200);
@@ -7013,7 +7054,7 @@ async function waitForDownload(params = {}, client = null) {
     if (chosen) {
         const danger = chosen.danger && !["safe", "accepted"].includes(chosen.danger)
             ? `; Chrome rates it "${chosen.danger}" and waits for the user's decision (never accepted by the agent)` : "";
-        return { error: `Download not finished after ${timeoutMs} ms (state ${chosen.state}, ${chosen.bytesReceived}/${chosen.totalBytes} bytes${danger}): ${chosen.filename || chosen.url}` };
+        return { error: `Download not finished after ${timeoutMs} ms (state ${chosen.state}, ${chosen.bytesReceived}/${chosen.totalBytes} bytes${danger}): ${chosen.filename || maskUrl(chosen.url || "")}` };
     }
     return { error: `No download${origin ? ` from ${origin}` : ""} started since ${new Date(since).toISOString()} (timeout ${timeoutMs} ms). A Chrome "Save as" window may be waiting for the user.` };
 }
@@ -7197,6 +7238,9 @@ async function findElements(params = {}) {
 /**
  * Wait for document complete and network idle
  */
+const TAB_GONE = /No tab with id/i;
+function tabGoneMessage(tabId) { return `Tab ${tabId} was closed while waiting: nothing more to wait for (browser_list_tabs).`; }
+
 async function waitForLoad(params = {}) {
     let tabId = await resolveTargetTab(params);
 
@@ -7230,6 +7274,8 @@ async function waitForLoad(params = {}) {
                 try { url = (await chrome.tabs.get(tabId))?.url || null; } catch (error) { swallowed("tab address before waiting for load", error); }
                 return { error: chromeProtectedMessage(url) };
             }
+            // Onglet fermé pendant l'attente : dit tout de suite, jamais rendu comme un délai dépassé « réussi ».
+            if (TAB_GONE.test(String(e?.message || ""))) return { error: tabGoneMessage(tabId) };
         }
         await sleepMs(100);
     }
