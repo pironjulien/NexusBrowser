@@ -24,6 +24,14 @@ let swallowedSentSeq = 0;
 /** Error text safe for a log: first line, no address, path, e-mail, quoted text (page text, a value) or long token. */
 function cleanLogText(text, max) {
     let t = String(text ?? "").trim().split(/\r?\n/)[0];
+    // Erreur brute du protocole de Chrome ({"code":-32000,"message":"…"}) : ses guillemets de JSON effaçaient tout
+    // (« {…:-32000,…:… } », 300 lignes illisibles) ; lue comme « CDP -32000: message », message nettoyé comme le reste.
+    const cdp = /^\{"code":(-?\d+),"message":"((?:[^"\\]|\\.)*)"(?:,"data":"(?:[^"\\]|\\.)*")?\}$/.exec(t);
+    if (cdp) {
+        let message = cdp[2];
+        try { message = JSON.parse(`"${cdp[2]}"`); } catch (_) { /* échappement invalide : texte brut gardé, nettoyé ci-dessous */ }
+        t = `CDP ${cdp[1]}: ${message}`;
+    }
     t = t.replace(/\b[a-z][a-z0-9+.\-]{1,15}:\/\/[^\s"'<>]*|\bwww\.[^\s"'<>]+/gi, "<url>")
         .replace(/\b[a-z]:[\\/][^\s"'<>]*|\\\\[^\s"'<>]+/gi, "<path>")
         .replace(/[^\s@'"]+@[^\s@'"]+\.[a-z]{2,}/gi, "<email>")
@@ -76,7 +84,7 @@ const AGY_FEATURES = [
     "history-navigation-cdp", "full-page-capture", "opener-tabs-webnav",
     "installer-reload", "tab-list-redaction", "download-ownership", "gmail-counter", "wait-load-navigation",
     "map-field-labels", "bridge-pairing", "scroll-panel", "bridge-watch", "reload-drain",
-    "page-errors", "set-aside-log"
+    "page-errors", "set-aside-log", "eval-repl"
 ];
 
 let attachedDebuggers = new Set();
@@ -1139,6 +1147,24 @@ function authorizeCommand(action, params, client) {
     return foreignTabMessage(tabId, owner, client);
 }
 
+/**
+ * Onglet sans agent qui n'existe plus (fermé, sa propriété oubliée avec lui) : « tab no longer exists », pas « user's
+ * tab: refused », qui faisait croire à un onglet de l'utilisateur et chercher une adoption (relevé du 27/11 au 03/12).
+ */
+async function refusalOfGoneTab(refusal) {
+    const unowned = /^Tab (\d+) is not driven by any agent/.exec(refusal);
+    if (!unowned) return refusal;
+    const tabId = Number(unowned[1]);
+    try {
+        await chrome.tabs.get(tabId);
+        return refusal;
+    } catch (error) {
+        if (!/No tab with (given )?id/i.test(String(error?.message || error))) return refusal;
+        return `Tab ${tabId} no longer exists (closed): nothing was done. browser_list_tabs lists the open tabs; ` +
+            "browser_new_tab opens a new one.";
+    }
+}
+
 async function handleCommand(req) {
     await extensionStateReady;
     const action = normalizedAction(req);
@@ -1151,7 +1177,7 @@ async function handleCommand(req) {
     // par le pont dans le canal signé, jamais lu dans les paramètres.
     if (client) await noteClientAlive(client, req.gone);
     const refusal = authorizeCommand(action, params, client);
-    if (refusal) return { error: refusal };
+    if (refusal) return { error: await refusalOfGoneTab(refusal) };
     // Rechargement en cours : refus immédiat (rien n'a été fait), sans attente entre ce contrôle et le compte ci-dessous.
     if (reloadDraining && !RELOAD_ADMITTED_ACTIONS.has(action)) return { error: RELOADING_MESSAGE };
     const counted = action !== "reload_extension";
@@ -3923,7 +3949,11 @@ async function detachDebugger(tabId) {
     forgetFocusEmulation(tabId);
     try {
         if (chrome.debugger?.detach) await chrome.debugger.detach({ tabId });
-    } catch (error) { swallowed("debugger detach", error); }
+    } catch (error) {
+        // Onglet déjà fermé : le débogueur est parti avec lui, rien d'anormal (281 lignes de journal en une semaine).
+        if (/No tab with (given )?id/i.test(String(error?.message || error))) return;
+        swallowed("debugger detach", error);
+    }
 }
 
 /**
@@ -4467,11 +4497,25 @@ async function navigateTab(params) {
 
     resetNetworkTracking(tabId);
     // Débogueur attaché d'abord : une boîte beforeunload de la page quittée est vue (rapportée, onglet gardé derrière).
-    try { await ensureDebugger(tabId); } catch (error) { swallowed("debugger before navigation", error); }
+    let target = null;
+    try { target = await ensureDebugger(tabId); } catch (error) { swallowed("debugger before navigation", error); }
     let before = null;
     try { before = (await chrome.tabs.get(tabId))?.url || null; } catch (error) { swallowed("address before navigation", error); }
+    const loader = target ? () => mainDocumentLoader(target) : null;
+    const loaderBefore = loader ? await loader() : null;
     const updatedTab = await chrome.tabs.update(tabId, { url });
-    return await withHandoff(tabId, await settleNavigation(tabId, updatedTab, { before, url }));
+    return await withHandoff(tabId, await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore }));
+}
+
+/** Document du cadre principal (loaderId) : un nouveau document chargé en change, une navigation refusée non. */
+async function mainDocumentLoader(target) {
+    try {
+        const { frameTree } = await chrome.debugger.sendCommand(target, "Page.getFrameTree");
+        return frameTree?.frame?.loaderId || null;
+    } catch (error) {
+        swallowed("main document before/after navigation", error);
+        return null;
+    }
 }
 
 /**
@@ -4479,7 +4523,7 @@ async function navigateTab(params) {
  * encore en place (un geste ou un wait_load enchaîné visait la page quittée, mesuré le 03/11). Une navigation que
  * Chrome refuse sans erreur (data: de premier niveau ouverte par une extension) est dite, pas annoncée réussie.
  */
-async function settleNavigation(tabId, tab, { before = null, url = null } = {}) {
+async function settleNavigation(tabId, tab, { before = null, url = null, loader = null, loaderBefore = null } = {}) {
     if (!tab?.pendingUrl && tab?.status !== "loading") return { data: tab };
     const deadline = Date.now() + NAVIGATION_SETTLE_MS;
     let current = tab;
@@ -4498,7 +4542,17 @@ async function settleNavigation(tabId, tab, { before = null, url = null } = {}) 
                 // premier plan ni clavier dans un onglet vide (axe « invisible »), jamais par la barre d'adresse.
                 return { error: `Chrome refused to open a data: URL from an extension: the tab stays on ${before}. Nothing else was done. Same page, still in the background: browser_navigate to about:blank, then browser_eval with document.open(); document.write(<the HTML>); document.close().` };
             }
-            return { error: `Chrome refused to open ${url}: the tab stays on ${before}. Nothing else was done.` };
+            // Même adresse qu'avant : refus de Chrome (même document) ou redirection du site vers l'adresse de départ
+            // (nouveau document chargé). Annoncer un refus après une redirection faisait renvoyer une navigation faite.
+            const loaderAfter = loader && loaderBefore ? await loader() : null;
+            if (loaderAfter && loaderAfter !== loaderBefore) {
+                return { data: { ...current, redirected_back: true,
+                    note: `The page of ${url} loaded and the site redirected the tab back to ${before} (a sign-in or ` +
+                        "consent wall, a moved page): read the page before acting." } };
+            }
+            if (loaderAfter) return { error: `Chrome refused to open ${url}: the tab stays on ${before}. Nothing else was done.` };
+            return { error: `The tab is back on ${before} after opening ${url}: Chrome refused it, or the site loaded it ` +
+                "and redirected back (the navigation may have run). Read the page before resending." };
         }
         return { data: current };
     }
@@ -4548,6 +4602,13 @@ const LATE_EVAL_KEEP_MS = 10 * 60 * 1000;
 
 function evalKey(tabId, code) { return `${tabId}|${code}`; }
 
+// Page rechargée ou quittée pendant le script (souvent par le script lui-même) : Chrome répond par une erreur brute
+// {"code":-32000,"message":"Inspected target navigated or closed"}, remontée telle quelle sans outcome (20 fois).
+const TARGET_NAVIGATED = /Inspected target navigated or closed/i;
+const EVAL_NAVIGATED_MESSAGE = "The page navigated, reloaded or closed while browser_eval ran (often the script's own " +
+    "doing: a location change, a form submitted): its result is lost and the script may have run in part. Read the " +
+    "page (browser_content, browser_wait_load) before resending anything.";
+
 async function evaluateScript(params) {
     let tabId = await resolveTargetTab(params);
     const code = params.code || params.script || params.expression;
@@ -4582,12 +4643,22 @@ async function evaluateScript(params) {
     let outcome;
     try {
         const target = await ensureDebugger(tabId);
-        const result = await sendCommandWatchingDialogs(target, "Runtime.evaluate", {
-            expression: code,
-            returnByValue: true,
-            awaitPromise: true,
-            userGesture: true
-        });
+        // replMode : comme la console DevTools, await au premier niveau et let/const redéclarables d'un appel à
+        // l'autre (« await is only valid in async functions », « Identifier 'out' has already been declared » : 32 échecs
+        // du 27/11 au 03/12).
+        let result;
+        try {
+            result = await sendCommandWatchingDialogs(target, "Runtime.evaluate", {
+                expression: code,
+                returnByValue: true,
+                awaitPromise: true,
+                userGesture: true,
+                replMode: true
+            });
+        } catch (error) {
+            if (TARGET_NAVIGATED.test(String(error?.message || error))) throw new Error(EVAL_NAVIGATED_MESSAGE);
+            throw error;
+        }
         if (result?.__dialog) {
             outcome = { data: dialogInterruption(result.__dialog), dialog: true };
             return { data: outcome.data };

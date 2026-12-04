@@ -159,7 +159,8 @@ public sealed class BridgeServer : IAsyncDisposable
     private sealed record PendingCommand(
         BridgeClientConnection Owner,
         TaskCompletionSource<JsonObject> Future,
-        string Action);
+        string Action,
+        long SentAt);
 
     public BridgeServer(
         int port = DefaultPort,
@@ -991,7 +992,7 @@ public sealed class BridgeServer : IAsyncDisposable
             lock (_stateLock)
             {
                 if (_draining && !shutdownProbe) throw new InvalidOperationException("Bridge update in progress: no command was sent; retry after reconnecting.");
-                _pendingRequests[reqId] = new PendingCommand(chosen, tcs, normalizedAction);
+                _pendingRequests[reqId] = new PendingCommand(chosen, tcs, normalizedAction, Environment.TickCount64);
             }
 
             try
@@ -1013,7 +1014,7 @@ public sealed class BridgeServer : IAsyncDisposable
                     }
                     chosen.WebSocket.Abort(); // ends its receive loop, which releases the commands waiting on it
                     LogTimeout(normalizedAction, client, chosen, timeout, "not sent, the extension took nothing; its connection is closed");
-                    throw new TimeoutException($"Command '{action}' was not sent: the extension took nothing for {timeout}s, its connection is closed. Nothing was sent.");
+                    throw new TimeoutException($"Command '{action}' was not sent: the extension took nothing for {Seconds(timeout)}s, its connection is closed. Nothing was sent.");
                 }
                 break;
             }
@@ -1053,8 +1054,9 @@ public sealed class BridgeServer : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            LogTimeout(normalizedAction, client, chosen, timeout, "sent, no answer from the extension");
-            throw new TimeoutException($"Command '{action}' timed out after {timeout}s.");
+            string others = PendingInExtension(chosen, reqId);
+            LogTimeout(normalizedAction, client, chosen, timeout, $"sent, no answer from the extension; {others}");
+            throw new TimeoutException($"Command '{action}' timed out after {Seconds(timeout)}s ({others}).");
         }
         finally
         {
@@ -1095,7 +1097,29 @@ public sealed class BridgeServer : IAsyncDisposable
     /// address, a value typed, a script).</summary>
     private void LogTimeout(string action, (string Agent, string Id)? client, BridgeClientConnection connection, double timeout, string what) =>
         Log("WARNING", $"Command timeout: action={action} agent={client?.Agent ?? "-"} role={connection.Role} " +
-            $"extension={connection.ExtensionId} after={timeout.ToString(CultureInfo.InvariantCulture)}s ({what})");
+            $"extension={connection.ExtensionId} after={Seconds(timeout)}s ({what})");
+
+    /// <summary>A delay as people read it: invariant culture, one decimal at most ("11.5", never "11,479692900000373").</summary>
+    internal static string Seconds(double seconds) => Math.Round(seconds, 1).ToString("0.#", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The other commands sent to the same extension and still unanswered when one times out: how many, which actions
+    /// and how long the oldest has waited (never their parameters). The extension fell silent for about 20 minutes twice
+    /// with 6 or 7 sessions at work (02/12, 03/12), cause unknown: this says next time what it was busy with.
+    /// </summary>
+    private string PendingInExtension(BridgeClientConnection connection, string reqId)
+    {
+        List<PendingCommand> others;
+        lock (_stateLock)
+            others = _pendingRequests.Where(kv => kv.Key != reqId && kv.Value.Owner.ExtensionId == connection.ExtensionId)
+                .Select(kv => kv.Value).ToList();
+        if (others.Count == 0) return "no other command pending in the extension";
+        string actions = string.Join(", ", others.GroupBy(o => o.Action, StringComparer.Ordinal)
+            .OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => g.Count() > 1 ? $"{g.Key} x{g.Count()}" : g.Key));
+        double oldest = (Environment.TickCount64 - others.Min(o => o.SentAt)) / 1000.0;
+        return $"{others.Count} other command(s) pending in the extension: {actions}; oldest sent {Seconds(oldest)}s ago";
+    }
 
     // -------------------------------------------------------------------------
     // HTTP REST Server (127.0.0.1:(port + 1))

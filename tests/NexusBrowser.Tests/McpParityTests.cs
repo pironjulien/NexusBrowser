@@ -450,6 +450,32 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task RegionWithoutAWholeViewImageTakesItFirstWithoutAttachingIt()
+    {
+        // "region needs a whole-view image of this tab first", 7 refusals from 27/11 to 03/12, often right after new_tab.
+        string dataUrl;
+        using (var bitmap = new SKBitmap(4000, 1800))
+        {
+            bitmap.Erase(SKColors.White);
+            using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+            dataUrl = "data:image/png;base64," + Convert.ToBase64String(png.ToArray());
+        }
+        using var session = new EngineSession((action, _) => new JsonObject { ["dataUrl"] = dataUrl, ["devicePixelRatio"] = 1, ["zoom"] = 1 });
+        var zoomed = await session.CallAsync("browser_screenshot", Args("""{"tab_id":7,"inline":true,"region":[0,0,100,100]}"""));
+        Assert.False((bool)zoomed["isError"]!, zoomed.ToJsonString());
+        var sent = session.Commands.Where(c => (string?)c["action"] == "screenshot").ToList();
+        Assert.Equal(2, sent.Count);
+        Assert.Null(sent[0]["params"]!["region"]);  // the whole view first
+        Assert.Equal(200, (int)sent[1]["params"]!["region"]!["width"]!);  // read in the pixels of that 2000 px image
+        Assert.Equal(2, zoomed["content"]!.AsArray().Count);  // the text and the zoomed image only
+        Assert.Contains("took one first (not attached)", (string)Payload(zoomed)["data"]!["note"]!, StringComparison.Ordinal);
+
+        // The whole view taken for it was never sent: asked now, it is attached, not "unchanged".
+        var whole = await session.CallAsync("browser_screenshot", Args("""{"tab_id":7,"inline":true}"""));
+        Assert.Equal(2, whole["content"]!.AsArray().Count);
+    }
+
+    [Fact]
     public async Task InlineCaptureKeepsThe3MbCeilingAndDropsLowBitsBeforeLossy()
     {
         // 4 random low bits per color: lossless WebP is above 3 MB, 2 dropped bits bring it under.

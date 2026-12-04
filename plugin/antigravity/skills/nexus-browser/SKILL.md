@@ -55,6 +55,11 @@ Do not create a question card just to report progress.
   A `browser_eval` cut by its 20 s timeout keeps running in the page: the identical script is refused while it runs
   and, once it has finished, returns its result (`earlier_run: true`) without running twice. Long work (a large
   upload by `fetch`) goes in an unawaited promise whose state the page keeps (`window.__job`), read by a later eval.
+- Never wait inside `browser_eval` (no polling loop, no `setTimeout` sleep): the script returns at once, then read
+  again or use `browser_wait_for` (up to 50 s a call). It runs like the DevTools console: top-level `await`, and
+  `let`/`const` declared again from one call to the next. A page that navigates or reloads during the script answers
+  `outcome="unknown"`: read the page before resending.
+- Waits (`timeout_ms`) are at most 50000 ms: the AI apps stop waiting for a tool after 60 s. For longer, call again.
 - `browser_upload` hands Chrome the file's real path and checks its size in the page (0 bytes or a mismatch: the
   input is emptied, `not_done`); the same file put again in the same field is refused while the page is still
   sending. Before submitting, check that the page lists each file once.
@@ -67,8 +72,9 @@ Do not create a question card just to report progress.
   update"), that brief foreground input is part of it: no extra confirmation; NexusWindows waits until the user is
   idle and gives the foreground back. Without NexusWindows, use the site's API or ask the user for that one step.
 - Images only on request: `browser_screenshot(tab_id, inline=True)` attaches the view (WebP, at most 2000 px);
-  `region=[x1, y1, x2, y2]`, in pixels of the last whole-view image, zooms on an area to read small text. A view
-  unchanged since the last image sent says `unchanged` and attaches nothing (`force=True` resends it).
+  `region=[x1, y1, x2, y2]`, in pixels of the last whole-view image (taken first, unattached, when there is none),
+  zooms on an area to read small text. A view unchanged since the last image sent says `unchanged` and attaches
+  nothing (`force=True` resends it). `full_page=True` is always written to a file (refused with `inline=True`).
   `browser_vision_inspect(tab_id, inline=True)` draws numbered markers with their `image_box`.
 - Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
   pause; `browser_wait_load` and `browser_wait_network_idle` also exist.

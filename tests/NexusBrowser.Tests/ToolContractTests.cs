@@ -466,25 +466,26 @@ public sealed partial class ToolContractTests
         using var session = new EngineSession((action, _) => action == "cdp-send" ? NeutralTrigger() : new JsonObject { ["ok"] = true });
         var calls = new (string Tool, string Args)[]
         {
-            ("browser_wait_load", """{"timeout_ms":60000,"tab_id":1}"""),
-            ("browser_wait_network_idle", """{"timeout_ms":112000,"tab_id":1}"""),
+            ("browser_wait_load", """{"timeout_ms":30000,"tab_id":1}"""),
+            ("browser_wait_network_idle", """{"timeout_ms":50000,"tab_id":1}"""),
             ("browser_click", """{"selector":"a","timeout_ms":30000,"tab_id":1}"""),
             ("browser_hover", """{"selector":"a","timeout_ms":40000,"tab_id":1}"""),
-            ("browser_fill", """{"selector":"a","value":"x","timeout_ms":50000,"tab_id":1}"""),
-            ("browser_check", """{"selector":"a","timeout_ms":70000,"tab_id":1}"""),
-            ("browser_wait_download", """{"timeout_ms":90000,"tab_id":1}"""),
+            ("browser_fill", """{"selector":"a","value":"x","timeout_ms":45000,"tab_id":1}"""),
+            ("browser_check", """{"selector":"a","timeout_ms":20000,"tab_id":1}"""),
+            ("browser_wait_download", """{"timeout_ms":48000,"tab_id":1}"""),
             ("browser_wait_load", """{"timeout_ms":1000,"tab_id":1}"""), // never under the ordinary 20 s
         };
         foreach (var (tool, args) in calls) await session.CallAsync(tool, Args(args));
         var timeouts = session.Commands.Where(c => (string?)c["action"] != "cdp-send").Select(c => (double)c["timeout"]!).ToList();
-        Assert.Equal([65.0, 115.0, 35.0, 45.0, 55.0, 75.0, 95.0, 20.0], timeouts);
+        Assert.Equal([35.0, 55.0, 35.0, 45.0, 50.0, 25.0, 53.0, 20.0], timeouts);
 
-        foreach (var (tool, extra) in new[] { ("browser_wait_load", ""), ("browser_wait_network_idle", ""), ("browser_wait_download", ""), ("browser_click", ",\"selector\":\"a\"") })
+        // The AI apps give up on a tool call after 60 s (Claude, Codex): a wait they would cut is refused, nothing sent.
+        foreach (var (tool, extra, wait) in new[] { ("browser_wait_load", "", 60000), ("browser_wait_network_idle", "", 115000), ("browser_wait_download", "", 90000), ("browser_wait_for", ",\"text\":\"x\"", 50001), ("browser_click", ",\"selector\":\"a\"", 200000) })
         {
             int before = session.Commands.Count;
-            var payload = Payload(await session.CallAsync(tool, Args($$"""{"timeout_ms":200000,"tab_id":1{{extra}}}""")));
+            var payload = Payload(await session.CallAsync(tool, Args($$"""{"timeout_ms":{{wait}},"tab_id":1{{extra}}}""")));
             Assert.Equal("error", (string?)payload["status"]);
-            Assert.Contains("at most 115000 ms", (string)payload["error"]!);
+            Assert.Contains("at most 50000 ms", (string)payload["error"]!);
             var sent = session.Commands.Skip(before).Select(c => (string)c["action"]!).ToList();
             Assert.True(sent.Count == 0, $"{tool} refused its wait but sent {string.Join(", ", sent)}");
         }
@@ -495,7 +496,7 @@ public sealed partial class ToolContractTests
     {
         using var session = new EngineSession((action, _) => action == "cdp-send" ? NeutralTrigger() : new JsonObject { ["ok"] = true });
         var payload = Payload(await session.CallAsync("browser_click", Args("""{"selector":"a","timeout_ms":200000,"tab_id":1}""")));
-        Assert.Contains("at most 115000 ms", (string)payload["error"]!);
+        Assert.Contains("at most 50000 ms", (string)payload["error"]!);
         Assert.Empty(session.Commands);
     }
 
@@ -512,10 +513,10 @@ public sealed partial class ToolContractTests
         await session.CallAsync("browser_fill", Args($$"""{"selector":"a","value":"{{post}}","timeout_ms":2000,"tab_id":1}""")); // one insertText
         var sent = session.Commands.Where(c => (string?)c["action"] is "type-keys" or "fill").ToList();
         Assert.Equal(5, sent.Count);
-        Assert.Equal([20.0, 47.25, 115.0, 49.0, 20.0], // 280 keys at 0.15 s, a shortcut 0.25 s, the wait, 5 s margin
+        Assert.Equal([20.0, 47.25, 55.0, 49.0, 20.0], // 280 keys at 0.15 s, a shortcut 0.25 s, the wait, 5 s margin
             sent.Select(c => Math.Round((double)c["timeout"]!, 6)));
         // The extension stops typing before the transport gives up: a known partial typing, never an unknown outcome.
-        Assert.Equal([15000, 42250, 110000, 44000],
+        Assert.Equal([15000, 42250, 50000, 44000],
             sent.Take(4).Select(c => (int)c["params"]!["deadlineMs"]!));
         Assert.Null(sent[4]["params"]!["deadlineMs"]);
     }
@@ -534,6 +535,20 @@ public sealed partial class ToolContractTests
         Assert.Equal(stopped, (string?)payload["error"]);
         Assert.Equal("partial", (string?)payload["outcome"]);
         Assert.False((bool)payload["retry_safe"]!);
+    }
+
+    [Fact]
+    public void EveryCallAnswersBeforeTheAIAppsStopWaiting()
+    {
+        // Claude cuts a tool call at 60.0 s ("The operation timed out."), Codex at its tool_timeout_sec (60 by default):
+        // waits of 60 to 115 s announced by the descriptions were cut with no answer (27/11 to 03/12).
+        Assert.True(McpServer.MaxTransportSeconds <= 55.0, $"{McpServer.MaxTransportSeconds} s");
+        Assert.Equal((int)((McpServer.MaxTransportSeconds - McpServer.TransportMarginSeconds) * 1000), McpServer.MaxWaitMs);
+        string tools = File.ReadAllText(Repo.File("native", "tools.json"));
+        var announced = Regex.Matches(tools, @"timeout_ms: at most (\d+)").Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        Assert.Equal(4, announced.Count);
+        Assert.All(announced, limit => Assert.Equal(McpServer.MaxWaitMs, limit));
+        Assert.DoesNotContain("115000", tools, StringComparison.Ordinal);
     }
 
     [Fact]

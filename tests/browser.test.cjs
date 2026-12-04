@@ -6342,3 +6342,117 @@ test('youtube : balises VTT imbriquées retirées en temps linéaire, « < » is
     assert.ok(Date.now() - started < 1000, 'parseVtt trop lent');
     assert.deepEqual(plain(cues).map(c => c.text), ['hello', 'a < b']);
 });
+
+// =============================================================================
+// 2.40.6 : erreurs relevées du 27/11 au 03/12.
+// =============================================================================
+test('2.40.6 browser_eval en mode console (replMode) : await au premier niveau, let/const redéclarables', async () => {
+    const h = harness();
+    await h.run('eval', {tabId: 1, code: '1 + 1'});
+    const call = h.calls.filter(c => c.method === 'Runtime.evaluate' && c.params.contextId === undefined).at(-1);
+    assert.equal(call.params.replMode, true);
+    assert.equal(call.params.awaitPromise, true);
+});
+
+test('2.40.6 browser_eval pendant un rechargement : message clair (peut avoir tourné), jamais l\'erreur brute de Chrome', async () => {
+    const h = harness({}, {debuggerSendCommand: (target, method, params) => {
+        if (method === 'Runtime.evaluate' && params.contextId === undefined) {
+            throw new Error('{"code":-32000,"message":"Inspected target navigated or closed"}');
+        }
+        return undefined;
+    }});
+    const res = await h.run('eval', {tabId: 1, code: 'location.reload()'});
+    assert.doesNotMatch(res.error, /-32000/);
+    assert.match(res.error, /^The page navigated, reloaded or closed while browser_eval ran/);
+    assert.match(res.error, /may have run/);  // outcome "unknown" côté moteur (McpRetryOutcome)
+});
+
+test('2.40.6 navigate : une redirection du site vers l\'adresse de départ est une page chargée, pas un refus de Chrome', async () => {
+    let state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10};
+    let gets = 0;
+    let loader = 'L0';
+    const h = harness({}, {
+        tabs: {
+            get: async () => {
+                gets++;
+                // La page demandée se charge, puis le site renvoie l'onglet à l'adresse de départ (nouveau document).
+                if (gets >= 3 && state.pendingUrl) { state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10}; loader = 'L1'; }
+                return state;
+            },
+            update: async (id, p) => { state = {...state, pendingUrl: p.url, status: 'loading'}; return state; }
+        },
+        debuggerSendCommand: (target, method) => method === 'Page.getFrameTree'
+            ? {frameTree: {frame: {id: 'MAIN', url: state.url, securityOrigin: 'https://old.invalid', loaderId: loader}}}
+            : undefined
+    });
+    const res = await h.run('navigate', {tabId: 1, url: 'https://new.invalid/login'});
+    assert.equal(res.error, undefined, res.error);
+    assert.equal(res.data.redirected_back, true);
+    assert.match(res.data.note, /redirected the tab back to https:\/\/old\.invalid\//);
+
+    // Même document avant et après : vrai refus de Chrome, toujours dit comme tel (rien n'a été fait).
+    gets = 0;
+    loader = 'L5';
+    state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10};
+    const stay = harness({}, {
+        tabs: {
+            get: async () => {
+                gets++;
+                if (gets >= 3 && state.pendingUrl) state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10};
+                return state;
+            },
+            update: async (id, p) => { state = {...state, pendingUrl: p.url, status: 'loading'}; return state; }
+        },
+        debuggerSendCommand: (target, method) => method === 'Page.getFrameTree'
+            ? {frameTree: {frame: {id: 'MAIN', url: state.url, securityOrigin: 'https://old.invalid', loaderId: loader}}}
+            : undefined
+    });
+    const refused = await stay.run('navigate', {tabId: 1, url: 'https://blocked.invalid/'});
+    assert.match(refused.error, /^Chrome refused to open https:\/\/blocked\.invalid\/: the tab stays on https:\/\/old\.invalid\/\. Nothing else was done\.$/);
+});
+
+test('2.40.6 onglet fermé : « no longer exists », pas « user\'s tab: refused »', async () => {
+    const h = harness({}, {autoOwn: false, tabs: {get: async (id) => {
+        if (id === 5) throw new Error('No tab with id: 5.');
+        return {id, url: 'https://example.invalid', windowId: 10};
+    }}});
+    const gone = await h.run('click', {tabId: 5, selector: 'button'});
+    assert.match(gone.error, /^Tab 5 no longer exists \(closed\): nothing was done\./);
+    const user = await h.run('click', {tabId: 6, selector: 'button'});
+    assert.match(user.error, /^Tab 6 is not driven by any agent \(user's tab\): refused/);
+});
+
+test('2.40.6 journal : détachement d\'un onglet fermé non journalisé, erreur brute du protocole lisible', async () => {
+    const h = harness();
+    await h.run('eval', {tabId: 1, code: '1'});
+    const before = h.evalInContext('swallowedRing.length');
+    h.ctx.chrome.debugger.detach = async () => { throw new Error('No tab with given id 1.'); };
+    await h.ctx.detachDebugger(1);
+    assert.equal(h.evalInContext('swallowedRing.length'), before, 'onglet déjà fermé : rien d\'anormal');
+    h.ctx.chrome.debugger.detach = async () => { throw new Error('Debugger is not attached to the tab with id: 1.'); };
+    await h.ctx.detachDebugger(1);
+    assert.equal(h.evalInContext('swallowedRing.length'), before + 1, 'les autres échecs restent journalisés');
+
+    assert.equal(h.ctx.cleanLogText('{"code":-32000,"message":"Inspected target navigated or closed"}', 160),
+        'CDP -32000: Inspected target navigated or closed');
+    // Le message reste nettoyé : adresse, texte cité et jeton masqués.
+    assert.equal(h.ctx.cleanLogText('{"code":-32000,"message":"Cannot open https://bank.example/a?t=1 \\"typed value\\" abcdefghijklmnopqrstuvwxyz123456"}', 160),
+        'CDP -32000: Cannot open <url> … …');
+});
+
+test('2.40.6 locator {hasText} seul : pris comme text (filtre Playwright employé comme critère)', () => {
+    const locatorKit = vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'extension', 'locator_kit.js'), 'utf8') + ';agyLocatorKit()');
+    const node = (tagName, text, children = []) => {
+        const el = {tagName, children, textContent: text, attributes: [], getAttribute: () => null, hasAttribute: () => false,
+            parentElement: null, parentNode: null, ownerDocument: null, shadowRoot: null};
+        for (const c of children) { c.parentElement = el; c.parentNode = el; }
+        return el;
+    };
+    const span = node('SPAN', 'Release notes');
+    const body = node('BODY', 'Release notes', [node('DIV', 'Release notes', [span])]);
+    const doc = {body, documentElement: body, querySelectorAll: () => []};
+    const found = locatorKit.collect(doc, {hasText: 'release'});
+    assert.equal(found.length, 1);
+    assert.equal(found[0].el, span);
+    assert.throws(() => locatorKit.collect(doc, {}), /Locator without criterion/);
+});

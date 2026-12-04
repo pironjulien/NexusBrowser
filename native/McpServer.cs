@@ -32,7 +32,12 @@ public sealed partial class McpServer : IDisposable
     internal const string BridgeTaskName = "NexusBrowser Bridge";
     public const double HeartbeatIntervalSeconds = 60.0 / 1.618;
     public const double TransportMarginSeconds = 5.0;
-    public const double MaxTransportSeconds = 115.0;
+    // The AI apps stop waiting for a tool call after 60 s: Claude ("The operation timed out." at 60.0 s, the MCP SDK's
+    // request timeout) and Codex (tool_timeout_sec, 60 by default); a 115 s limit let waits of 60 to 115 s be cut by
+    // the client with no answer at all (27/11 to 03/12). Every call answers before, the same for the three apps.
+    public const double MaxTransportSeconds = 55.0;
+    /// <summary>Longest timeout_ms a wait accepts: its answer, margin included, comes within <see cref="MaxTransportSeconds"/>.</summary>
+    public const int MaxWaitMs = (int)((MaxTransportSeconds - TransportMarginSeconds) * 1000);
     public const int ExportTextLimit = 100_000;
 
     public const string Instructions =
@@ -2704,10 +2709,11 @@ public sealed partial class McpServer : IDisposable
         if (waitMs < 0)
             throw new ArgumentException($"Invalid timeout_ms: {waitMs} (milliseconds, positive)");
         double waitS = waitMs / 1000.0;
-        if (waitS > MaxTransportSeconds)
+        if (waitMs > MaxWaitMs)
         {
             throw new ArgumentException(
-                $"timeout_ms={waitMs} refused: at most {(int)(MaxTransportSeconds * 1000)} ms (bridge limit). Split the wait into several calls.");
+                $"timeout_ms={waitMs} refused: at most {MaxWaitMs} ms (the AI apps stop waiting for a tool after 60 s). " +
+                "Nothing was sent. Split the wait into several calls.");
         }
         return Math.Min(Math.Max(floor, waitS + TransportMarginSeconds), MaxTransportSeconds);
     }

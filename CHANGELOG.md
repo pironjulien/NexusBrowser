@@ -5,6 +5,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.6] - 2026-12-04
+
+### Fixed
+- `browser_eval` runs like the DevTools console (CDP `replMode`): top-level `await` and `let`/`const` declared
+  again from one call to the next no longer fail ("await is only valid in async functions", "Identifier has
+  already been declared").
+- Waits are capped at 50 s (`timeout_ms` at most 50000, every answer within 55 s): Claude and Codex stop waiting
+  for a tool call after 60 s, so waits of 60 to 115 s were cut with no answer. The descriptions say so; a longer
+  wait is refused at once (`not_done`).
+- A site that redirects the tab back to its starting address is reported as a loaded page (`redirected_back`, with
+  a note), no longer as "Chrome refused to open ... Nothing else was done"; a real refusal (same document) is still
+  said as such.
+- A page that navigates or reloads during `browser_eval` answers a clear error with `outcome="unknown"` instead of
+  Chrome's raw `{"code":-32000,...}`.
+- A command on a tab that no longer exists says "Tab N no longer exists (closed)" instead of calling it the user's
+  tab.
+- Bridge timeouts are written with an invariant, rounded delay ("11.5s", never "11,479692900000373s"), and say how
+  many other commands the extension still holds, which ones and how long the oldest has waited (message and
+  `bridge.log`), to diagnose an extension that falls silent.
+- Logs: a debugger detach from a tab already closed is no longer written as a failure, and Chrome's raw protocol
+  errors stay readable ("CDP -32000: message") with the same masking.
+- `browser_screenshot(region=...)` without an earlier whole-view image takes that image first (not attached) instead
+  of refusing.
+- A locator with `hasText` alone is accepted, like `text`.
+
+### Changed
+- Tool descriptions and the skill: never wait inside `browser_eval` (return, then read again or `browser_wait_for`),
+  `full_page` is always written to a file (refused with `inline=True`).
+
 ## [2.40.5] - 2026-12-01
 
 ### Fixed
@@ -2358,7 +2387,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...HEAD
+[2.40.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...v2.40.6
 [2.40.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...v2.40.5
 [2.40.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...v2.40.4
 [2.40.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.2...v2.40.3

@@ -232,6 +232,18 @@ public sealed class RepositoryTests
     }
 
     [Fact]
+    public void SkillSaysNeverToWaitInsideEvalNorBeyondWhatTheAppsAllow()
+    {
+        // Scripts polling or sleeping inside browser_eval hit its 20 s timeout, and waits of 60 to 115 s were cut by the
+        // AI apps (27/11 to 03/12).
+        string skill = Text("plugin", "skills", "nexus-browser", "SKILL.md");
+        Assert.Contains("Never wait inside `browser_eval`", skill, StringComparison.Ordinal);
+        Assert.Contains("`browser_wait_for`", skill, StringComparison.Ordinal);
+        Assert.Contains($"at most {McpServer.MaxWaitMs} ms", skill, StringComparison.Ordinal);
+        Assert.DoesNotContain("115", skill, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ReadmeAnnouncesEvalFullAccessAndMaskedValues()
     {
         string readme = Text("README.md");

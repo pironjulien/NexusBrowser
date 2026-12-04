@@ -23,6 +23,9 @@ public sealed class RetryOutcomeTests
     // Refusal of the extension while it drains its commands for a reload (extension/background.js, RELOADING_MESSAGE,
     // the same text as BridgeServer.ReloadingMessage).
     [InlineData(BridgeServer.ReloadingMessage)]
+    // A tab closed meanwhile (extension/background.js, refusalOfGoneTab), and a wait longer than the AI apps allow.
+    [InlineData("Tab 5 no longer exists (closed): nothing was done. browser_list_tabs lists the open tabs; browser_new_tab opens a new one.")]
+    [InlineData("timeout_ms=90000 refused: at most 50000 ms (the AI apps stop waiting for a tool after 60 s). Nothing was sent. Split the wait into several calls.")]
     public void AFailureBeforeThePageIsNotDoneAndSafeToResend(string message)
     {
         var answer = Outcome(Error(message), idempotent: false);
@@ -49,6 +52,11 @@ public sealed class RetryOutcomeTests
     [InlineData("No response from the NexusBrowser bridge for 'click': the command may have run. It is not resent automatically; check the page state before running it again.")]
     [InlineData("Chrome Extension disconnected while processing request")]
     [InlineData("Command 'type-keys' cancelled while running: emergency stop")]
+    // Chrome's raw answer when the page navigates under a running command (browser_cdp_send, an older extension).
+    [InlineData("{\"code\":-32000,\"message\":\"Inspected target navigated or closed\"}")]
+    // browser_eval during a reload, as the extension now says it.
+    [InlineData("The page navigated, reloaded or closed while browser_eval ran (often the script's own doing: a location change, a form submitted): its result is lost and the script may have run in part. Read the page (browser_content, browser_wait_load) before resending anything.")]
+    [InlineData("The tab is back on https://a.example/ after opening https://b.example/: Chrome refused it, or the site loaded it and redirected back (the navigation may have run). Read the page before resending.")]
     public void AFailureAfterTheCommandLeftIsUnknownAndNeverSafe(string message)
     {
         var answer = Outcome(Error(message), idempotent: false);

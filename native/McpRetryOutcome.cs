@@ -17,7 +17,7 @@ public sealed partial class McpServer
 
     // A failure after the command left: it may have acted, so it is never resent blindly (outcome "unknown").
     internal static readonly Regex UnknownOutcomeError = new(
-        @"timed out after|may have run|disconnected while processing|cancelled while running",
+        @"timed out after|may have run|disconnected while processing|cancelled while running|inspected target navigated or closed",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // A key-by-key typing the extension stopped at its time limit: the characters it names were typed, nothing after

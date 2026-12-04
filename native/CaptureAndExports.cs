@@ -21,7 +21,7 @@ public sealed partial class McpServer
         GetBool(bridgeParams, "fullPage", false) ? MaxTransportSeconds : 20.0;
 
     private async Task<string> ExecuteCaptureToolAsync(string name, JsonObject args,
-        (string Agent, string Id) identity, int? pid, CancellationToken ct)
+        (string Agent, string Id) identity, int? pid, CancellationToken ct, bool attach = true)
     {
         var p = RequireTabParams(args);
         int tab = p["tab_id"]!.GetValue<int>();
@@ -29,6 +29,7 @@ public sealed partial class McpServer
         string? selector = GetString(args, "selector");
         int? mark = TryGetInt(args, "mark");
         bool full = GetBool(args, "full_page", false);
+        string? regionNote = null;
         if (!vision)
         {
             if (inline && full && mark is null && string.IsNullOrEmpty(selector))
@@ -42,7 +43,17 @@ public sealed partial class McpServer
                 double x1 = Number(a[0]), y1 = Number(a[1]), x2 = Number(a[2]), y2 = Number(a[3]);
                 if (x2 <= x1 || y2 <= y1) return ErrorJson("region: x2 must be greater than x1 and y2 greater than y1");
                 if (!_viewCaptures.TryGetValue((identity.Id, tab), out var view))
-                    return ErrorJson("region needs a whole-view image of this tab first: browser_screenshot(inline=True)");
+                {
+                    // No whole-view image of this tab yet (often right after browser_new_tab: refused 7 times from 27/11
+                    // to 03/12): taken now, not attached, and the region read in the pixels such an image has.
+                    string whole = await ExecuteCaptureToolAsync(name, new JsonObject { ["tab_id"] = tab, ["inline"] = true, ["force"] = true },
+                        identity, pid, ct, attach: false);
+                    if (!_viewCaptures.TryGetValue((identity.Id, tab), out view))
+                        return JsonNode.Parse(whole) is JsonObject failed && GetString(failed, "status") == "error"
+                            ? whole : ErrorJson("region needs a whole-view image of this tab first: browser_screenshot(inline=True)");
+                    regionNote = "No whole-view image of this tab had been sent: the tool took one first (not attached) and read " +
+                        $"the region in its pixels ({view.Width}x{view.Height}).";
+                }
                 double width = (x2 - x1) * view.Factor, height = (y2 - y1) * view.Factor;
                 double fit = Math.Min(MaxImageSide / (Math.Max(width, height) * view.Dpr), Math.Sqrt(MaxImagePixels / (width * height)) / view.Dpr);
                 p["region"] = new JsonObject { ["x"] = x1 * view.Factor, ["y"] = y1 * view.Factor, ["width"] = width, ["height"] = height };
@@ -57,7 +68,13 @@ public sealed partial class McpServer
         if (!inline)
         {
             p["output"] = GetString(args, "output_path") ?? DefaultCapturePath(vision ? "vision" : "browser");
-            return await CallBridgeFormattedAsync(action, p, budget, identity, pid, ct: ct);
+            string written = await CallBridgeFormattedAsync(action, p, budget, identity, pid, ct: ct);
+            if (regionNote is not null && JsonNode.Parse(written) is JsonObject answer && GetString(answer, "status") == "success")
+            {
+                answer["note"] = GetString(answer, "note") is { Length: > 0 } earlier ? $"{earlier} {regionNote}" : regionNote;
+                return answer.ToJsonString(CompactJson);
+            }
+            return written;
         }
         var data = await CallBridgeRawAsync(action, p, budget, identity, pid, ct) as JsonObject;
         if (data is null) return ErrorJson("Unexpected capture answer");
@@ -136,12 +153,16 @@ public sealed partial class McpServer
         }
         else
         {
-            _imageBlocks.Value?.Add(new JsonObject { ["type"] = "image", ["mimeType"] = "image/webp", ["data"] = Convert.ToBase64String(webp) });
-            _sentCaptures[printKey] = new SentCapture(geometry, fingerprint, Environment.TickCount64);
+            if (attach)
+            {
+                _imageBlocks.Value?.Add(new JsonObject { ["type"] = "image", ["mimeType"] = "image/webp", ["data"] = Convert.ToBase64String(webp) });
+                _sentCaptures[printKey] = new SentCapture(geometry, fingerprint, Environment.TickCount64);
+            }
             if (factor is > 0 && clip is null) _viewCaptures[(identity.Id, tab)] = new ViewCapture(factor.Value, dpr > 0 ? dpr : 1, widthOut, heightOut);
             while (_sentCaptures.Count > 512) _sentCaptures.TryRemove(_sentCaptures.MinBy(x => x.Value.SentAt).Key, out _);
             while (_viewCaptures.Count > 512) _viewCaptures.TryRemove(_viewCaptures.First().Key, out _);
         }
+        if (regionNote is not null) data["note"] = GetString(data, "note") is { Length: > 0 } before ? $"{before} {regionNote}" : regionNote;
         return new JsonObject { ["status"] = "success", ["data"] = data }.ToJsonString(CompactJson);
     }
 

@@ -432,6 +432,13 @@ function agyLocatorKit(install) {
         const loc = Object.assign({}, locator);
         if (loc.testid !== undefined && loc.testId === undefined) loc.testId = loc.testid;
         if (loc.alt !== undefined && loc.altText === undefined) loc.altText = loc.alt;
+        // hasText seul (filtre Playwright employé comme critère, 7 refus relevés) : l'élément le plus profond qui
+        // contient ce texte, comme text.
+        const given = (v) => v !== undefined && v !== null && v !== "";
+        if (given(loc.hasText) && !KNOWN_KEYS.some(k => given(loc[k]))) {
+            loc.text = loc.hasText;
+            delete loc.hasText;
+        }
         if (!KNOWN_KEYS.some(k => loc[k] !== undefined && loc[k] !== null && loc[k] !== "")) {
             throw new Error("Locator without criterion: role, label, text, placeholder, testId, altText or title required");
         }

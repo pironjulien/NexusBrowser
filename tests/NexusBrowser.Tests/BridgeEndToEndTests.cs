@@ -311,6 +311,58 @@ public sealed class BridgeEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task ATimeoutSaysItsDelayPlainlyAndWhatTheExtensionStillHolds()
+    {
+        // "timed out after 11,479692900000373s" (French culture, every decimal), and nothing said about the commands the
+        // extension held while it stayed silent for about 20 minutes (02/12, 03/12, 6 or 7 sessions at work).
+        // The bridge started under a French culture, as on the user's PC.
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fr-FR");
+        try { await TimeoutUnderTheCurrentCultureAsync(); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
+    }
+
+    private async Task TimeoutUnderTheCurrentCultureAsync()
+    {
+        string logFile = _dir["bridge.log"];
+        await using var bridge = new BridgeServer(port: 0, httpPort: 0, tokenFile: _tokenFile, logFile: logFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        var ct = TestContext.Current.CancellationToken;
+        using var workerWs = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(workerWs, _token, "native", "service_worker");
+        int received = 0;
+        var twoSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var extension = Task.Run(async () =>
+        {
+            // Takes every command and never answers.
+            while (await FakeExtension.ReceiveAsync(workerWs, ct) is not null)
+                if (Interlocked.Increment(ref received) == 2) twoSeen.TrySetResult();
+        }, ct);
+        {
+            using var waiting = Http();
+            var held = new[]
+            {
+                CommandAsync(waiting, bridge.HttpPort, "wait_for", new JsonObject { ["tab_id"] = 41, ["text"] = "x" }, "Codex", "codex-session1", timeout: 30),
+                CommandAsync(waiting, bridge.HttpPort, "wait_for", new JsonObject { ["tab_id"] = 43, ["text"] = "y" }, "Claude", "claude-session2", timeout: 30),
+            };
+            await twoSeen.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            using var http = Http();
+            var answer = await CommandAsync(http, bridge.HttpPort, "click", new JsonObject { ["tab_id"] = 42, ["selector"] = "#go" }, "Claude", "claude-session1", timeout: 1.479692900000373);
+            Assert.False((bool)answer["success"]!);
+            string error = (string)answer["error"]!;
+            Assert.StartsWith("Command 'click' timed out after 1.5s (2 other command(s) pending in the extension: wait_for x2; oldest sent ", error, StringComparison.Ordinal);
+            Assert.Matches(@"oldest sent \d+(\.\d)?s ago\)\.$", error);
+            string log = await LogLineAsync(logFile, "action=click");
+            string line = log.Split('\n').Single(l => l.Contains("action=click", StringComparison.Ordinal));
+            Assert.Contains("after=1.5s (sent, no answer from the extension; 2 other command(s) pending in the extension: wait_for x2;", line, StringComparison.Ordinal);
+            waiting.CancelPendingRequests();
+            foreach (var task in held) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        }
+        workerWs.Abort();
+        try { await extension; } catch (Exception e) when (e is WebSocketException or OperationCanceledException) { /* aborted on purpose */ }
+    }
+
+    [Fact]
     public async Task FailuresTheExtensionSetAsideReachBridgeLogCleaned()
     {
         string logFile = _dir["bridge.log"];
