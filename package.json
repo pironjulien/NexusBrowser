@@ -7,8 +7,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@types/chrome": "0.3.7",
-    "devtools-protocol": "0.0.1752859",
+    "@types/chrome": "0.3.9",
+    "devtools-protocol": "0.0.1756183",
     "typescript": "7.0.2"
   }
 }
