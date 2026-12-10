@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.7] - 2026-12-10
+
+### Security
+- Built with .NET 11.0.1, Microsoft's security update of 2026-12-08: the bridge, compiled ahead of time with Native AOT, embeds the fixed runtime.
+  Nothing changes in how you use it; the update arrives like any other version.
+
 ## [2.40.6] - 2026-12-04
 
 ### Fixed
@@ -2387,7 +2393,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...HEAD
+[2.40.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...v2.40.7
 [2.40.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...v2.40.6
 [2.40.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...v2.40.5
 [2.40.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.3...v2.40.4
