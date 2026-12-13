@@ -386,13 +386,28 @@ function agyLocatorKit(install) {
     }
 
     // --- Recherche par texte : l'élément le plus profond dont le texte correspond --------------------------------
+    // Texte que la page montre : sans le contenu de <script>, <style>, <template>... (le corps d'une page dont un script
+    // contient « Order reference » répondait à l'attente de ce texte avant qu'il ne s'affiche, banc du 13/12).
+    function shownText(el) {
+        let out = "";
+        const walk = (n, depth) => {
+            if (depth > 200) return;
+            if (!n.childNodes) { out += n.textContent || ""; return; }
+            for (const c of Array.from(n.childNodes)) {
+                if (c.nodeType === 3) out += c.data || "";
+                else if (c.nodeType === 1 && !SKIP.has(tagOf(c))) walk(c, depth + 1);
+            }
+        };
+        walk(el, 0);
+        return norm(out);
+    }
     function ownText(el) {
         const tag = tagOf(el);
         if (tag === "INPUT") {
             const t = String(attr(el, "type") || "").toLowerCase();
             return (t === "button" || t === "submit" || t === "reset") ? norm(el.value) : null;
         }
-        return norm(el.textContent);
+        return shownText(el);
     }
     function byText(doc, pat) {
         const out = [];
@@ -525,7 +540,7 @@ function agyLocatorKit(install) {
                 name = item.name !== undefined && item.name !== null ? item.name : accessibleName(el);
                 if (!matches(name, pats.name)) continue;
             }
-            if (pats.hasText && !matches(el.textContent, pats.hasText)) continue;
+            if (pats.hasText && !matches(shownText(el), pats.hasText)) continue;
             if (!stateOk(el, loc)) continue;
             out.push({ el, frame: item.frame !== undefined ? item.frame : frameOfEl(el), role: elRole, name });
         }

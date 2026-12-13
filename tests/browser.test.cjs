@@ -6592,3 +6592,97 @@ test('2.40.9 localisateur introuvable : les noms accessibles les plus proches, p
     const css = await h.run('click', {tabId: 1, selector: '#absent-zzz', timeoutMs: 0});
     assert.match(css.error, /browser_find with a locator \(role and name\) or browser_interactive_map/);
 });
+// Comparative bench of 13/12 (benchmarks/Compare): what NexusBrowser failed and others passed.
+test('2.40.11 attente d\'un texte : le contenu d\'un <script> ne compte pas, le texte affiché oui', async () => {
+    const {h} = richHarness((h) => [
+        h('h1', {}, 'Orders'),
+        h('button', {id: 'b'}, 'Load results'),
+        h('script', {}, "setTimeout(() => out.innerHTML = '<p>Order reference: ' + ref + '</p>', 1500)"),
+        h('style', {}, '.next-step::after { content: "Next step"; }')
+    ]);
+    assert.equal((await h.run('find', {tabId: 1, locator: {text: 'Order reference'}})).data.count, 0);
+    assert.equal((await h.run('find', {tabId: 1, locator: {text: 'Next step'}})).data.count, 0);
+    assert.equal((await h.run('find', {tabId: 1, locator: {text: 'Orders'}})).data.count, 1);
+    assert.equal((await h.run('find', {tabId: 1, locator: {role: 'button', hasText: 'reference'}})).data.count, 0);
+});
+
+test('2.40.11 clic sur un bouton désactivé : attendu jusqu\'à son activation, puis un seul vrai clic', async () => {
+    const {h, dom} = richHarness((h) => [h('button', {id: 'g', disabled: ''}, 'Generate')]);
+    const started = Date.now();
+    setTimeout(() => { delete dom.byId('g').attrs.disabled; }, 300);
+    const res = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Generate'}, timeoutMs: 50});
+    assert.equal(res.data.success, true);
+    assert.equal(res.data.trusted_click, true);
+    assert.ok(Date.now() - started >= 250, 'clicked before the button was enabled');
+    assert.deepEqual(dom.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['g']);
+});
+
+test('2.40.11 clic sur un bouton resté désactivé : erreur, aucun événement envoyé (plus de succès sans effet)', async () => {
+    const {h, dom} = richHarness((h) => [h('button', {id: 'g', disabled: ''}, 'Generate')]);
+    const res = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Generate'}, timeoutMs: 50});
+    assert.match(res.error, /is disabled: no mouse action sent/);
+    assert.equal(dom.trusted.length, 0);
+    assert.equal(h.calls.filter(c => c.method === 'Input.dispatchMouseEvent').length, 0);
+});
+
+test('2.40.11 corps d\'une réponse encore en cours : attendu un instant au lieu de renvoyer vers wait_network_idle', async () => {
+    const h = harness({}, {
+        debuggerSendCommand: (target, method) => {
+            if (method === 'Network.getResponseBody') return {body: '{"orderRef":"N1"}', base64Encoded: false};
+        }
+    });
+    await h.run('eval', {tabId: 1, code: '1'});
+    await h.emit(1, 'Network.requestWillBeSent', {requestId: 'r1', timestamp: 1, request: {url: 'https://x.invalid/api/data', method: 'GET', headers: {}}});
+    await h.emit(1, 'Network.responseReceived', {requestId: 'r1', response: {status: 200, mimeType: 'application/json', headers: {}}});
+    setTimeout(() => h.emit(1, 'Network.loadingFinished', {requestId: 'r1', timestamp: 2, encodedDataLength: 17}), 200);
+    const res = await h.run('network_response', {tabId: 1, request_id: 'r1'});
+    assert.equal(res.error, undefined);
+    assert.match(res.data.body, /orderRef/);
+});
+
+test('2.40.11 attente d\'un contenu (render) : la page de fond rend comme un onglet visible ; une lecture simple non', async () => {
+    const {h} = richHarness((h) => [h('h1', {}, 'Wizard')]);
+    await h.run('find', {tabId: 1, locator: {text: 'Wizard'}});
+    assert.equal(h.calls.filter(c => c.method === 'Emulation.setFocusEmulationEnabled').length, 0);
+    await h.run('find', {tabId: 1, locator: {text: 'Wizard'}, render: true});
+    assert.equal(h.calls.filter(c => c.method === 'Emulation.setFocusEmulationEnabled').length, 1);
+});
+
+test('2.40.11 défilement : la réponse attend l\'image suivante (liste virtualisée à jour)', async () => {
+    const h = harness();
+    await h.run('scroll', {tabId: 1, direction: 'down', y: 400});
+    const scroll = h.calls.findIndex(c => c.method === 'Runtime.evaluate' && /scrollBy/.test(c.params?.expression || ''));
+    const frame = h.calls.findIndex(c => c.method === 'Runtime.evaluate' && /requestAnimationFrame/.test(c.params?.expression || ''));
+    assert.ok(scroll >= 0 && frame > scroll);
+});
+
+test('2.40.11 new_tab : réponse réduite à ce qu\'un agent utilise (id, adresse, état), pas l\'objet Tab entier', async () => {
+    const h = harness({}, {
+        tabs: { create: async (p) => ({
+            id: 77, url: '', pendingUrl: p.url, active: false, windowId: 5, index: 1, status: 'loading', title: '',
+            audible: false, autoDiscardable: true, discarded: false, frozen: false, groupId: -1, height: 751, width: 1267,
+            highlighted: false, incognito: false, lastAccessed: 1797197029760.966, mutedInfo: {muted: false}, pinned: false,
+            selected: false, splitViewId: -1
+        }) },
+        windows: { getLastFocused: async () => ({ id: 5, type: 'normal' }), getAll: async () => [{ id: 5, type: 'normal' }] }
+    });
+    const res = await h.run('create_tab', { url: 'https://example.com/a', group: false });
+    assert.deepEqual(Object.keys(res.data).sort(), ['active', 'groupId', 'id', 'index', 'owner', 'pendingUrl', 'status', 'windowId']);
+    assert.equal(res.data.id, 77);
+    assert.equal(res.data.pendingUrl, 'https://example.com/a');
+});
+
+test('2.40.11 lien target=_blank dans un onglet de fond : Ctrl+clic (nouvel onglet en arrière-plan), clic normal si l\'onglet est devant', async () => {
+    const page = (h) => [h('a', {id: 'r', href: '/report', target: '_blank'}, 'Open report'), h('a', {id: 's', href: '/same'}, 'Same tab')];
+    const pressed = (h) => h.calls.filter(c => c.method === 'Input.dispatchMouseEvent' && c.params.type === 'mousePressed').map(c => c.params.modifiers || 0);
+    const behind = richHarness(page);
+    const res = await behind.h.run('click', {tabId: 1, locator: {role: 'link', name: 'Open report'}});
+    assert.equal(res.data.trusted_click, true);
+    assert.match(res.data.new_tab, /background/);
+    await behind.h.run('click', {tabId: 1, locator: {role: 'link', name: 'Same tab'}});
+    assert.deepEqual(pressed(behind.h), [2, 0]);
+    const front = richHarness(page, {tabs: {get: async () => ({url: 'https://example.invalid', windowId: 10, active: true})}});
+    const res2 = await front.h.run('click', {tabId: 1, locator: {role: 'link', name: 'Open report'}});
+    assert.equal(res2.data.new_tab, undefined);
+    assert.deepEqual(pressed(front.h), [0]);
+});

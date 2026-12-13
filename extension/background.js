@@ -1852,6 +1852,14 @@ function agyMouseKit(spec, textKit, locatorKit) {
         if (lk && typeof lk.sensitiveField === "function") return lk.sensitiveField(el);
         return String((el && el.type) || "").toLowerCase() === "password";
     }
+    // Lien qui ouvre un nouvel onglet (target=_blank) : voir performMouseAction.
+    function blankLinkOf(el) {
+        for (let n = el, i = 0; n && n.nodeType === 1 && i < 50; n = n.parentNode, i++) {
+            if (String(n.tagName).toUpperCase() !== "A" || typeof n.getAttribute !== "function" || n.getAttribute("href") === null) continue;
+            return String(n.getAttribute("target") || "").trim().toLowerCase() === "_blank";
+        }
+        return false;
+    }
     function info(el) {
         const raw = el.innerText !== undefined && el.innerText !== null ? el.innerText : (typeof el.value === "string" && !sensitive(el) ? el.value : "");
         return {
@@ -2349,6 +2357,11 @@ function agyMouseKit(spec, textKit, locatorKit) {
         const found = locate(spec.locate);
         if (!found) return notFound(spec.locate);
         const el = spec.forEdit ? editTargetOf(found) : found;
+        // Clic sur un contrôle désactivé : aucun événement n'atteindrait la page (le clic « réussissait » sans effet,
+        // banc du 13/12). On attend qu'il s'active, comme Playwright ; à l'échéance, rien n'est envoyé.
+        if (spec.requireEnabled && lk && typeof lk.disabledOf === "function" && lk.disabledOf(el)) {
+            return { notReachable: true, disabled: true, ...info(el), error: "<" + (describe(el) || "element") + "> is disabled: no mouse action sent." };
+        }
         const scroll = spec.scroll || "center";
         if (scroll !== "none" && typeof el.scrollIntoView === "function") {
             try { el.scrollIntoView({ behavior: "instant", block: scroll, inline: scroll }); } catch (_) { /* element cannot scroll into view (detached): the click reports where it landed */ }
@@ -2422,6 +2435,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             hit: describe(chosen.hit),
             frameDepth: chosen.depth,
             draggable: !!(el.draggable === true || (typeof el.getAttribute === "function" && el.getAttribute("draggable") === "true")),
+            blankLink: blankLinkOf(el),
             devicePixelRatio: win0.devicePixelRatio || 1,
             recoveredMark: recoveredMark || undefined
         };
@@ -2917,15 +2931,19 @@ function mouseProbeTypes(kind, button, clickCount) {
 /**
  * Séquence d'un clic réel : déplacement, puis une paire pressed/released par clic (clickCount 1 puis 2).
  */
-function mouseClickSequence(x, y, button = "left", clickCount = 1) {
+function mouseClickSequence(x, y, button = "left", clickCount = 1, modifiers = 0) {
     const mask = MOUSE_BUTTON_MASK[button] || 1;
     const sequence = [{ type: "mouseMoved", x, y, button: "none", buttons: 0 }];
     for (let n = 1; n <= clickCount; n++) {
-        sequence.push({ type: "mousePressed", x, y, button, buttons: mask, clickCount: n });
-        sequence.push({ type: "mouseReleased", x, y, button, buttons: 0, clickCount: n });
+        const press = { type: "mousePressed", x, y, button, buttons: mask, clickCount: n };
+        const release = { type: "mouseReleased", x, y, button, buttons: 0, clickCount: n };
+        if (modifiers) { press.modifiers = modifiers; release.modifiers = modifiers; }
+        sequence.push(press, release);
     }
     return sequence;
 }
+// Input.dispatchMouseEvent : Ctrl (Alt 1, Ctrl 2, Meta 4, Shift 8).
+const CTRL_MODIFIER = 2;
 
 /**
  * Séquence d'un glisser réel : bouton gauche enfoncé au départ, déplacements intermédiaires (buttons: 1), relâché à l'arrivée.
@@ -3579,7 +3597,7 @@ async function prepareInRoot(root, locate, options) {
     const spec = {
         phase: "prepare", locate, scroll: options.scroll || "center", probe: options.probe || null,
         allowUnreachable: !!options.allowUnreachable, allPoints: root.key !== "top", forEdit: !!options.forEdit,
-        passThrough: !!options.passThrough
+        passThrough: !!options.passThrough, requireEnabled: !!options.requireEnabled
     };
     const prep = await pageCall(root, spec);
     if (prep?.__dialog || !prep?.success) return prep;
@@ -3680,12 +3698,17 @@ async function locateAndRun(target, locate, run) {
  * Localise et prépare avec attente automatique : réessaie tant que l'élément est introuvable ou couvert, jusqu'au
  * délai (un localisateur ambigu échoue tout de suite, comme Playwright).
  */
+// Un contrôle présent mais désactivé (formulaire qui valide, bouton activé après un chargement) : attendu au moins
+// ce temps, même quand l'échéance de recherche de l'élément est plus courte.
+const ENABLE_WAIT_MS = 5000;
+
 async function prepareAnywhere(target, locate, options) {
     const start = Date.now();
     for (;;) {
         const prep = await prepareOnce(target, locate, options);
         if (prep?.__dialog || prep?.success) return prep;
-        if (!(prep?.notFound || prep?.notReachable) || Date.now() - start >= options.timeoutMs) return prep;
+        const limit = prep?.disabled ? Math.max(options.timeoutMs, ENABLE_WAIT_MS) : options.timeoutMs;
+        if (!(prep?.notFound || prep?.notReachable) || Date.now() - start >= limit) return prep;
         await sleepMs(MOUSE_RETRY_MS);
     }
 }
@@ -3783,6 +3806,7 @@ async function performMouseAction(params, options) {
             probe: kind === "hover" ? mouseProbeTypes(kind, button, clickCount)
                 : [...mouseProbeTypes(kind, button, clickCount), "pointerdown"],
             passThrough: true,
+            requireEnabled: kind !== "hover",
             timeoutMs
         });
     } catch (error) {
@@ -3796,9 +3820,17 @@ async function performMouseAction(params, options) {
     const root = prep.root || rootOf(target);
 
     const { x, y } = prep.point;
+    // Lien target=_blank cliqué dans l'onglet de fond d'un agent : Chrome ouvrait le nouvel onglet AU PREMIER PLAN, à
+    // la place de celui que l'utilisateur regardait, avant que keepOpenedTabBehind ne le lui rende (page de
+    // l'utilisateur cachée un instant, banc du 13/12). Le clic part avec Ctrl, comme un Ctrl+clic de l'utilisateur :
+    // Chrome ouvre le lien dans un onglet d'arrière-plan, sans jamais toucher à l'onglet visible.
+    let backgroundLink = false;
+    if (kind === "click" && button === "left" && clickCount === 1 && prep.blankLink) {
+        try { backgroundLink = !(await chrome.tabs.get(tabId))?.active; } catch (error) { swallowed("tab state before a new-tab link", error); }
+    }
     const sequence = kind === "hover"
         ? [{ type: "mouseMoved", x, y, button: "none", buttons: 0 }]
-        : mouseClickSequence(x, y, button, clickCount);
+        : mouseClickSequence(x, y, button, clickCount, backgroundLink ? CTRL_MODIFIER : 0);
     let run;
     try {
         run = await runMouseSequence(target, sequence);
@@ -3819,6 +3851,7 @@ async function performMouseAction(params, options) {
         frameDepth: prep.frameDepth
     };
     if (prep.recoveredMark) report.recovered_mark = prep.recoveredMark;
+    if (backgroundLink) report.new_tab = "in the background (browser_list_tabs lists it)";
     if (root.key !== "top") Object.assign(report, { frame: prep.frame, crossOriginFrame: true });
     if (kind !== "hover") Object.assign(report, { button, clickCount });
     if (run.dialog) {
@@ -4391,7 +4424,7 @@ async function createTab(params, client = null) {
         const win = await chrome.windows.create({ url, focused: false, state: "minimized", type: "normal" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...createdTab, windowCreated: true, owner: client?.agent || null } };
+        return { data: { ...newTabFields(createdTab), windowCreated: true, owner: client?.agent || null } };
     }
 
     let tab;
@@ -4401,7 +4434,7 @@ async function createTab(params, client = null) {
         const win = await chrome.windows.create(active ? { url, focused: true } : { url, focused: false, state: "minimized" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...createdTab, windowCreated: true, owner: client?.agent || null } };
+        return { data: { ...newTabFields(createdTab), windowCreated: true, owner: client?.agent || null } };
     }
     // Seul l'échec de chrome.tabs.create mène à la fenêtre de repli : un onglet ouvert n'est jamais doublé.
     await ownOrClose(tab.id, client);
@@ -4425,7 +4458,20 @@ async function createTab(params, client = null) {
         }
     }
 
-    return { data: { ...tab, groupId: assignedGroupId, owner: client?.agent || null } };
+    return { data: { ...newTabFields(tab), groupId: assignedGroupId, owner: client?.agent || null } };
+}
+
+/**
+ * Ce qu'un agent fait de l'onglet qu'il vient d'ouvrir (son id surtout) : pas l'objet Tab entier de Chrome, dont les
+ * champs audible, autoDiscardable, frozen, mutedInfo, lastAccessed, splitViewId... coûtaient une centaine de tokens à
+ * chaque ouverture (banc du 13/12).
+ */
+function newTabFields(tab) {
+    const out = {};
+    for (const key of ["id", "windowId", "index", "url", "pendingUrl", "title", "status", "active", "groupId"]) {
+        if (tab && tab[key] !== undefined && tab[key] !== "") out[key] = tab[key];
+    }
+    return out;
 }
 
 /**
@@ -5765,8 +5811,12 @@ async function scrollPage(params = {}) {
     }
     if (res?.__dialog) return { data: dialogInterruption(res.__dialog) };
     if (!res?.success) return { error: prepareError(res, locate) };
+    // La page traite un défilement à l'image suivante (événement scroll, IntersectionObserver) : rendu avant la
+    // réponse, sinon une liste virtualisée ou un fil infini lu juste après montrait l'état d'avant (banc du 13/12).
+    await waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false);
     return { data: res };
 }
+const SCROLL_SETTLE_MAX_MS = 600;
 
 // Remise de secours de la barre de défilement après une capture d'élément au-delà de la vue (voir takeScreenshot).
 const SCROLLBAR_RESTORE_FALLBACK_MS = 15000;
@@ -6989,6 +7039,8 @@ async function getNetworkRequests(params = {}) {
  * Corps de réponse d'une requête enregistrée (Network.getResponseBody), tronqué ; un corps binaire est signalé et
  * n'est rendu en base64 que sur demande (includeBinary).
  */
+const PENDING_BODY_WAIT_MS = 3000;
+
 async function getNetworkResponse(params = {}) {
     const tabId = await resolveTargetTab(params);
     const id = String(params.requestId || params.request_id || "").trim();
@@ -7001,7 +7053,11 @@ async function getNetworkResponse(params = {}) {
     if (rec.epoch !== log.epoch) {
         throw new Error(`Body unavailable: the debugger was detached then reattached since request ${id} (Chrome keeps bodies only during the debugging session). Run the action again, then read the body right away.`);
     }
-    if (rec.state === "pending") throw new Error(`Request ${id} still pending: wait with browser_wait_network_idle.`);
+    // Réponse dont la page s'est déjà servie (résultat affiché) mais dont Network.loadingFinished n'est pas encore
+    // arrivé : attendue un instant plutôt que renvoyer l'agent vers browser_wait_network_idle (banc du 13/12).
+    const pendingUntil = Date.now() + PENDING_BODY_WAIT_MS;
+    while (rec.state === "pending" && Date.now() < pendingUntil) await sleepMs(50);
+    if (rec.state === "pending") throw new Error(`Request ${id} still pending after ${PENDING_BODY_WAIT_MS / 1000} s: wait with browser_wait_network_idle.`);
     if (rec.failed) throw new Error(`Request ${id} failed (${rec.errorText || "no body"}): no body.`);
     const session = rec.sessionId ? { tabId, sessionId: rec.sessionId } : target;
     let res;
@@ -7399,6 +7455,10 @@ async function findElements(params = {}) {
     if (!locator) return { error: "Missing locator (ex. {\"role\":\"button\",\"name\":\"Valider\"})" };
     const tabId = await resolveTargetTab(params);
     const target = await ensureDebugger(tabId);
+    // Attente d'un contenu (browser_wait_for) : la page d'un onglet de fond ne dessine aucune image, donc ce qui
+    // apparaît au bout d'une animation (requestAnimationFrame) ou d'un IntersectionObserver n'apparaissait jamais
+    // (banc du 13/12). L'émulation du focus la fait rendre comme un onglet visible, sans toucher à celui de l'utilisateur.
+    if (boolParam(params.render, false)) await ensureFocusEmulation(target);
     const limit = Math.max(1, Math.min(100, parseInt(params.limit, 10) || 20));
     const found = await findAcrossRoots(target, locator, { limit });
     if (found.dialog) return { data: dialogInterruption(found.dialog) };

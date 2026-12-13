@@ -362,6 +362,17 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task WaitForLetsTheBackgroundTabRender()
+    {
+        // Comparative bench of 13/12: content shown at the end of an animation never appeared in a background tab.
+        using var session = new EngineSession((_, _) => new JsonObject { ["count"] = 1 });
+        await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Next step","timeout_ms":500}"""));
+        var find = session.Commands.Where(c => (string)c["action"]! == "find").Select(c => (JsonObject)c["params"]!).Single();
+        Assert.True((bool)find["render"]!);
+        Assert.Equal("Next step", (string?)find["locator"]?["text"]);
+    }
+
+    [Fact]
     public async Task DataSchemaRejectsAWrongShapeWithoutLosingTheAnswer()
     {
         JsonNode data = new JsonArray();

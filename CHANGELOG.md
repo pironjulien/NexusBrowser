@@ -5,6 +5,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.11] - 2026-12-13
+
+### Fixed
+Found by the new comparative bench (`benchmarks/`), where Playwright MCP, Chrome DevTools MCP or agent-browser passed:
+- `browser_wait_for` (and every text locator: `text`, `hasText`) counted the text of `<script>`, `<style>` and
+  `<template>`: a page whose script held the awaited words ("Order reference", "Next step") answered at once, before
+  they were shown. Only the text the page shows counts.
+- `browser_click` on a disabled control sent the click anyway (no event reaches a disabled control) and answered
+  success with a warning. It now waits for the control to be enabled (at least 5 s), as Playwright does, and otherwise
+  fails with nothing sent.
+- A background tab draws no frame, so content revealed by a `requestAnimationFrame` animation or an
+  `IntersectionObserver` never appeared while `browser_wait_for` waited for it. While it waits, the tab now renders
+  like a visible one (focus emulation, as for clicks and scrolls; the user's own tab and window are untouched).
+- `browser_scroll` answered before the page had handled the scroll (scroll events and observers run at the next
+  frame): a virtualized list or an infinite feed read right after still showed its previous rows. It now answers once
+  the next frame is drawn (at most 0.6 s).
+- A `target=_blank` link clicked in an agent's background tab opened its new tab in front of the tab the user was
+  looking at, which was given back right after: the user's page was hidden for a moment. The click now goes with
+  Ctrl, as the user's own Ctrl+click: Chrome opens the link in a background tab and the visible tab never changes
+  (`new_tab` in the answer). A normal click when the agent's tab is the one in front.
+- `browser_network_response` refused the body of a request whose response the page had already used, while Chrome's
+  end-of-load event was still on its way ("still pending: wait with browser_wait_network_idle"). It now waits up to
+  3 s for it. Extension 2.40.11.
+
+### Changed
+- `browser_new_tab` answers with what an agent uses of the new tab (id, window, index, address, status, active,
+  group, owner) instead of Chrome's whole Tab object (audible, frozen, mutedInfo, lastAccessed...): about 100 tokens
+  fewer at every opening.
+
+### Added
+- `benchmarks/Compare/`: a reproducible bench of NexusBrowser, Playwright MCP, Chrome DevTools MCP and agent-browser
+  on 47 hard agent tasks over local pages, each judged by the page itself, in the tool's own browser and with the
+  person's tab kept in front of the same browser; every browser on an invisible desktop. Results in
+  `benchmarks/results/` and the README.
+
 ## [2.40.10] - 2026-12-13
 
 ### Changed
@@ -2446,7 +2481,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...HEAD
+[2.40.11]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...v2.40.11
 [2.40.10]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...v2.40.10
 [2.40.9]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...v2.40.9
 [2.40.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...v2.40.8

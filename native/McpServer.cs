@@ -2394,6 +2394,9 @@ public sealed partial class McpServer : IDisposable
                     ["locator"] = wanted.DeepClone(),
                     ["limit"] = 1,
                     ["tab_id"] = tabId,
+                    // The page renders while it is awaited (focus emulation): content shown at the end of an animation
+                    // or by an IntersectionObserver never appeared in a background tab.
+                    ["render"] = true,
                 };
                 var found = await CallBridgeRawAsync("find", findParams, Math.Min(20.0, Math.Max(5.0, left + 2.0)), identity, pid, ct) as JsonObject;
                 // A dialog opened while waiting blocks the page: said as such (browser_handle_dialog), like every read.
