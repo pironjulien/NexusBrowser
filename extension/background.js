@@ -659,7 +659,19 @@ function bridgeStatus() {
     };
 }
 
-async function ensureOffscreenDocument() {
+let offscreenCreation = null;
+
+/**
+ * Une seule vérification-création en vol : l'alarme, le démarrage et l'installation l'appellent parfois ensemble, et
+ * deux appels qui lisaient tous deux « aucun document » avant que l'un l'ait créé faisaient échouer l'autre (« Only a
+ * single offscreen document may be created », 58 fois en une semaine dans bridge.log).
+ */
+function ensureOffscreenDocument() {
+    offscreenCreation ||= createOffscreenDocumentIfMissing().finally(() => { offscreenCreation = null; });
+    return offscreenCreation;
+}
+
+async function createOffscreenDocumentIfMissing() {
     if (!chrome.offscreen?.createDocument) return;
     try {
         if (chrome.runtime?.getContexts) {
@@ -1230,6 +1242,7 @@ const PAGE_ERROR_MESSAGE_CHARS = 200;
 const PAGE_ERROR_FILE_CHARS = 60;
 
 const PAGE_EVENTS_FLUSH_MS = 300;
+const PAGE_EVENTS_FLUSH_GROUP = "nexus-page-events-flush";  // aucun objet n'y est jamais rangé
 
 /**
  * Aller-retour avec le moteur de rendu à la fin d'un geste : Chrome répond à un événement de souris par un autre canal
@@ -1240,8 +1253,10 @@ const PAGE_EVENTS_FLUSH_MS = 300;
 async function flushPageEvents(tabId) {
     if (!attachedDebuggers.has(tabId) || pendingDialogs.has(tabId)) return;
     try {
-        // Runtime.getHeapUsage : répondu par le moteur de rendu sans rien exécuter dans la page.
-        const call = chrome.debugger.sendCommand({ tabId }, "Runtime.getHeapUsage");
+        // Runtime.releaseObjectGroup d'un groupe jamais rempli : répondu par le moteur de rendu (même session V8 que les
+        // erreurs de page) sans rien exécuter dans la page. Runtime.getHeapUsage, utilisé jusqu'en 2.40.7, est refusé
+        // aux extensions depuis Chrome 159 (« not allowed for untrusted clients ») : la purge ne faisait plus rien.
+        const call = chrome.debugger.sendCommand({ tabId }, "Runtime.releaseObjectGroup", { objectGroup: PAGE_EVENTS_FLUSH_GROUP });
         call.catch(() => {});
         await withTimeout(call, PAGE_EVENTS_FLUSH_MS, "page events not flushed");
     } catch (error) { swallowed("page events flush", error); }

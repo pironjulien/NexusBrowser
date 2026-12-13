@@ -77,6 +77,11 @@ public sealed class BridgeServer : IAsyncDisposable
     private readonly HashSet<string> _allowedOrigins = new(StringComparer.Ordinal);
     private readonly object _stateLock = new();
     private readonly List<BridgeClientConnection> _activeConnections = new();
+    // bridge.log tells a link's cycle in two lines (connected, then disconnected with its duration), not one line per
+    // role and direction: 63 Chrome sessions wrote 252 lines in a week. A role lost while the others stay is said when
+    // it comes back (role -> when it dropped), or in the final line.
+    private DateTime? _linkSince;
+    private readonly Dictionary<string, DateTime> _rolesDropped = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingCommand> _pendingRequests = new(StringComparer.Ordinal);
     private readonly List<((string Agent, string Id) Key, long? Pid)> _clientProcesses = new();
 
@@ -200,6 +205,49 @@ public sealed class BridgeServer : IAsyncDisposable
                 list.Add(part.Trim());
         }
         return list;
+    }
+
+    /// <summary>Under <see cref="_stateLock"/>, the connection just added: one line when the extension connects, or
+    /// when a role it had lost comes back while the others stayed; silent for the second role of a fresh start.</summary>
+    private void LogLinkUp(BridgeClientConnection client)
+    {
+        DateTime now = DateTime.Now;
+        if (_activeConnections.Count == 1)
+        {
+            _linkSince = now;
+            _rolesDropped.Clear();
+            Log("INFO", $"Chrome Extension connected: role={client.Role} extension={client.ExtensionId}");
+        }
+        else if (_rolesDropped.Remove(client.Role, out DateTime dropped))
+            Log("INFO", $"Chrome Extension link back: role={client.Role} extension={client.ExtensionId} after {LinkDuration(now - dropped)} away, the others stayed connected");
+    }
+
+    /// <summary>Under <see cref="_stateLock"/>, the connection just removed: one line when the last one goes, with how
+    /// long the extension stayed and the roles lost before; a role lost while others stay is only remembered.</summary>
+    private void LogLinkDown(BridgeClientConnection client)
+    {
+        DateTime now = DateTime.Now;
+        if (_activeConnections.Count > 0)
+        {
+            _rolesDropped[client.Role] = now;
+            return;
+        }
+        string duration = _linkSince is { } since ? $" after {LinkDuration(now - since)}" : "";
+        // Roles lost more than a second before the end were a real loss, not the same shutdown.
+        var lost = _rolesDropped.Where(r => now - r.Value > TimeSpan.FromSeconds(1))
+            .Select(r => $"{r.Key} {LinkDuration(now - r.Value)} before").ToList();
+        Log("INFO", $"Chrome Extension disconnected: extension={client.ExtensionId}{duration}" + (lost.Count > 0 ? $" (lost earlier: {string.Join(", ", lost)})" : ""));
+        _linkSince = null;
+        _rolesDropped.Clear();
+    }
+
+    /// <summary>"3 s", "28 min", "2 h 05 min": a link's duration, culture-independent.</summary>
+    internal static string LinkDuration(TimeSpan span)
+    {
+        if (span < TimeSpan.Zero) span = TimeSpan.Zero;
+        if (span.TotalMinutes < 1) return $"{(int)span.TotalSeconds} s";
+        if (span.TotalHours < 1) return $"{(int)span.TotalMinutes} min";
+        return string.Create(CultureInfo.InvariantCulture, $"{(int)span.TotalHours} h {span.Minutes:00} min");
     }
 
     private void Log(string level, string message)
@@ -476,14 +524,17 @@ public sealed class BridgeServer : IAsyncDisposable
         lock (_stateLock)
         {
             draining = _draining;
-            if (!draining) _activeConnections.Add(client);
+            if (!draining)
+            {
+                _activeConnections.Add(client);
+                LogLinkUp(client);
+            }
         }
         if (draining)
         {
             await SafeCloseWebSocketAsync(ws, WebSocketCloseStatus.EndpointUnavailable, "Bridge update in progress; reconnect shortly");
             return;
         }
-        Log("INFO", $"Chrome Extension authenticated: role={client.Role} extension={client.ExtensionId}");
         // Two different extensions at once (Web Store and unpacked copies): ask each its version once.
         if (client.Role == "service_worker")
         {
@@ -562,8 +613,7 @@ public sealed class BridgeServer : IAsyncDisposable
             List<PendingCommand> orphaned = new();
             lock (_stateLock)
             {
-                _activeConnections.Remove(client);
-                Log("INFO", $"Chrome Extension disconnected: role={client.Role} extension={client.ExtensionId}. Active clients: {_activeConnections.Count}");
+                if (_activeConnections.Remove(client)) LogLinkDown(client);
                 foreach (var kv in _pendingRequests.Where(kv => ReferenceEquals(kv.Value.Owner, client)).ToList())
                 {
                     _pendingRequests.Remove(kv.Key);

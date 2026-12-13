@@ -122,6 +122,8 @@ public sealed partial class McpServer : IDisposable
     private readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(130) };
     private readonly ConcurrentDictionary<(string Session, int TabId), string> _tabDomains = new();
     private readonly ConcurrentDictionary<string, string> _sessionAgents = new(StringComparer.Ordinal);
+    // Session identity -> [tool calls, failed calls], written in the daemon log when the session closes.
+    private readonly ConcurrentDictionary<string, int[]> _sessionCalls = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, double> _sessionLastSeen = new(StringComparer.Ordinal);
     // Session ids their client closed (DELETE): never resumed; forgotten after the idle lease.
     private readonly ConcurrentDictionary<string, double> _closedByClient = new(StringComparer.Ordinal);
@@ -158,18 +160,20 @@ public sealed partial class McpServer : IDisposable
     private void CloseHttpSession(string sessionId, string agent, string why = "closed")
     {
         string identity;
+        int[]? counts;
         lock (_httpSessionsLock)
         {
             if (!_sessionAgents.TryRemove(sessionId, out _)) return;
             _sessionLastSeen.TryRemove(sessionId, out _);
             identity = SessionIdentity(agent, sessionId).Id;
             _sessionAccords.TryRemove(identity, out _);
+            _sessionCalls.TryRemove(identity, out counts);
             foreach (var request in _requests.Where(r => r.Key.Session == identity))
                 try { request.Value.Cancel(); } catch (ObjectDisposedException) { /* request already finished */ }
             // Its tabs are released at once (orphans for the same agent), not after the extension's silence delay.
             _goneSessions.GetOrAdd(agent, _ => new ConcurrentDictionary<string, double>(StringComparer.Ordinal))[identity] = EmergencyStop.NowMonotonic();
         }
-        DaemonLog($"session {Short(sessionId)} ({agent}) {why}");
+        DaemonLog($"session {Short(sessionId)} ({agent}) {why}, {SessionCallsText(counts)}");
         _ = Task.Run(() => AnnounceGoneAsync(agent));
     }
 
@@ -198,6 +202,24 @@ public sealed partial class McpServer : IDisposable
         // beat once it connects), so no line per closed session (9 such lines in the daemon log on 27/11).
         catch (InvalidOperationException ex) when (BridgeServer.IsNoExtension(ex.Message)) { }
         catch (Exception ex) when (ex is not OutOfMemoryException) { DaemonLog($"gone sessions of {agent} not announced yet: {ex.Message}"); }
+    }
+
+    /// <summary>"12 calls, 2 failed" (or "no call"): how much a closed session was used, for the daemon log.</summary>
+    internal static string SessionCallsText(int[]? counts)
+    {
+        int calls = counts is null ? 0 : Volatile.Read(ref counts[0]);
+        int failed = counts is null ? 0 : Volatile.Read(ref counts[1]);
+        if (calls == 0) return "no call";
+        return $"{calls} call{(calls > 1 ? "s" : "")}, {failed} failed";
+    }
+
+    private void CountSessionCall((string Agent, string Id) identity, bool failed)
+    {
+        // The stdio process has one identity for its whole life: only HTTP sessions are closed and counted.
+        if (identity.Id == _processIdentity.Id) return;
+        int[] counts = _sessionCalls.GetOrAdd(identity.Id, _ => new int[2]);
+        Interlocked.Increment(ref counts[0]);
+        if (failed) Interlocked.Increment(ref counts[1]);
     }
 
     private static string Short(string sessionId) => sessionId.Length > 8 ? sessionId[..8] : sessionId;
@@ -1053,6 +1075,7 @@ public sealed partial class McpServer : IDisposable
             // browser_batch too: its steps have their own lines, and its own line says where it stopped (an invalid or
             // nested step never reaches a step line).
             WriteJournalLine(name, args, parsedAnswer, failed: false, started, appel, identity);
+            CountSessionCall(identity, isError);
 
             var callResult = new JsonObject
             {
@@ -1078,6 +1101,7 @@ public sealed partial class McpServer : IDisposable
         {
             // Deliberate boundary: any tool failure is journaled and returned as a tool error
             WriteJournalLine(name, args, null, failed: true, started, appel, identity, ex);
+            CountSessionCall(identity, true);
 
             var errPayload = new JsonObject
             {
@@ -1145,12 +1169,28 @@ public sealed partial class McpServer : IDisposable
                 ["erreur"] = (failed ? Journal.ErreurPropre(exception?.Message, exception?.GetType().Name ?? "Exception") : Journal.ErreurPropre(rawError))
                     is { } ep ? JsonValue.Create(ep) : null,
             };
+            AddJournalDetail(ligne, failed ? null : answer, rawError);
             Journal.Ecrire(identity.Agent, ligne);
         }
         catch (Exception caught) when (Boundary.Recoverable(caught))
         {
             // Deliberate boundary: never fail a tool call on a journal write
         }
+    }
+
+    /// <summary>
+    /// What the review needs to act on a line without a cause: preuve and detail for an unknown issue ("~"), the
+    /// arguments' names and broken rules for "Invalid tool arguments" (detail). Fixed texts or names, never page text.
+    /// </summary>
+    private static void AddJournalDetail(JsonObject ligne, JsonObject? answer, string? rawError)
+    {
+        if (Journal.Incertitude(answer) is { } unknown)
+        {
+            ligne["preuve"] = unknown.Preuve;
+            ligne["detail"] = unknown.Detail;
+        }
+        else if (Journal.DetailArguments(rawError) is { } arguments)
+            ligne["detail"] = arguments;
     }
 
     /// <summary>
@@ -1170,6 +1210,8 @@ public sealed partial class McpServer : IDisposable
         string? appDomain = tabId.HasValue && _tabDomains.TryGetValue((identity.Id, tabId.Value), out var d) ? d : null;
         string issue = Journal.Issue(answer, failed);
         string? erreur;
+        JsonObject? detailSource = failed ? null : answer;
+        string? detailError = answer is null ? null : GetString(answer, "error");
         if (failed)
             erreur = Journal.ErreurPropre(exception?.Message, exception?.GetType().Name ?? "Exception");
         else if (answer is not null && GetString(answer, "status") == "error" && TryGetInt(answer, "stopped_at") is int stoppedAt)
@@ -1182,11 +1224,13 @@ public sealed partial class McpServer : IDisposable
             erreur = $"step {stoppedAt} {tool}: {cause}";
             if (erreur.Length > Journal.ErreurChars) erreur = erreur[..Journal.ErreurChars].TrimEnd();
             if (stepResult is not null) issue = Journal.Issue(stepResult, false);
+            detailSource = stepResult;
+            detailError = stepResult is null ? null : GetString(stepResult, "error");
         }
         else
             erreur = answer is null ? null : Journal.ErreurPropre(GetString(answer, "error"));
 
-        Journal.Ecrire(identity.Agent, new JsonObject
+        var ligne = new JsonObject
         {
             ["ts"] = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
             ["outil"] = BridgeSecurity.Version,
@@ -1199,7 +1243,9 @@ public sealed partial class McpServer : IDisposable
             ["ms"] = (int)Math.Round((EmergencyStop.NowMonotonic() - started) * 1000.0),
             ["premier_plan"] = false,
             ["erreur"] = erreur is not null ? JsonValue.Create(erreur) : null,
-        });
+        };
+        AddJournalDetail(ligne, detailSource, detailError);
+        Journal.Ecrire(identity.Agent, ligne);
     }
 
     private async Task<string> ExecuteToolAsync(

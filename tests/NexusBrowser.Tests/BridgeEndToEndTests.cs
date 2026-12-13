@@ -289,6 +289,47 @@ public sealed class BridgeEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task AnExtensionLinkCycleIsTwoLinesInBridgeLog()
+    {
+        // 06-13/12: four INFO lines per Chrome session (each role authenticated, then disconnected), 63 cycles a week.
+        string logFile = _dir["bridge.log"];
+        await using var bridge = new BridgeServer(port: 0, httpPort: 0, tokenFile: _tokenFile, logFile: logFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        var worker = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(worker, _token, "native", "service_worker");
+        var offscreen = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(offscreen, _token, "native", "offscreen");
+        await LogLineAsync(logFile, "Chrome Extension connected: role=service_worker");
+        // The offscreen document lost alone, then back: one line when it comes back.
+        offscreen.Abort();
+        offscreen.Dispose();
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        offscreen = await FakeExtension.ConnectAsync(bridge.WsPort);
+        await FakeExtension.HandshakeAsync(offscreen, _token, "native", "offscreen");
+        await LogLineAsync(logFile, "Chrome Extension link back: role=offscreen");
+        // Chrome closed: both roles go, one line.
+        worker.Abort();
+        offscreen.Abort();
+        string log = await LogLineAsync(logFile, "Chrome Extension disconnected:");
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        using (var stream = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            log = await new StreamReader(stream).ReadToEndAsync(TestContext.Current.CancellationToken);
+        var lines = log.Split('\n').Where(l => l.Contains("Chrome Extension", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, lines.Count);
+        Assert.Matches(@"Chrome Extension disconnected: extension=\S+ after \d+ s$", lines[2].TrimEnd('\r'));
+        Assert.DoesNotContain("lost earlier", lines[2], StringComparison.Ordinal);
+        worker.Dispose();
+        offscreen.Dispose();
+    }
+
+    [Theory]
+    [InlineData(0, "0 s")]
+    [InlineData(59, "59 s")]
+    [InlineData(28 * 60 + 42, "28 min")]
+    [InlineData(2 * 3600 + 5 * 60, "2 h 05 min")]
+    public void ALinkDurationIsShort(int seconds, string expected) => Assert.Equal(expected, BridgeServer.LinkDuration(TimeSpan.FromSeconds(seconds)));
+
+    [Fact]
     public async Task ACommandTimeoutIsWrittenToBridgeLogWithoutItsParameters()
     {
         string logFile = _dir["bridge.log"];

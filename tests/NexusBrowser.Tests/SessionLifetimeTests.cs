@@ -144,6 +144,25 @@ public sealed class SessionLifetimeTests : IDisposable
     }
 
     [Fact]
+    public async Task AClosedSessionLogsHowManyCallsItMadeAndTheJournalNamesTheBadArgument()
+    {
+        using var bridge = new FakeBridge((action, _) => action == "list-tabs" ? new JsonArray() : new JsonObject());
+        using var daemon = await Daemon.StartAsync(bridge, _dir);
+        string session = await daemon.OpenSessionAsync("codex");
+        await daemon.CallToolAsync("codex", session, "browser_list_tabs");
+        var refused = await daemon.CallToolAsync("codex", session, "browser_click");  // tab_id missing
+        Assert.True(refused["result"]!["isError"]!.GetValue<bool>());
+        using (var deleted = await daemon.SendAsync(HttpMethod.Delete, "codex", null, session))
+            Assert.Equal(HttpStatusCode.OK, deleted.StatusCode);
+        await daemon.WaitForStderrAsync($"NexusBrowser: session {session[..8]} (Codex) closed by the client (DELETE), 2 calls, 1 failed", TimeSpan.FromSeconds(10));
+
+        string journal = Path.Join(_dir["journal"], "browser", "codex", $"{DateTimeOffset.UtcNow:yyyy-MM}.jsonl");
+        var click = File.ReadAllLines(journal).Select(line => JsonNode.Parse(line)!.AsObject()).Single(line => line["action"]!.GetValue<string>() == "click");
+        Assert.Equal("Invalid tool arguments", click["erreur"]!.GetValue<string>());
+        Assert.Contains("tab_id is required", click["detail"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task WithTheDefaultIdleASessionSurvivesAPause()
     {
         using var bridge = new FakeBridge((_, _) => new JsonArray());

@@ -18,6 +18,9 @@ public sealed class ErreurFieldTests
     [InlineData("Tab 5 isn't yours: it belongs to another session", null, "Tab 5 isn't yours")]
     [InlineData("Value \"hunter2\" was refused by the field", null, "Value … was refused by the field")]
     [InlineData("Element not found (selector #pay)", null, "Element not found")]
+    // 07/12: a page's button label left between escaped quotes reached the journal ("…Supprimer\…").
+    [InlineData("Element not found for selector \"button[aria-label=\\\"Supprimer\\\"]\". Nothing matched", "InvalidOperationException", "InvalidOperationException: Element not found for selector …. Nothing matched")]
+    [InlineData("Element not found for selector 'a[title=\\'Pay now\\']' here", null, "Element not found for selector … here")]
     [InlineData(null, "IOException", "IOException")]
     public void ErreurKeepsTheTypeAndTheStartOfACleanedMessage(string? message, string? type, string expected)
     {
@@ -48,6 +51,42 @@ public sealed class ErreurFieldTests
         Assert.Null(Journal.ErreurPropre(null));
         Assert.Null(Journal.ErreurPropre("   "));
     }
+
+    [Fact]
+    public void InvalidArgumentsKeepTheArgumentNamesInDetailNeverAValue()
+    {
+        // 05-07/12: "Invalid tool arguments" alone, 10 times, without the argument at fault.
+        string message = "Invalid tool arguments: arguments: tab_id is required; arguments/selector: expected string; arguments/steps/0/tool: value outside enum";
+        Assert.Equal("Invalid tool arguments", Journal.ErreurPropre(message));
+        Assert.Equal("tab_id is required; selector expected string; steps/0/tool value outside enum", Journal.DetailArguments(message));
+        // A key the agent made up is a name, still cleaned (a token-like key is masked) and cut.
+        string odd = "Invalid tool arguments: arguments/sk_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345: value is not allowed";
+        Assert.DoesNotContain("ABCDEFGHIJ", Journal.DetailArguments(odd)!, StringComparison.Ordinal);
+        Assert.True(Journal.DetailArguments("Invalid tool arguments: " + string.Join("; ", Enumerable.Repeat("arguments/x: expected string", 20)))!.Length <= Journal.ErreurChars);
+        Assert.Null(Journal.DetailArguments("Element not found"));
+        Assert.Null(Journal.DetailArguments(null));
+    }
+
+    [Theory]
+    // 06-13/12: 44 clicks "~" with neither erreur nor detail.
+    [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":false}}""", "absente", "no trusted event reached the element")]
+    [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":null}}""", "impossible", "page changed during the click, effect not read back")]
+    [InlineData("""{"status":"success","data":{"method":"js_fallback","trusted_click":false}}""", "absente", "debugger unavailable: synthetic events only")]
+    [InlineData("""{"status":"success","data":{"dialogOpened":true,"trusted_click":null}}""", "impossible", "a dialog opened during the gesture")]
+    [InlineData("""{"status":"error","error":"x","dialogOpened":true}""", "impossible", "a dialog opened during the gesture")]
+    [InlineData("""{"status":"success","data":{"verified":false}}""", "absente", "result read back but not matched")]
+    public void AnUnknownIssueSaysWhy(string answer, string preuve, string detail)
+    {
+        var parsed = JsonNode.Parse(answer) as JsonObject;
+        Assert.Equal("~", Journal.Issue(parsed, false));
+        Assert.Equal((preuve, detail), Journal.Incertitude(parsed));
+    }
+
+    [Theory]
+    [InlineData("""{"status":"success","data":{"trusted_click":true}}""")]
+    [InlineData("""{"status":"error","error":"Element not found"}""")]
+    [InlineData("""{"status":"success","data":{"changed":false}}""")]
+    public void AKnownIssueHasNoUncertainty(string answer) => Assert.Null(Journal.Incertitude(JsonNode.Parse(answer) as JsonObject));
 }
 
 [Collection(ProcessEnvironmentCollection.Name)]

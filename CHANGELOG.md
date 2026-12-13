@@ -5,6 +5,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.8] - 2026-12-13
+
+### Fixed
+- An uncaught page error raised by a click is reported in that click's answer again with Chrome 159: the round trip
+  that waits for it used `Runtime.getHeapUsage`, which Chrome now refuses to extensions ("not allowed for untrusted
+  clients"), so the wait did nothing and an error arriving after the click's answer was missed. It now uses
+  `Runtime.releaseObjectGroup` on an empty group, allowed to extensions and still running nothing in the page
+  (measured on a test profile: 11 late errors out of 400 clicks without it, none with it). Extension 2.40.8.
+- The extension's keepalive document is created by one check at a time: two checks started together (Chrome start,
+  install, the one-minute alarm) no longer both try to create it ("Only a single offscreen document may be created").
+- The shared journal's `erreur` field no longer lets a page's text through between escaped quotes: a selector quoted
+  with `\"` inside a message (`button[aria-label=\"Delete\"]`) is masked whole.
+
+### Changed
+- Shared journal: a step with an unknown outcome (`~`) says why in `preuve` and `detail` (dialog opened, page changed
+  during the click, no trusted event reached the element, synthetic events only, value not matched), and "Invalid
+  tool arguments" names in `detail` the arguments and the rule each one broke, never their values.
+- The daemon log says how many calls a session made, and how many failed, when it closes or expires.
+- `bridge.log` writes one line when the extension connects and one when it disconnects (with how long it stayed),
+  instead of one line per role and direction; a role lost while the others stay is written when it comes back.
+
 ## [2.40.7] - 2026-12-10
 
 ### Security
@@ -2393,7 +2414,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...HEAD
+[2.40.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...v2.40.8
 [2.40.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...v2.40.7
 [2.40.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...v2.40.6
 [2.40.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.4...v2.40.5

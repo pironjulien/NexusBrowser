@@ -668,7 +668,9 @@ public static class Journal
     private static readonly Regex PathText = new(@"\b[a-z]:[\\/][^\s""'<>]*|\\\\[^\s""'<>]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex EmailText = new(@"[^\s@'""]+@[^\s@'""]+\.[a-z]{2,}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     // An apostrophe inside a word (isn't, agent's) opens nothing.
-    private static readonly Regex QuotedText = new(@"""[^""]*""|(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])|`[^`]*`|“[^”]*”|‘[^’]*’|«[^»]*»", RegexOptions.Compiled);
+    // A backslash escapes the next character inside ASCII quotes: a selector JSON-encoded in a message
+    // ("button[aria-label=\"Delete\"]") is one quoted text, its inner label never left outside the mask.
+    private static readonly Regex QuotedText = new(@"""(?:[^""\\]|\\.)*""|(?<![\p{L}\p{N}])'(?:[^'\\]|\\.)*'(?![\p{L}\p{N}])|`(?:[^`\\]|\\.)*`|“[^”]*”|‘[^’]*’|«[^»]*»", RegexOptions.Compiled);
     private static readonly Regex OpenQuote = new(@"(?:[""`“‘«]|(?<![\p{L}\p{N}])').*$", RegexOptions.Compiled);
     private static readonly Regex TokenText = new(@"[A-Za-z0-9_\-+/=]{24,}", RegexOptions.Compiled);
     private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
@@ -839,6 +841,59 @@ public static class Journal
             return $"{labels[^3]}.{labels[^2]}.{labels[^1]}";
         return $"{labels[^2]}.{labels[^1]}";
     }
+
+    /// <summary>The prefix of the engine's own answer to arguments its schema refuses.</summary>
+    public const string InvalidArguments = "Invalid tool arguments";
+
+    /// <summary>
+    /// The detail field of an "Invalid tool arguments" answer: which argument broke which rule ("selector expected
+    /// string; tab_id is required"), the arguments' names only (the schema check never quotes a value), cleaned and
+    /// cut like erreur. Null for any other error.
+    /// </summary>
+    public static string? DetailArguments(string? texte)
+    {
+        if (texte is null || !texte.StartsWith(InvalidArguments + ": ", StringComparison.Ordinal))
+            return null;
+        var parts = texte[(InvalidArguments.Length + 2)..].Split("; ", StringSplitOptions.RemoveEmptyEntries)
+            .Select(part =>
+            {
+                int colon = part.IndexOf(": ", StringComparison.Ordinal);
+                string where = colon < 0 ? "" : part[..colon];
+                string rule = colon < 0 ? part : part[(colon + 2)..];
+                // "arguments/steps/0/tool" -> "steps/0/tool"; the root itself ("arguments") says nothing more.
+                where = where == "arguments" ? "" : where.StartsWith("arguments/", StringComparison.Ordinal) ? where["arguments/".Length..] : where;
+                return Nettoyer(where.Length == 0 ? rule : $"{where} {rule}", ErreurChars);
+            })
+            .Where(part => part.Length > 0);
+        string detail = string.Join("; ", parts);
+        if (detail.Length == 0)
+            return null;
+        return detail.Length > ErreurChars ? detail[..ErreurChars].TrimEnd() : detail;
+    }
+
+    /// <summary>
+    /// Why an answer's issue is "~" (unknown), for the shared journal's preuve and detail fields: "impossible" when
+    /// the effect could not be read back (a dialog blocked the page, the page changed during the click), "absente"
+    /// when it was read and nothing proved it (no trusted event reached the element, synthetic events only, a value
+    /// not matched). The detail is a fixed short cause, never page text. Null for any other issue.
+    /// </summary>
+    public static (string Preuve, string Detail)? Incertitude(JsonObject? answer)
+    {
+        if (answer is null || Issue(answer, false) != "~")
+            return null;
+        var data = answer["data"] as JsonObject;
+        if (IsTrue(answer["dialogOpened"]) || IsTrue(data?["dialogOpened"]))
+            return ("impossible", "a dialog opened during the gesture");
+        if (data?["verified"] is JsonValue vf && vf.GetValueKind() == JsonValueKind.False)
+            return ("absente", "result read back but not matched");
+        if (GardeFous.Text(data?["method"]) == "js_fallback")
+            return ("absente", "debugger unavailable: synthetic events only");
+        if (data?["trusted_click"] is JsonValue tc && tc.GetValueKind() == JsonValueKind.False)
+            return ("absente", "no trusted event reached the element");
+        return ("impossible", "page changed during the click, effect not read back");
+    }
+
+    private static bool IsTrue(JsonNode? node) => node is JsonValue v && v.GetValueKind() == JsonValueKind.True;
 
     public static string Issue(JsonObject? answer, bool failed)
     {

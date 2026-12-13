@@ -342,7 +342,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
     const chrome = {
         management: chromeOverrides.management,
         runtime: {onStartup: {addListener(fn) { onStartup = fn; }}, onInstalled: event, onMessage: messageEvent, ...(chromeOverrides.runtime || {})},
-        offscreen: {hasDocument: async () => true}, alarms: {create() {}, onAlarm: event},
+        offscreen: chromeOverrides.offscreen || {hasDocument: async () => true}, alarms: {create() {}, onAlarm: event},
         i18n: chromeI18n('en'),
         tabGroups: {
             query: async () => [],
@@ -5214,25 +5214,57 @@ test('erreur de page pendant un geste : dans sa réponse (message court, fichier
     assert.equal((await quiet.run('click', {tabId: 1, selector: 'button'})).data.pageErrors, undefined);
 });
 
+// Méthodes CDP que Chrome 159 refuse à une extension (mesuré le 13/12/2026 sur un profil de test).
+const UNTRUSTED_REFUSED = new Set(['Runtime.getHeapUsage', 'Runtime.getIsolateId']);
+
 test('erreur de page arrivée après la réponse du clic : attendue par un aller-retour qui n\'exécute rien dans la page', async () => {
     let h;
-    h = harness({}, {debuggerSendCommand: async (target, method) => {
+    let late = false;
+    h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        // Comme Chrome 159 : ces méthodes sont refusées à une extension (la purge de 2.39.0 à 2.40.7 n'attendait rien).
+        if (UNTRUSTED_REFUSED.has(method)) throw new Error(`CDP -32000: ${method} is not allowed for untrusted clients`);
         // Chrome répond au clic avant d'annoncer l'erreur : elle n'arrive qu'avec la commande suivante.
-        if (method === 'Runtime.getHeapUsage') await h.emit(1, 'Runtime.exceptionThrown', thrown('Error: tardive'));
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') late = true;
+        else if (late) { late = false; await h.emit(1, 'Runtime.exceptionThrown', thrown('Error: tardive')); }
         return undefined;
     }});
     const res = await h.run('click', {tabId: 1, selector: 'button'});
-    assert.equal(res.data.pageErrors.errors[0].message, 'Error: tardive');
-    assert.equal(h.calls.at(-1).method, 'Runtime.getHeapUsage');
+    assert.equal(res.data.pageErrors?.errors[0].message, 'Error: tardive');
+    const flush = h.calls.at(-1);
+    assert.equal(flush.method, 'Runtime.releaseObjectGroup');
+    // Aucun code exécuté dans la page, et aucune méthode refusée aux extensions.
+    assert.ok(!h.calls.some(c => UNTRUSTED_REFUSED.has(c.method) || (c.method === 'Runtime.evaluate' && c.params?.expression === '0')));
+    assert.ok(!h.evalInContext('swallowedRing.some(e => e.where === "page events flush")'));
     // Boîte de dialogue ouverte : la page est bloquée, aucun aller-retour n'est tenté.
     await h.emit(1, 'Page.javascriptDialogOpening', {type: 'alert', message: 'Stop'});
     const before = h.calls.length;
     await h.run('scroll', {tabId: 1});
-    assert.ok(!h.calls.slice(before).some(c => c.method === 'Runtime.getHeapUsage'));
+    assert.ok(!h.calls.slice(before).some(c => c.method === flush.method));
     // Une lecture n'en fait pas non plus.
     const reads = h.calls.length;
     await h.run('logs', {tabId: 1});
-    assert.ok(!h.calls.slice(reads).some(c => c.method === 'Runtime.getHeapUsage'));
+    assert.ok(!h.calls.slice(reads).some(c => c.method === flush.method));
+});
+
+test('document offscreen : appels simultanés (démarrage, alarme) -> une seule création, aucune erreur', async () => {
+    let exists = false;
+    let creations = 0;
+    const getContexts = async () => { await new Promise(setImmediate); return exists ? [{contextType: 'OFFSCREEN_DOCUMENT'}] : []; };
+    const createDocument = async () => {
+        creations++;
+        await new Promise(setImmediate);
+        if (exists) throw new Error('Only a single offscreen document may be created.');
+        exists = true;
+    };
+    const h = harness({}, {runtime: {getContexts}, offscreen: {createDocument, hasDocument: async () => exists}});
+    await h.evalInContext('offscreenCreation');  // l'appel du chargement du service worker
+    await Promise.all([h.evalInContext('ensureOffscreenDocument()'), h.evalInContext('ensureOffscreenDocument()'), h.evalInContext('ensureOffscreenDocument()')]);
+    assert.equal(creations, 1);
+    assert.deepEqual(plain(h.evalInContext('swallowedRing.map(e => e.where)')), []);
+    // Terminée, la vérification suivante relit l'état (document fermé par Chrome : recréé).
+    exists = false;
+    await h.evalInContext('ensureOffscreenDocument()');
+    assert.equal(creations, 2);
 });
 
 test('erreur de page avant le geste : jamais comptée (déjà au journal, ou rejouée par Chrome au rattachement)', async () => {
