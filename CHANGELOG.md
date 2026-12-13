@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.10] - 2026-12-13
+
+### Changed
+- Dependencies: SkiaSharp 4.159.0 (image encoding of screenshots), xunit.v3 4.0.4 (tests), @types/chrome 0.3.10 and
+  devtools-protocol 0.0.1763548 (type checks) and pinned actions (setup-node 7.2.0).
+
 ## [2.40.9] - 2026-12-13
 
 ### Changed
@@ -2440,7 +2446,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...HEAD
+[2.40.10]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...v2.40.10
 [2.40.9]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...v2.40.9
 [2.40.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...v2.40.8
 [2.40.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...v2.40.7
