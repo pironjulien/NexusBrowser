@@ -6488,3 +6488,107 @@ test('2.40.6 locator {hasText} seul : pris comme text (filtre Playwright employ�
     assert.equal(found[0].el, span);
     assert.throws(() => locatorKit.collect(doc, {}), /Locator without criterion/);
 });
+
+// --- 2.40.9: a failed gesture tells how to succeed at the next try -----------------------------------------------
+const retryLocators = (error) => [...error.matchAll(/-> (\{[^{}]*\})/g)].map(m => JSON.parse(m[1]));
+
+test('2.40.9 localisateur ambigu : chaque candidat vient avec un localisateur qui le désigne seul, renvoyé tel quel', async () => {
+    const {h, dom} = richHarness(formPage);
+    const ambiguous = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Valider'}});
+    assert.match(ambiguous.error, /Ambiguous locator .*2 elements match/);
+    // Noms différents : le nom exact de chacun (complet et porté par lui seul).
+    assert.deepEqual(retryLocators(ambiguous.error), [
+        {role: 'button', name: 'Valider', exact: true},
+        {role: 'button', name: 'Valider le panier', exact: true}
+    ]);
+    // Même nom : son rang (nth).
+    const same = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Supprimer'}});
+    assert.deepEqual(retryLocators(same.error), [
+        {role: 'button', name: 'Supprimer', nth: 0},
+        {role: 'button', name: 'Supprimer', nth: 1}
+    ]);
+    assert.equal(dom.trusted.filter(t => t.type === 'click').length, 0);
+    // Second essai : chaque localisateur proposé clique l'élément annoncé, sans nouvelle ambiguïté.
+    for (const locator of [...retryLocators(ambiguous.error), ...retryLocators(same.error)]) {
+        const res = await h.run('click', {tabId: 1, locator});
+        assert.equal(res.error, undefined, JSON.stringify(locator));
+    }
+    assert.deepEqual(dom.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['v1', 'v2', 'd1', 'd2']);
+});
+
+test('2.40.9 localisateur ambigu sans nom (ou avec un autre critère de texte) : le rang global, cadres compris', async () => {
+    const {h, dom} = richHarness(formPage);
+    const byRole = await h.run('fill', {tabId: 1, locator: {role: 'textbox'}, value: 'x'});
+    // Le rôle seul : chaque champ par son nom exact (un critère de nom ajouté au localisateur).
+    const locators = retryLocators(byRole.error);
+    assert.deepEqual(locators.map(l => l.name), ['Adresse e-mail', 'Rechercher un produit', 'Code postal', 'Ville', 'Éditeur riche']);
+    const second = await h.run('fill', {tabId: 1, locator: locators[1], value: 'x'});
+    assert.equal(second.data.verified, true);
+    assert.equal(dom.byId('search').value, 'x');
+    // label + exact:true changerait aussi la comparaison du label : rang seulement.
+    const byLabel = await h.run('click', {tabId: 1, locator: {label: 'e'}});
+    const ranks = retryLocators(byLabel.error);
+    assert.equal(ranks.length, 6);
+    assert.ok(ranks.every((l, i) => l.nth === i && l.exact === undefined && l.label === 'e'), byLabel.error);
+
+    const cross = crossOriginHarness();
+    await cross.attach();
+    const res = await cross.h.run('click', {tabId: 1, locator: {role: 'button', name: 'Action cadre'}});
+    assert.deepEqual(retryLocators(res.error), [
+        {role: 'button', name: 'Action cadre', nth: 0},
+        {role: 'button', name: 'Action cadre', nth: 1}
+    ]);
+});
+
+test('2.40.9 élément couvert par une fenêtre modale ou un bandeau de cookies : dit, avec Échap ou sa fermeture, aucun clic', async () => {
+    const cases = [
+        [{tagName: 'DIV', className: 'fides-modal-overlay'}, /looks like a cookie or consent banner: answer it first/, 'cookie_banner'],
+        [{tagName: 'DIV', id: 'privacy-overlay', className: 'tc-reset-css'}, /cookie or consent banner/, 'cookie_banner'],
+        [{tagName: 'DIV', className: 'cdk-overlay-backdrop cdk-overlay-dark-backdrop'}, /looks like a modal window or its backdrop: close it first \(browser_press_key Escape/, 'modal'],
+        [{tagName: 'SPAN', parentNode: {tagName: 'DIV', getAttribute: (a) => (a === 'aria-modal' ? 'true' : null)}}, /modal window/, 'modal'],
+        [{tagName: 'DIV', id: 'layer'}, null, undefined]
+    ];
+    for (const [cover, advice, kind] of cases) {
+        const h = harness();
+        h.page.document.elementFromPoint = () => cover;
+        const res = await h.run('click', {tabId: 1, selector: 'button', timeoutMs: 0});
+        assert.match(res.error, /is covered by <.+>: no point of the element is reachable, no mouse action sent\./);
+        if (advice) {
+            assert.match(res.error, advice);
+            assert.match(res.error, /Never click the overlay itself\./);
+        } else assert.doesNotMatch(res.error, /looks like|Never click/);
+        assert.equal(h.mouse().length, 0, kind);
+        assert.equal(h.clicks, 0);
+    }
+});
+
+test('2.40.9 localisateur introuvable : les noms accessibles les plus proches, prêts à renvoyer, sinon browser_find', async () => {
+    const {h, dom} = richHarness(formPage);
+    // Faute de frappe.
+    const typo = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Envoyr'}, timeoutMs: 0});
+    assert.match(typo.error, /No element matches the locator .*Closest accessible names: button "Envoyer" -> \{"role":"button","name":"Envoyer","exact":true\}/);
+    // Mauvais rôle : le lien porte ce nom.
+    const role = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Accueil du site'}, timeoutMs: 0});
+    assert.match(role.error, /link "Accueil du site" -> \{"role":"link","name":"Accueil du site","exact":true\}/);
+    // Au plus 3, le plus proche d'abord.
+    const many = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Validez'}, timeoutMs: 0});
+    const names = retryLocators(many.error);
+    assert.ok(names.length >= 1 && names.length <= 3, many.error);
+    assert.deepEqual(names[0], {role: 'button', name: 'Valider', exact: true});
+    // Rien d'approchant : browser_find.
+    const none = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Zzyqx'}, timeoutMs: 0});
+    assert.doesNotMatch(none.error, /Closest/);
+    assert.match(none.error, /browser_find with a looser locator \(role only\) or browser_interactive_map/);
+    // browser_find les donne aussi, avec le même message (lu par le contrôle des gestes sortants du moteur).
+    const found = (await h.run('find', {tabId: 1, locator: {role: 'button', name: 'Envoyr'}})).data;
+    assert.equal(found.count, 0);
+    assert.deepEqual(plain(found.nearest[0].locator), {role: 'button', name: 'Envoyer', exact: true});
+    assert.match(found.message, /Closest accessible names: button "Envoyer"/);
+    // Le localisateur proposé réussit au second essai.
+    const second = await h.run('click', {tabId: 1, locator: retryLocators(typo.error)[0]});
+    assert.equal(second.error, undefined);
+    assert.deepEqual(dom.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['send']);
+    // Sélecteur CSS sans suggestion : browser_find conseillé.
+    const css = await h.run('click', {tabId: 1, selector: '#absent-zzz', timeoutMs: 0});
+    assert.match(css.error, /browser_find with a locator \(role and name\) or browser_interactive_map/);
+});

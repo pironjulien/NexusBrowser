@@ -5,6 +5,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.9] - 2026-12-13
+
+### Changed
+- An ambiguous locator lists each candidate followed by `-> {locator}`, a locator that designates it alone and is
+  resent as it is: the candidate's exact name when that name is complete and carried by no other match, otherwise
+  its `nth` counted over every frame, as the gesture counts it. `browser_find` gives each candidate its `nth`.
+- A locator that matches nothing names up to three visible elements whose accessible name is closest to the text it
+  looked for (typo, accents, another role), each with its locator; otherwise it points to `browser_find` with a
+  looser locator or `browser_interactive_map`. The outward-action check of `browser_click`, `browser_fill`,
+  `browser_type_keys` and `browser_drag_and_drop`, which finds the target first, gives that same message instead of a
+  bare "No element matches the locator"; a CSS selector or text that matches nothing points to `browser_find` too.
+- An element covered by a modal window or its backdrop (`role=dialog`, `aria-modal`, `<dialog>`, `cdk-overlay-backdrop`,
+  `modal`, `overlay`...) or by a cookie or consent banner (`fides-modal-overlay`, OneTrust, Didomi, tarteaucitron...)
+  says so, with what to do first (`Escape`, or its own close or reject button) and never to click the overlay itself;
+  also for a cross-origin frame covered that way. Extension 2.40.9.
+- The skill and the server instructions name the dedicated tool for each everyday need (read, find, wait, fill,
+  click, data behind the page) before `browser_eval`, which is outside the outward-action check and the masking.
+
+### Fixed
+- `browser_upload`'s description, the skill and the README say what the bridge does: `~/.nexus` is refused except its
+  build folder `~/.nexus/build` (where Nexus products are built, a Store package for example), only when it is the
+  real folder and the file has a single name. They named `~/.nexus` as refused with no exception.
+- Engine test `RunningBridgeAndDaemonAreListedWithTheirRoleAndImage` waited for the bridge's WebSocket port only:
+  the daemon's free-port probe could then hand out the HTTP port above it, which the bridge binds next, and the
+  bridge exited before being listed (seen once in CI under load). A test bridge is ready once it holds both ports.
+
 ## [2.40.8] - 2026-12-13
 
 ### Fixed
@@ -2414,7 +2440,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...HEAD
+[2.40.9]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...v2.40.9
 [2.40.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.7...v2.40.8
 [2.40.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.6...v2.40.7
 [2.40.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.5...v2.40.6

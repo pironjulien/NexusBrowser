@@ -72,17 +72,26 @@ public sealed partial class EngineProcessesTests : IDisposable
         ["NEXUS_MCP_TOKEN"] = new string('e', 64),
     };
 
+    /// <summary>A bridge listens on its WebSocket port, then on the HTTP port above it, and exits when that second port
+    /// is taken (BridgeServer.Start). It is ready only once it holds both: seen listening on the first alone, a bridge
+    /// whose HTTP port the next engine's free-port probe handed out exited before being listed (CI, 13/12, "pid not
+    /// listed" with the daemon on that port).</summary>
+    private const int BridgePorts = 2;
+
     private ChildProcess StartBridge(int port) => new(NativeExe.Path,
         ["--bridge", "--port", S(port), "--token-file", _dir["bridge-token"], "--log-file", _dir[$"bridge-{Guid.NewGuid():N}.log"]], Env());
 
-    /// <summary>Waits until the process listens on <paramref name="port"/> (0: on any port), read in the TCP table.</summary>
-    private static async Task<int> ListeningAsync(ChildProcess child, int port = 0)
+    /// <summary>Waits until the process listens on <paramref name="port"/> and the <paramref name="count"/> - 1 ports
+    /// above it (0: on <paramref name="count"/> ports at least), read in the TCP table. A bridge is started only once it
+    /// holds both its ports (<see cref="BridgePorts"/>).</summary>
+    private static async Task<int> ListeningAsync(ChildProcess child, int port = 0, int count = 1)
     {
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromSeconds(20))
         {
             Assert.False(child.Process.HasExited, $"engine exited: {child.Stderr}");
-            if (EngineProcesses.ListeningPorts().GetValueOrDefault(child.Process.Id) is { Count: > 0 } ports && (port == 0 || ports.Contains(port)))
+            if (EngineProcesses.ListeningPorts().GetValueOrDefault(child.Process.Id) is { Count: > 0 } ports &&
+                (port == 0 ? ports.Count >= count : Enumerable.Range(port, count).All(ports.Contains)))
                 return port == 0 ? ports.Min() : port;
             await Task.Delay(50, TestContext.Current.CancellationToken);
         }
@@ -92,7 +101,7 @@ public sealed partial class EngineProcessesTests : IDisposable
     /// <summary>Starts an engine on a port probed free, listening there. A probed port is only free until someone binds
     /// it: another test running in parallel can take it first, and the engine then exits at once (address in use), so
     /// a new port is probed (5 tries).</summary>
-    private static async Task<(ChildProcess Engine, int Port)> StartOnFreePortAsync(Func<int> probe, Func<int, ChildProcess> start)
+    private static async Task<(ChildProcess Engine, int Port)> StartOnFreePortAsync(Func<int> probe, Func<int, ChildProcess> start, int ports = 1)
     {
         for (int attempt = 1; ; attempt++)
         {
@@ -100,7 +109,7 @@ public sealed partial class EngineProcessesTests : IDisposable
             var engine = start(port);
             try
             {
-                await ListeningAsync(engine, port);
+                await ListeningAsync(engine, port, ports);
                 return (engine, port);
             }
             catch (Exception caught) when (Boundary.Recoverable(caught) && attempt < 5 && engine.Process.HasExited)
@@ -130,12 +139,12 @@ public sealed partial class EngineProcessesTests : IDisposable
     public async Task RunningBridgeAndDaemonAreListedWithTheirRoleAndImage()
     {
         // One at a time: a free port probed before the previous engine binds could be the one it takes.
-        var (bridge, bridgePort) = await StartOnFreePortAsync(Ports.FreePair, StartBridge);
+        var (bridge, bridgePort) = await StartOnFreePortAsync(Ports.FreePair, StartBridge, BridgePorts);
         using var _ = bridge;
         var (daemon, daemonPort) = await StartOnFreePortAsync(Ports.Free, port => new ChildProcess(NativeExe.Path, ["--http", S(port)], Env()));
         using var __ = daemon;
         using var other = StartBridge(0);  // a bridge on another port (a test's): not the product's bridge
-        await ListeningAsync(other);
+        await ListeningAsync(other, count: BridgePorts);
 
         var list = await CommandAsync(bridgePort, daemonPort);
         foreach (var (child, role) in new[] { (bridge, "bridge"), (daemon, "daemon"), (other, "other") })
@@ -191,7 +200,7 @@ public sealed partial class EngineProcessesTests : IDisposable
     public async Task AnEngineThatCannotBeReadIsFoundByItsPortElseCountedAsUnknown()
     {
         using var bridge = StartBridge(0);
-        int bridgePort = await ListeningAsync(bridge);
+        int bridgePort = await ListeningAsync(bridge, count: BridgePorts);
         int daemonPort = Ports.Free();
         Lock(bridge.Process);
 
@@ -232,7 +241,7 @@ public sealed partial class EngineProcessesTests : IDisposable
         Assert.SkipUnless(Environment.IsPrivilegedProcess, "needs an elevated test run: the engine started here is the elevated one");
         int bridgePort = Ports.FreePair(), daemonPort = Ports.Free();
         using var bridge = StartBridge(bridgePort);  // inherits this elevated token
-        await ListeningAsync(bridge, bridgePort);
+        await ListeningAsync(bridge, bridgePort, BridgePorts);
 
         string output = _dir["medium.json"];
         int code = MediumIntegrity.Run($"\"{NativeExe.Path}\" --engine-processes --bridge-port {bridgePort} --daemon-port {daemonPort}", output);

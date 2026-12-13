@@ -80,6 +80,23 @@ public sealed class BridgeSecurityTests
         Assert.Null(BridgeSecurity.UploadRefusal(["~/.nexus/build/x/paquet.msixupload"]));
         Assert.NotNull(BridgeSecurity.UploadRefusal([Path.Join(home, ".nexus", "mcp-token.txt")]));
     }
+
+    // What the AI apps read says what the bridge does: browser_upload's description named ~/.nexus as refused with no
+    // exception while a package built in ~\.nexus\build was accepted (13/12). Both say the same, here and in the guide.
+    [Fact]
+    public void TheUploadDocumentationStatesTheRuleTheBridgeApplies()
+    {
+        var tools = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Repo.File("native", "tools.json")))!.AsArray();
+        string description = (string)tools.Single(t => (string?)t!["name"] == "browser_upload")!["description"]!;
+        Assert.Contains("secrets folder: ~/.nexus (except its build folder ~/.nexus/build,", string.Join(' ', description.Split((char[])['\n', ' '], StringSplitOptions.RemoveEmptyEntries)), StringComparison.Ordinal);
+        foreach (string guide in new[] { Repo.File("plugin", "skills", "nexus-browser", "SKILL.md"), Repo.File("plugin", "antigravity", "skills", "nexus-browser", "SKILL.md"), Repo.File("README.md") })
+            Assert.Contains("~/.nexus/build", File.ReadAllText(guide).Replace('\\', '/'), StringComparison.Ordinal);
+
+        string home = BridgeSecurity.HomeDir();
+        Assert.Null(BridgeSecurity.UploadRefusal([Path.Join(home, ".nexus", "build", "NexusSystem", "store1.0.20.0", "NexusSystem.msixupload")]));
+        Assert.Contains("secrets folder", BridgeSecurity.UploadRefusal([Path.Join(home, ".nexus", "relay", "token.txt")]) ?? "", StringComparison.Ordinal);
+        Assert.Contains("secrets folder", BridgeSecurity.UploadRefusal([Path.Join(home, ".nexus", "buildx", "a.zip")]) ?? "", StringComparison.Ordinal);
+    }
 }
 
 /// <summary>Chrome startup on the installed Default profile (former --selftest ChromeLauncher checks). No real

@@ -1822,6 +1822,31 @@ function agyMouseKit(spec, textKit, locatorKit) {
         if (cls.length) out += "." + cls.join(".");
         return out;
     }
+    // What covers an element: a cookie or consent banner, a modal window or its backdrop (the element or one of its
+    // ancestors up to <body>), else null. Read by its role, aria-modal, <dialog>, and its id and classes, the way
+    // consent tools (OneTrust, Didomi, Fides, tarteaucitron...) and dialog libraries (Angular CDK, Bootstrap, MUI...)
+    // name them.
+    const CONSENT_NAMES = /cookie|consent|gdpr|rgpd|privacy|fides|onetrust|didomi|cookiebot|truste|tarteaucitron|usercentrics|axeptio|qc-cmp|sp_message|(^|[-_\s])cmp([-_\s]|$)/i;
+    const MODAL_NAMES = /backdrop|overlay|modal|dialog|scrim|lightbox/i;
+    function coverKind(node) {
+        let kind = null;
+        for (let n = node, i = 0; n && i < 24; n = up(n), i++) {
+            if (!n.tagName) continue;  // shadow root: its host is next
+            const tag = String(n.tagName).toUpperCase();
+            if (tag === "BODY" || tag === "HTML") break;
+            const get = (a) => (typeof n.getAttribute === "function" ? n.getAttribute(a) : null) || "";
+            const names = (n.id || get("id")) + " " + (typeof n.className === "string" ? n.className : get("class"));
+            if (CONSENT_NAMES.test(names) || CONSENT_NAMES.test(get("aria-label"))) return "cookie_banner";
+            const role = get("role").toLowerCase();
+            if (!kind && (role === "dialog" || role === "alertdialog" || get("aria-modal") === "true" || tag === "DIALOG" || MODAL_NAMES.test(names))) kind = "modal";
+        }
+        return kind;
+    }
+    function coverAdvice(kind, by) {
+        if (kind === "cookie_banner") return " <" + by + "> looks like a cookie or consent banner: answer it first (its own reject or close button; browser_press_key Escape may close it), then retry. Never click the overlay itself.";
+        if (kind === "modal") return " <" + by + "> looks like a modal window or its backdrop: close it first (browser_press_key Escape, or its own close or cancel button), then retry. Never click the overlay itself.";
+        return "";
+    }
     // Mot de passe, code à usage unique, carte bancaire : sa valeur ne sort jamais de la page (kit de localisation).
     function sensitive(el) {
         if (lk && typeof lk.sensitiveField === "function") return lk.sensitiveField(el);
@@ -1969,7 +1994,8 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return { notFound: true, error: "No element registered for mark #" + loc.mark + ". Run vision-inspect or interactive_map first." };
         }
         const didYouMean = loc && loc.selector ? selectorSuggestions(String(loc.selector)) : [];
-        const hint = didYouMean.length ? " Did you mean: " + JSON.stringify(didYouMean) + "?" : "";
+        const hint = didYouMean.length ? " Did you mean: " + JSON.stringify(didYouMean) + "?"
+            : " browser_find with a locator (role and name) or browser_interactive_map lists what the page offers.";
         return { notFound: true, error: "Element not found for " + JSON.stringify(loc) + "." + hint, didYouMean };
     }
     // CSS selector that found nothing: visible elements of this document whose id, name, aria-label, formcontrolname,
@@ -2366,12 +2392,14 @@ function agyMouseKit(spec, textKit, locatorKit) {
         const label = describe(el) || "element";
         if (!chosen) {
             const coveredBy = describe(blocker);
+            const cover = coveredBy ? coverKind(blocker) : null;
             const failure = {
                 notReachable: true,
                 ...base,
                 coveredBy,
+                cover: cover || undefined,
                 error: coveredBy
-                    ? "<" + label + "> is covered by <" + coveredBy + ">: no point of the element is reachable, no mouse action sent."
+                    ? "<" + label + "> is covered by <" + coveredBy + ">: no point of the element is reachable, no mouse action sent." + coverAdvice(cover, coveredBy)
                     : "<" + label + "> is not reachable (" + (reason || "outside the viewport") + "): no mouse action sent."
             };
             if (!spec.allowUnreachable) return failure;
@@ -2418,9 +2446,14 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return { invalid: true, error: String(error && error.message || error) };
         }
         const limit = spec.limit || 20;
+        let nearest;
+        if (!res.matches.length && typeof lk.nearest === "function") {
+            try { nearest = lk.nearest(doc0, spec.locator, spec.axToken ? axPool(spec.axToken) : null); } catch (_) { /* no suggestion: the failure keeps its plain message */ }
+        }
         return {
             count: res.matches.length,
             hidden: res.hidden,
+            nearest,
             candidates: res.matches.slice(0, limit).map(m => lk.describe(m)),
             viewport: { width: win0.innerWidth || 0, height: win0.innerHeight || 0 }
         };
@@ -2456,7 +2489,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
         }
         if (!mapped.length) {
             const coveredBy = describe(blocker);
-            return { ok: false, coveredBy, reason: reason || (coveredBy ? null : "outside the viewport") };
+            return { ok: false, coveredBy, coverAdvice: coveredBy ? coverAdvice(coverKind(blocker), coveredBy) : "", reason: reason || (coveredBy ? null : "outside the viewport") };
         }
         return { ok: true, points: mapped, depth, owner: describe(owner) };
     }
@@ -3340,7 +3373,7 @@ async function projectToTop(root, points, check = true) {
     for (let cur = root, guard = 0; cur && cur.key !== "top" && guard < 16; cur = cur.parent, guard++) {
         const res = await ownerCall(cur, { phase: "hop", points: pts, check });
         if (res?.__dialog) return res;
-        if (!res?.ok) return { ok: false, coveredBy: res?.coveredBy || null, reason: res?.reason || null, frame: cur.label };
+        if (!res?.ok) return { ok: false, coveredBy: res?.coveredBy || null, coverAdvice: res?.coverAdvice || "", reason: res?.reason || null, frame: cur.label };
         pts = res.points;
         depth += 1 + (res.depth || 0);
     }
@@ -3453,6 +3486,7 @@ async function findAcrossRoots(target, locator, options = {}) {
     const perRoot = [];
     let total = 0;
     let hidden = 0;
+    let nearest = [];
     const engines = new Set();
     for (const root of roots) {
         let res;
@@ -3468,12 +3502,17 @@ async function findAcrossRoots(target, locator, options = {}) {
         if (res?.invalid) return { invalid: true, error: res.error };
         if (!res || res.error || typeof res.count !== "number") continue;
         engines.add(axToken ? "ax" : "dom");
-        for (const c of res.candidates || []) c.frame = frameLabelOf(root, c.frame);
+        // nth: the candidate's index over every frame, as a gesture's locator counts it (frames in this order).
+        (res.candidates || []).forEach((c, i) => { c.frame = frameLabelOf(root, c.frame); c.nth = total + i; });
         perRoot.push({ root, axToken, count: res.count, candidates: res.candidates || [], viewport: res.viewport });
         total += res.count;
         hidden += res.hidden || 0;
+        if (Array.isArray(res.nearest)) nearest = nearest.concat(res.nearest);
     }
-    return { roots, perRoot, total, hidden, engine: [...engines].join("+") || "dom" };
+    if (total) nearest = [];
+    else nearest = nearest.sort((a, b) => b.score - a.score).filter((n, i, all) =>
+        all.findIndex(o => o.role === n.role && o.name === n.name) === i).slice(0, 3);
+    return { roots, perRoot, total, hidden, nearest, engine: [...engines].join("+") || "dom" };
 }
 
 function describeCandidate(c, index) {
@@ -3481,14 +3520,44 @@ function describeCandidate(c, index) {
     return `[${index}] ${c.role || c.tag} "${String(c.name || "").slice(0, 60)}" <${c.tag}${id}> frame ${c.frame || "top"}`;
 }
 
-function ambiguityError(locator, total, candidates) {
-    const list = candidates.slice(0, 10).map((c, i) => describeCandidate(c, i)).join("; ");
-    return `Ambiguous locator ${JSON.stringify(locator)}: ${total} elements match (add exact:true, nth or one more criterion): ${list}`;
+// Text criteria that exact:true makes exact (locator_kit): a candidate's own name can replace the locator's only
+// when name is the only one of them, otherwise exact:true would also change how the others compare.
+const LOCATOR_TEXT_KEYS = ["label", "text", "placeholder", "altText", "alt", "title", "hasText"];
+
+/**
+ * A locator that designates this candidate alone, ready to resend: the locator with the candidate's exact name when
+ * that name is complete and no other match carries it (every match listed), otherwise the locator with its nth.
+ */
+function retryLocator(locator, candidates, total, c, index) {
+    const base = { ...(locator || {}) };
+    delete base.nth;
+    const name = typeof c.name === "string" ? c.name : "";
+    const byName = name && name.length < 120 && candidates.length === total
+        && !LOCATOR_TEXT_KEYS.some(k => base[k] !== undefined && base[k] !== null && base[k] !== "")
+        && candidates.filter(o => o.name === name).length === 1;
+    if (byName) {
+        const out = { ...base, name, exact: true };
+        if (!out.role && c.role) out.role = c.role;
+        return out;
+    }
+    return { ...base, nth: Number.isInteger(c.nth) ? c.nth : index };
 }
 
-function notFoundError(locator, hidden) {
+function ambiguityError(locator, total, candidates) {
+    const list = candidates.slice(0, 10).map((c, i) =>
+        `${describeCandidate(c, i)} -> ${JSON.stringify(retryLocator(locator, candidates, total, c, i))}`).join("; ");
+    const more = total > 10 ? `; ${total - 10} more: browser_find lists them all with their nth` : "";
+    return `Ambiguous locator ${JSON.stringify(locator)}: ${total} elements match. Resend with the locator given after ` +
+        `"->" for the element you mean: ${list}${more}`;
+}
+
+function notFoundError(locator, hidden, nearest) {
     const extra = hidden ? ` (${hidden} hidden match(es) ignored: includeHidden:true to see them)` : "";
-    return `No element matches the locator ${JSON.stringify(locator)}${extra}`;
+    const close = Array.isArray(nearest) && nearest.length
+        ? `. Closest accessible names: ${nearest.map(n => `${n.role} "${n.name}" -> ${JSON.stringify(n.locator)}`).join("; ")}` +
+            "; otherwise browser_find with a looser locator (role only) or browser_interactive_map lists what the page offers"
+        : ". browser_find with a looser locator (role only) or browser_interactive_map lists what the page offers";
+    return `No element matches the locator ${JSON.stringify(locator)}${extra}${close}`;
 }
 
 /**
@@ -3526,7 +3595,7 @@ async function prepareInRoot(root, locate, options) {
         const reason = proj.coveredBy
             ? `frame ${proj.frame} is covered by <${proj.coveredBy}>`
             : `frame ${proj.frame} is not reachable (${proj.reason || "outside the viewport"})`;
-        const error = `<${String(prep.tagName || "element").toLowerCase()}> in ${root.label}: ${reason}: no mouse action sent.`;
+        const error = `<${String(prep.tagName || "element").toLowerCase()}> in ${root.label}: ${reason}: no mouse action sent.${proj.coverAdvice || ""}`;
         if (options.allowUnreachable) return { ...prep, point: null, unreachable: error };
         await releaseMouseProbes(root, [prep.probeId], prep.layers);
         return { notReachable: true, error };
@@ -3558,7 +3627,7 @@ async function locateAndRun(target, locate, run) {
         const found = await findAcrossRoots(target, locate.locator, { roots, limit: 10 });
         if (found.dialog) return { __dialog: found.dialog };
         if (found.invalid) return { invalid: true, error: found.error };
-        if (found.total === 0) return { notFound: true, error: notFoundError(locate.locator, found.hidden) };
+        if (found.total === 0) return { notFound: true, error: notFoundError(locate.locator, found.hidden, found.nearest) };
         const nth = locate.locator.nth;
         if ((nth === undefined || nth === null) && found.total > 1) {
             const candidates = found.perRoot.flatMap(p => p.candidates);
@@ -7359,7 +7428,8 @@ async function findElements(params = {}) {
             engine: found.engine,
             frames: found.roots.map(r => ({ frame: r.label, crossOrigin: r.key !== "top", outOfProcess: !!r.oopif })),
             crossOriginFrames: crossOriginSupport.get(tabId) === undefined ? null : crossOriginSupport.get(tabId),
-            candidates: candidates.slice(0, limit)
+            candidates: candidates.slice(0, limit),
+            ...(found.total === 0 ? { nearest: found.nearest, message: notFoundError(locator, found.hidden, found.nearest) } : {})
         }
     };
 }

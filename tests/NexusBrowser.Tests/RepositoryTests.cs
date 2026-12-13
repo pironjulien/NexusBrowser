@@ -244,6 +244,27 @@ public sealed class RepositoryTests
     }
 
     [Fact]
+    public void SkillAndInstructionsNameTheDedicatedToolForEachEverydayNeed()
+    {
+        // 417 browser_eval calls in a month for Antigravity, mostly to read, wait, fill or click: eval is outside the
+        // outward-action check and the masking. The guide and the server instructions name the tool made for each need.
+        string skill = Text("plugin", "skills", "nexus-browser", "SKILL.md");
+        int section = skill.IndexOf("## The dedicated tool for each need, before `browser_eval`", StringComparison.Ordinal);
+        Assert.True(section >= 0, "no dedicated-tool section in the skill");
+        string list = skill[section..skill.IndexOf("\n## ", section + 3, StringComparison.Ordinal)];
+        foreach (string need in new[] { "- Read:", "- Find what to act on:", "- Wait:", "- Fill:", "- Click and move:" })
+            Assert.Contains(need, list, StringComparison.Ordinal);
+        var tools = JsonNode.Parse(Text("native", "tools.json"))!.AsArray().Select(t => (string)t!["name"]!).ToHashSet();
+        var named = Regex.Matches(list, @"`(browser_[a-z_]+)").Select(m => m.Groups[1].Value).ToList();
+        Assert.True(named.Count >= 20, string.Join(", ", named));
+        Assert.All(named, name => Assert.Contains(name, tools));  // every tool named exists
+        Assert.DoesNotContain(list.Split('\n'), line => line.StartsWith("- ", StringComparison.Ordinal) && line.Contains("browser_eval", StringComparison.Ordinal));
+        foreach (string tool in new[] { "browser_export", "browser_find", "browser_wait_for", "browser_fill", "browser_click" })
+            Assert.Contains(tool, McpServer.Instructions, StringComparison.Ordinal);
+        Assert.Contains("the dedicated tool rather than browser_eval", McpServer.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ReadmeAnnouncesEvalFullAccessAndMaskedValues()
     {
         string readme = Text("README.md");

@@ -79,11 +79,29 @@ Do not create a question card just to report progress.
 - Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
   pause; `browser_wait_load` and `browser_wait_network_idle` also exist.
 
+## The dedicated tool for each need, before `browser_eval`
+`browser_eval` is outside the outward-action check and the secret masking, and the page sees its code. Keep it for
+what no tool does (computing over page data, calling a page API); for everyday needs, the tool made for it:
+- Read: `browser_export` (main content as Markdown), `browser_axtree(mode="snapshot")`, `browser_content(mode="text")`;
+  an element's name, value or state (checked, expanded, selected, box): `browser_find(locator)`.
+- Find what to act on: `browser_find(locator)`, `browser_interactive_map`.
+- Wait: `browser_wait_for(text=... or locator=..., gone=True for a spinner)`, `browser_wait_load`,
+  `browser_wait_network_idle`, `browser_wait_download`.
+- Fill: `browser_fill`, `browser_fill_form`, `browser_select_option`, `browser_check`, `browser_type_keys`,
+  `browser_upload`.
+- Click and move: `browser_click`, `browser_hover`, `browser_press_key`, `browser_scroll`, `browser_drag_and_drop`.
+- What lies behind the page: `browser_network_requests`, `browser_network_response(json_path=...)`,
+  `browser_get_cookies`, `browser_logs`.
+
 ## Act (trusted CDP input, tab stays in the background)
 - `browser_click(tab_id=..., locator={"role": "button", "name": "Submit"})`, or `mark=N`, or `selector=`.
-  Covered element: clear error, nothing clicked elsewhere.
-- Locators like Playwright: `role`/`name`, `label`, `text`, `placeholder`, `testId`; strict (several matches → error
-  listing candidates, use `nth`). `browser_find` lists without acting.
+- Covered element: error naming the cover, nothing clicked elsewhere. When the cover is a modal window or its
+  backdrop, or a cookie or consent banner, the error says so: close it first (`browser_press_key("Escape")`, or its
+  own close or reject button), then retry. Never click the overlay itself.
+- Locators like Playwright: `role`/`name`, `label`, `text`, `placeholder`, `testId`; strict: several matches → error
+  listing the candidates, each followed by `-> {locator}` that designates it alone (its exact name, else `nth`):
+  resend the one you mean as it is. No match → the closest accessible names, each with its locator, else use
+  `browser_find` with a looser locator. `browser_find` lists without acting (each candidate with its `nth`).
 - `browser_fill(tab_id=..., locator={"label": "Email"}, value=...)` reads the value back (`verified`).
 - Whole form in one call: `browser_interactive_map` then `browser_fill_form(tab_id=..., fields=[{"mark": 1,
   "value": "..."}, {"mark": 4, "option": "..."}, {"mark": 6, "checked": false}])`; never submits.
@@ -116,7 +134,9 @@ Do not create a question card just to report progress.
   fields are never returned. Cookies: names and attributes only (values only on local dev origins).
 - `browser_eval` and `browser_cdp_send` with `Runtime.evaluate` have full page access with no masking: never read or
   return a secret the task does not need.
-- Uploads from secret folders (`~/.ssh`, `~/.claude`, browser profile...) are refused by the bridge.
+- Uploads from secret folders (`~/.nexus`, `~/.ssh`, `~/.claude`, browser profile...) are refused by the bridge. The
+  one exception is `~/.nexus/build`, where Nexus products are built (a Store package): only that real folder, no link
+  or hard link.
 
 ## Emergency stop
 The user's emergency stop (`~/.nexus/stop`, written by Ctrl+Alt+Shift+Esc when NexusWindows is installed) stops every agent for 120 s and cancels running commands. Never work around it: wait for the user.

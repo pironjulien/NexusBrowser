@@ -583,8 +583,68 @@ function agyLocatorKit(install) {
         return { matches: visible, hidden };
     }
 
+    // --- Locator that matched nothing: the closest accessible names -------------------------------------------------
+    function folded(value) {
+        return norm(value).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    }
+    function pairs(text) {
+        const out = new Map();
+        for (let i = 0; i < text.length - 1; i++) {
+            const p = text.slice(i, i + 2);
+            out.set(p, (out.get(p) || 0) + 1);
+        }
+        return out;
+    }
+    // 1 for the same text (case and accents aside), 0.6 to 1 when one holds the other, else the Dice coefficient of
+    // their letter pairs (typos, word order, a word added or missing).
+    function likeness(a, b) {
+        if (!a || !b) return 0;
+        if (a === b) return 1;
+        if (a.includes(b) || b.includes(a)) return 0.6 + 0.4 * Math.min(a.length, b.length) / Math.max(a.length, b.length);
+        const pa = pairs(a), pb = pairs(b);
+        let common = 0, sizeA = 0, sizeB = 0;
+        for (const n of pa.values()) sizeA += n;
+        for (const [p, n] of pb) { sizeB += n; common += Math.min(n, pa.get(p) || 0); }
+        return sizeA + sizeB ? 2 * common / (sizeA + sizeB) : 0;
+    }
+    const NEAREST_MIN = 0.45;
+    const NEAREST_SCAN = 5000;
+    /**
+     * Visible elements with a role whose accessible name is closest to the text the locator looked for (name, label,
+     * text, placeholder, title or altText), the same role first: at most `max`, each with a locator matching it by
+     * its exact name. Empty for a regular expression or a locator without text.
+     */
+    function nearest(doc, locator, axPool, max) {
+        const loc = normalize(locator);
+        let wanted = null;
+        for (const k of ["name", "label", "text", "placeholder", "title", "altText"]) {
+            if (loc[k] !== undefined && loc[k] !== null && loc[k] !== "") { wanted = loc[k]; break; }
+        }
+        if (wanted === null || wanted instanceof RegExp || pattern(wanted, false).re) return [];
+        const target = folded(wanted);
+        const role = loc.role ? String(loc.role).toLowerCase() : null;
+        const pool = axPool ? axPool.slice() : [];
+        const known = new Set(pool.map(item => item.el));
+        walk(doc, (el, frame) => { if (pool.length < NEAREST_SCAN && !SKIP.has(tagOf(el)) && !known.has(el)) pool.push({ el, frame }); });
+        const best = new Map();
+        for (const item of pool) {
+            const el = item.el;
+            const elRole = item.role || roleOf(el);
+            if (!elRole || !isVisible(el) || ariaHidden(el)) continue;
+            const name = norm(item.name !== undefined && item.name !== null ? item.name : accessibleName(el));
+            if (!name || name.length > 200) continue;
+            const score = likeness(target, folded(name)) + (role && elRole === role ? 0.1 : 0);
+            if (score < NEAREST_MIN) continue;
+            const key = elRole + "\u0000" + name;
+            if (!best.has(key) || best.get(key).score < score) {
+                best.set(key, { role: elRole, name, score: Math.round(score * 100) / 100, locator: { role: elRole, name, exact: true } });
+            }
+        }
+        return Array.from(best.values()).sort((a, b) => b.score - a.score).slice(0, max || 3);
+    }
+
     const api = { norm, pattern, matches, isVisible, roleOf, implicitRole, accessibleName, labelTexts, checkedOf, disabledOf,
-        collect, query, describe, frameOfEl, walk, contentText, sensitiveField, sensitiveName, MASKED_VALUE };
+        collect, query, describe, frameOfEl, walk, contentText, sensitiveField, sensitiveName, nearest, MASKED_VALUE };
     // install=true (repli chrome.scripting sans débogueur) : rangé dans la page, renvoie true (sérialisable).
     if (!install) return api;
     try { (typeof window !== "undefined" ? window : globalThis).__nexusBrowserLocatorKit = api; } catch (_) { /* fenêtre figée par la page : kit non rangé, l'appelant le voit absent (null) */ }

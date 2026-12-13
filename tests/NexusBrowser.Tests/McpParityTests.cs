@@ -317,6 +317,26 @@ public sealed partial class McpParityTests
         Assert.Contains("click", session.Actions);
     }
 
+    // The outward-action check finds the target first: when nothing matches, its failure is the extension's own (the
+    // closest accessible names to resend, browser_find), not a bare "No element matches the locator" (17 such
+    // failures in a month for Antigravity, each followed by a guess).
+    [Fact]
+    public async Task ALocatorThatMatchesNothingFailsWithTheExtensionsSuggestions()
+    {
+        const string message = "No element matches the locator {\"role\":\"button\",\"name\":\"Envoyr\"}. Closest accessible names: " +
+            "button \"Envoyer\" -> {\"role\":\"button\",\"name\":\"Envoyer\",\"exact\":true}; otherwise browser_find with a looser locator";
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "find" => new JsonObject { ["count"] = 0, ["candidates"] = new JsonArray(), ["message"] = message },
+            _ => new JsonObject(),
+        });
+        var result = await session.CallAsync("browser_click", Args("""{"tab_id":7,"locator":{"role":"button","name":"Envoyr"},"timeout_ms":0}"""));
+        Assert.True((bool)result["isError"]!, result.ToJsonString());
+        Assert.Equal($"{message}. Nothing was done.", (string?)Payload(result)["error"]);
+        Assert.Equal("not_done", (string?)Payload(result)["outcome"]);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
     [Fact]
     public async Task AWholeNumberWrittenWithADecimalPointIsReadNotDropped()
     {

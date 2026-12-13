@@ -128,6 +128,8 @@ function triggerProbe(spec) {
         return null;
     }
     const notFound = (reason) => ({ success: false, notFound: true, reason });
+    // A target that matched nothing: where to look instead of guessing another selector.
+    const LOOK = ": browser_find with a locator (role and name) or browser_interactive_map lists what the page offers";
     const pageOnly = () => {
         let href = "";
         try { href = String(win.location && win.location.href || ""); } catch (_) {}
@@ -146,7 +148,7 @@ function triggerProbe(spec) {
         const sel = String(spec.selector);
         if (/^#[0-9]+$/.test(sel) && som && typeof som.has === "function" && som.has(Number(sel.slice(1)))) el = som.get(Number(sel.slice(1)));
         else el = findDeep(doc, sel, Number(spec.index) || 0);
-        if (!el) return notFound("Element not found for selector " + JSON.stringify(sel));
+        if (!el) return notFound("Element not found for selector " + JSON.stringify(sel) + LOOK);
     } else if (spec.text) {
         // Comme la recherche par texte du clic : éléments dont le libellé contient le texte, puis leur cible interactive.
         // Toutes les cibles possibles sont rendues (le serveur les contrôle toutes : prudence).
@@ -166,7 +168,7 @@ function triggerProbe(spec) {
         const pool = interactive.length ? interactive : targets;
         pool.sort((a, b) => nameOf(a).length - nameOf(b).length);
         el = pool[0] || null;
-        if (!el) return notFound("No element with text " + JSON.stringify(search));
+        if (!el) return notFound("No element with text " + JSON.stringify(search) + LOOK);
         alsoLabels = pool.slice(1, 6).map(nameOf).filter(Boolean);
     } else if (spec.id || spec.point) {
         const wanted = String(spec.tag || "").toUpperCase();

@@ -277,7 +277,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
   `browser_eval`, the YouTube transcript and `browser_cdp_send(..., world="page")` touch the page's world).
 - **Secrets**: secret headers, URL parameters and JSON/form body fields masked (pagination tokens and LLM token
   counters kept); cookie values only for local development origins (`include_values=True`); uploads refused by the
-  bridge itself from secret folders (normalized paths). The value of a password, one-time code or payment card field
+  bridge itself from secret folders (normalized paths), `~/.nexus` included except its build folder `~/.nexus/build`
+  (where Nexus products are built, a Store package for example; only the real folder, no link or hard link). The value of a password, one-time code or payment card field
   (`type=password`, `autocomplete` current-password, new-password, one-time-code, cc-number, cc-csc, cc-exp) never
   leaves the page: `browser_content` (html mode included), `browser_vision_inspect`, `browser_find`,
   `browser_axtree` and the value read back by `browser_fill` return `[masked value]` instead.
