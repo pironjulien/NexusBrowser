@@ -6686,3 +6686,54 @@ test('2.40.11 lien target=_blank dans un onglet de fond : Ctrl+clic (nouvel ongl
     assert.equal(res2.data.new_tab, undefined);
     assert.deepEqual(pressed(front.h), [0]);
 });
+
+// Comparative bench of 13/12, second pass: where NexusBrowser was slower than a competitor.
+test('2.40.12 couverture reconnue (bandeau de cookies, fenêtre modale) : dite sans attendre toute l\'échéance ; couche inconnue attendue comme avant', async () => {
+    const quick = harness();
+    quick.page.document.elementFromPoint = () => ({tagName: 'DIV', className: 'fides-modal-overlay'});
+    let start = Date.now();
+    const res = await quick.run('click', {tabId: 1, selector: 'button', timeoutMs: 1200});
+    assert.match(res.error, /cookie or consent banner/);
+    assert.ok(Date.now() - start < 700, `waited ${Date.now() - start} ms`);
+    assert.equal(quick.mouse().length, 0);
+
+    const banner = harness();
+    const fixedView = {getComputedStyle: () => ({position: 'fixed'})};
+    banner.page.document.elementFromPoint = () => ({tagName: 'DIV', id: 'banner', ownerDocument: {defaultView: fixedView},
+        getBoundingClientRect: () => ({x: 0, y: 0, left: 0, top: 0, width: 1000, height: 200, right: 1000, bottom: 200}),
+        innerText: 'We use cookies to improve your experience. Accept all'});
+    start = Date.now();
+    const generic = await banner.run('click', {tabId: 1, selector: 'button', timeoutMs: 1200});
+    assert.match(generic.error, /covered by <div#banner>.*cookie or consent banner/);
+    assert.ok(Date.now() - start < 700, `waited ${Date.now() - start} ms`);
+
+    const unknown = harness();
+    unknown.page.document.elementFromPoint = () => ({tagName: 'DIV', id: 'layer'});
+    start = Date.now();
+    const layer = await unknown.run('click', {tabId: 1, selector: 'button', timeoutMs: 500});
+    assert.match(layer.error, /covered by <div#layer>/);
+    assert.ok(Date.now() - start >= 450, 'an unknown layer is still awaited for the whole timeout');
+});
+
+test('2.40.12 clic dans une iframe hors processus : premier clic sans attente fixe de l\'émulation du focus', async () => {
+    const {h, frame, attach} = crossOriginHarness({oopif: true});
+    await attach();
+    const start = Date.now();
+    const res = await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Action cadre', nth: 1}});
+    assert.equal(res.data.trusted_click, true, JSON.stringify(res));
+    assert.ok(Date.now() - start < 550, `waited ${Date.now() - start} ms`);
+    assert.deepEqual(frame.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['act']);
+    assert.equal(res.data.resent, undefined);
+});
+
+test('2.40.12 boîte de dialogue ouverte par un clic : dite une fois dans la réponse, sans texte proposé vide pour une alerte', async () => {
+    const h = harness();
+    await h.run('eval', {tabId: 1, code: '1'});
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'alert', message: 'Draft deleted', url: 'https://x.invalid/', defaultPrompt: ''});
+    const res = await h.run('active_tab', {tabId: 1});
+    assert.equal(res.data.pendingDialogs.length, 1);
+    assert.equal('defaultPrompt' in res.data.pendingDialogs[0], false);
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'prompt', message: 'New name', url: 'https://x.invalid/', defaultPrompt: ''});
+    const prompt = await h.run('active_tab', {tabId: 1});
+    assert.equal(prompt.data.pendingDialogs[0].defaultPrompt, '');
+});

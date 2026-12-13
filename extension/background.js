@@ -1366,13 +1366,11 @@ function requestedTabId(params) {
 }
 
 function publicDialog(dialog) {
-    return {
-        tabId: dialog.tabId,
-        type: dialog.type,
-        message: dialog.message,
-        defaultPrompt: dialog.defaultPrompt,
-        url: dialog.url
-    };
+    const out = { tabId: dialog.tabId, type: dialog.type, message: dialog.message };
+    // Texte proposé : seulement pour une invite (prompt) ou quand la page en donne un.
+    if (dialog.type === "prompt" || dialog.defaultPrompt) out.defaultPrompt = dialog.defaultPrompt;
+    out.url = dialog.url;
+    return out;
 }
 
 function describeDialog(dialog) {
@@ -1390,6 +1388,10 @@ function annotatePendingDialogs(result, tabId = null) {
         return { ...result, error: `${result.error} [${dialogs.map(d => describeDialog(d)).join("; ")}: answer with handle_dialog]` };
     }
     if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) {
+        // La réponse dit déjà cette boîte (dialogOpened) : pas une seconde fois (banc du 13/12 : la boîte venait trois
+        // fois dans la réponse d'un clic).
+        const shown = result.data.dialogOpened && result.data.dialog;
+        if (shown && shown.tabId === dialogs[0].tabId && shown.type === dialogs[0].type && shown.message === dialogs[0].message) return result;
         return { ...result, data: { ...result.data, pendingDialogs: dialogs } };
     }
     return result;
@@ -1828,6 +1830,14 @@ function agyMouseKit(spec, textKit, locatorKit) {
     // name them.
     const CONSENT_NAMES = /cookie|consent|gdpr|rgpd|privacy|fides|onetrust|didomi|cookiebot|truste|tarteaucitron|usercentrics|axeptio|qc-cmp|sp_message|(^|[-_\s])cmp([-_\s]|$)/i;
     const MODAL_NAMES = /backdrop|overlay|modal|dialog|scrim|lightbox/i;
+    const CONSENT_TEXT = /\bcookies?\b|\bconsent\b|\btraceurs\b|\bconsentement\b/i;
+    function fixedLayer(n) {
+        try {
+            const view = (n.ownerDocument && n.ownerDocument.defaultView) || win0;
+            const pos = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(n).position : "";
+            return pos === "fixed" || pos === "sticky";
+        } catch (_) { return false; }
+    }
     function coverKind(node) {
         let kind = null;
         for (let n = node, i = 0; n && i < 24; n = up(n), i++) {
@@ -1837,6 +1847,8 @@ function agyMouseKit(spec, textKit, locatorKit) {
             const get = (a) => (typeof n.getAttribute === "function" ? n.getAttribute(a) : null) || "";
             const names = (n.id || get("id")) + " " + (typeof n.className === "string" ? n.className : get("class"));
             if (CONSENT_NAMES.test(names) || CONSENT_NAMES.test(get("aria-label"))) return "cookie_banner";
+            // Bandeau aux noms génériques (#banner, .bar) : une couche fixe dont le texte parle de cookies.
+            if (fixedLayer(n) && CONSENT_TEXT.test(String(n.innerText || n.textContent || "").slice(0, 600))) return "cookie_banner";
             const role = get("role").toLowerCase();
             if (!kind && (role === "dialog" || role === "alertdialog" || get("aria-modal") === "true" || tag === "DIALOG" || MODAL_NAMES.test(names))) kind = "modal";
         }
@@ -3041,7 +3053,7 @@ async function pageHasFocus(target) {
  * chargement paresseux repris). Activée seulement avant une action de souris, de clavier ou un défilement, jamais sur
  * une simple lecture ; levée par Chrome au détachement du débogueur.
  */
-async function ensureFocusEmulation(target) {
+async function ensureFocusEmulation(target, quick = false) {
     if (!target?.tabId || focusEmulatedTabs.has(sessionKey(target))) return;
     try {
         await chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: true });
@@ -3049,8 +3061,11 @@ async function ensureFocusEmulation(target) {
         // Prise d'effet asynchrone (mesuré : le tout premier clic juste après l'activation était perdu, les suivants
         // arrivaient) ; une seule fois par session de débogage. Page principale : on attend qu'elle se dise active
         // (au plus 1 s) ; iframe hors processus : délai mesuré, son document n'a pas le focus de toute façon.
+        // quick : un clic, dont la sonde prouve qu'aucun événement n'est arrivé avant une unique relance après ce même
+        // délai (performMouseAction) ; il ne paie le délai que si le premier clic est perdu (banc du 13/12 : 0,6 s
+        // par clic dans une iframe d'une autre origine).
         if (target.sessionId) {
-            await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
+            if (!quick) await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
         } else {
             const deadline = Date.now() + FOCUS_EMULATION_MAX_WAIT_MS;
             await sleepMs(30);
@@ -3619,7 +3634,7 @@ async function prepareInRoot(root, locate, options) {
         return { notReachable: true, error };
     }
     // Iframe hors processus : son moteur de rendu doit aussi se croire actif (focus clavier dans le cadre).
-    if (root.sessionId) await ensureFocusEmulation(root.target);
+    if (root.sessionId) await ensureFocusEmulation(root.target, !!options.quickFocus);
     prep.localPoint = prep.point;
     prep.point = proj.points[0];
     prep.frameDepth = (prep.frameDepth || 0) + proj.depth;
@@ -3704,11 +3719,17 @@ const ENABLE_WAIT_MS = 5000;
 
 async function prepareAnywhere(target, locate, options) {
     const start = Date.now();
+    let lastCover = null;
     for (;;) {
         const prep = await prepareOnce(target, locate, options);
         if (prep?.__dialog || prep?.success) return prep;
         const limit = prep?.disabled ? Math.max(options.timeoutMs, ENABLE_WAIT_MS) : options.timeoutMs;
         if (!(prep?.notFound || prep?.notReachable) || Date.now() - start >= limit) return prep;
+        // Couvert par une fenêtre modale ou un bandeau de cookies (reconnus) : il ne s'en ira pas tout seul ; dit dès
+        // qu'il est vu deux fois de suite, au lieu d'attendre toute l'échéance (1,2 s par clic couvert, banc du 13/12).
+        // Une couche inconnue (transition, toast) est attendue comme avant.
+        if (prep?.notReachable && prep.cover && prep.coveredBy && prep.coveredBy === lastCover) return prep;
+        lastCover = prep?.notReachable && prep.cover ? prep.coveredBy : null;
         await sleepMs(MOUSE_RETRY_MS);
     }
 }
@@ -3807,6 +3828,7 @@ async function performMouseAction(params, options) {
                 : [...mouseProbeTypes(kind, button, clickCount), "pointerdown"],
             passThrough: true,
             requireEnabled: kind !== "hover",
+            quickFocus: kind !== "hover",
             timeoutMs
         });
     } catch (error) {
@@ -3865,16 +3887,20 @@ async function performMouseAction(params, options) {
         // Iframe hors processus : son processus de rendu prend parfois l'émulation du focus après le premier clic
         // (mesuré le 16/10 : environ 1 premier clic sur 5 perdu). La sonde prouve qu'AUCUN événement (pas même
         // pointerdown) n'a atteint l'élément, dont le point a été vérifié : une seule relance, sans doublon possible.
-        await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
-        try {
-            run = await runMouseSequence(target, sequence);
-        } finally {
-            scheduleDebuggerDetach(tabId);
+        // Le premier clic part sans attendre la prise de l'émulation (quickFocus) : jusqu'à deux relances, chacune
+        // seulement si la sonde prouve que rien n'est arrivé, comme avant l'attente fixe plus une relance.
+        for (let attempt = 0; attempt < 2 && probe && probe.seen.length === 0; attempt++) {
+            await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
+            try {
+                run = await runMouseSequence(target, sequence);
+            } finally {
+                scheduleDebuggerDetach(tabId);
+            }
+            if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, resent: true } };
+            report.resent = true;
+            probe = await readMouseProbe(root, prep.probeId, false);
         }
-        if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, resent: true } };
-        report.resent = true;
-        probe = await readMouseProbe(root, prep.probeId);
-        await releaseMouseProbes(root, [], prep.layers);
+        await releaseMouseProbes(root, [prep.probeId], prep.layers);
     } else {
         await releaseMouseProbes(root, kind !== "hover" ? [prep.probeId] : [], prep.layers);
     }

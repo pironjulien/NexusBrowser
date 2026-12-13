@@ -52,7 +52,7 @@ internal abstract partial class Agent
         if (counted)
         {
             Calls.Add(new CallRecord(tool, watch.Elapsed.TotalMilliseconds, tokens, error, result.HasImage));
-            Transcript.Add($"> {tool} {Shorten(args.ToJsonString(), 300)}\n< {(error ? "ERROR " : "")}{Shorten(result.Text, 1500)}"
+            Transcript.Add($"> {tool} ({watch.Elapsed.TotalMilliseconds:0} ms) {Shorten(args.ToJsonString(), 300)}\n< {(error ? "ERROR " : "")}{Shorten(result.Text, 1500)}"
                 + (result.Structured is { } st && result.Text.Length < 400 ? "\n<structured> " + Shorten(st.ToJsonString(), 1500) : ""));
         }
         else Rig.Mcp.Calls--;

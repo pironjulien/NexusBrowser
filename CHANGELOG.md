@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.12] - 2026-12-14
+
+### Changed
+Where the comparative bench (`benchmarks/`) showed NexusBrowser slower than another tool; the paths that worked are
+kept as the fallback:
+- A click covered by a recognized modal window or cookie banner (which does not leave by itself) is reported as soon
+  as the same cover is seen twice, instead of after the whole timeout (1.2 s by default); an unknown layer is still
+  awaited. A fixed or sticky layer whose text speaks of cookies or consent is recognized as a cookie banner even
+  with a generic name (`#banner`).
+- A click in a cross-origin frame goes at once instead of after a fixed 0.6 s for the frame's process to take the
+  focus emulation; when the probe proves that nothing reached the element, it is resent after that delay, up to
+  twice (it was a single resend after the fixed wait). Typing keeps the fixed wait.
+- A dialog opened by a command is said once in its answer (no `pendingDialogs` copy of the same dialog), and
+  `defaultPrompt` only for a prompt or when the page gives one. Extension 2.40.12.
+
 ### Added
 - Comparative bench results (`benchmarks/results/2026-12-13-nexusbrowser-2.40.11`, 3 rounds, 47 tasks, two modes):
   NexusBrowser 2.40.11 282/282 with no false success and the user's tab never hidden, Playwright MCP 270, agent-browser
@@ -2488,7 +2503,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...HEAD
+[2.40.12]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...v2.40.12
 [2.40.11]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...v2.40.11
 [2.40.10]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...v2.40.10
 [2.40.9]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.8...v2.40.9
