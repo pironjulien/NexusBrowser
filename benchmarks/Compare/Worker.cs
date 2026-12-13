@@ -20,7 +20,8 @@ internal static class Worker
     {
         string bench = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusBench", "compare");
         // Chrome for Testing as Playwright installs it (pinned revision): the same binary for every tool.
-        string chrome = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ms-playwright", ChromiumRevision, "chrome-win64", "chrome.exe");
+        string chrome = options.Chrome is { Length: > 0 } c ? c
+            : Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ms-playwright", ChromiumRevision, "chrome-win64", "chrome.exe");
         if (!File.Exists(chrome)) throw new FileNotFoundException("Chrome for Testing missing: npx playwright install chromium (revision " + ChromiumRevision + ")", chrome);
         string repo = FindRepo();
         string engine = options.NexusEngine is { Length: > 0 } e ? e

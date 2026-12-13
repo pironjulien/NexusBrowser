@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Comparative bench results (`benchmarks/results/2026-12-13-nexusbrowser-2.40.11`, 3 rounds, 47 tasks, two modes):
+  NexusBrowser 2.40.11 282/282 with no false success and the user's tab never hidden, Playwright MCP 270, agent-browser
+  270, Chrome DevTools MCP 257; agent-browser is the fastest. Summary in the README, method and the list of what
+  NexusBrowser is still slower at in `benchmarks/README.md`. The bench's adapters for the other tools follow an
+  agent's usual fallbacks (full snapshot when the default one leaves an element out, semantic locators).
+
 ## [2.40.11] - 2026-12-13
 
 ### Fixed

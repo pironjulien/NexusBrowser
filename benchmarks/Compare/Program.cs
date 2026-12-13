@@ -3,7 +3,9 @@
 //                      the person's foreground and cursor sampled every 250 ms for the whole run (host.json).
 //   worker [options]   the bench itself (only ever started by run, on the invisible desktop).
 //   report <dir>       rebuilds summary.md from results.json.
-// Options: --out <dir> --rounds N --tools a,b --scenarios x,y --nexus-engine <exe> --list-tools
+//   export <dir> <to>  copies a run's results.json (compact, the user profile path replaced), summary.md and host.json
+//                      into the repository's benchmarks/results/<name> (profiles, downloads and logs stay behind).
+// Options: --out <dir> --rounds N --tools a,b --scenarios x,y --nexus-engine <exe> --chrome <exe> --list-tools
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -22,6 +24,7 @@ internal static class Program
                 "run" => Host(args[1..]),
                 "worker" => await Worker.RunAsync(Options.Parse(args[1..])),
                 "report" => Report.Rebuild(args[1]),
+                "export" => Export(args[1], args[2]),
                 _ => 2,
             };
         }
@@ -31,6 +34,22 @@ internal static class Program
             if (args[0] == "worker") try { Worker.Log("worker failed: " + error); } catch (IOException) { }
             return 1;
         }
+    }
+
+    static int Export(string run, string to)
+    {
+        Directory.CreateDirectory(to);
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // The profile path as written raw, JSON-escaped once, and twice (tool answers quoted inside transcripts).
+        string Clean(string text) => text.Replace(profile.Replace("\\", "\\\\\\\\"), "%USERPROFILE%")
+            .Replace(profile.Replace("\\", "\\\\"), "%USERPROFILE%").Replace(profile, "%USERPROFILE%");
+        var doc = JsonNode.Parse(File.ReadAllText(Path.Join(run, "results.json")))!;
+        var relaxed = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        File.WriteAllText(Path.Join(to, "results.json"), Clean(doc.ToJsonString(relaxed)));
+        Report.Write(run);
+        File.WriteAllText(Path.Join(to, "summary.md"), Clean(File.ReadAllText(Path.Join(run, "summary.md"))));
+        if (File.Exists(Path.Join(run, "host.json"))) File.Copy(Path.Join(run, "host.json"), Path.Join(to, "host.json"), true);
+        return 0;
     }
 
     static int Host(string[] args)
@@ -93,7 +112,7 @@ internal static class Program
     }
 }
 
-internal sealed record Options(string Out, int Rounds, string[] Tools, string[] Scenarios, string? NexusEngine, bool ListTools)
+internal sealed record Options(string Out, int Rounds, string[] Tools, string[] Scenarios, string? NexusEngine, bool ListTools, string? Chrome)
 {
     public static Options Parse(string[] args)
     {
@@ -112,7 +131,8 @@ internal sealed record Options(string Out, int Rounds, string[] Tools, string[] 
             Get("--tools", "nexus,playwright,devtools,agent").Split(',', StringSplitOptions.RemoveEmptyEntries),
             Get("--scenarios", "").Split(',', StringSplitOptions.RemoveEmptyEntries),
             args.Contains("--nexus-engine") ? Get("--nexus-engine", "") : null,
-            args.Contains("--list-tools"));
+            args.Contains("--list-tools"),
+            args.Contains("--chrome") ? Get("--chrome", "") : null);
     }
 }
 

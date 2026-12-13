@@ -72,6 +72,24 @@ bridge shared by several agents.
 
 </details>
 
+## 📊 Benchmark
+
+47 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
+downloads, virtualized lists, infinite feeds, comboboxes, drag and drop, network bodies, exports...), each judged by
+the page itself, 3 rounds in each tool's own browser and 3 with the user's tab kept in front of the same browser,
+every browser on an invisible desktop ([method and per-task results](benchmarks/README.md), 2026-12-13):
+
+| Tool | Real effect | False success | Median time | Median response tokens | User's tab hidden |
+|---|---:|---:|---:|---:|---:|
+| **NexusBrowser 2.40.11** | **282/282** | **0** | 352 ms | **237** | **0/141** |
+| Playwright MCP 0.0.87 | 270/282 | 0 | 594 ms | 609 | 3/141 |
+| agent-browser 0.45.0 | 270/282 | 6 | **233 ms** | 286 | 141/141 |
+| Chrome DevTools MCP 1.16.0 | 257/282 | 1 | 828 ms | 238 | 3/141 |
+
+NexusBrowser is the only one with every task done and the user's tab never hidden; agent-browser is faster, and
+Chrome DevTools MCP answers as briefly. Claude in Chrome cannot be scripted, and browser-use and Stagehand need a
+language model inside the tool: not measured.
+
 ## 🚀 Quick start
 
 Windows 10 or 11 and Google Chrome. No admin rights, nothing else to install first.
@@ -224,7 +242,7 @@ the extension before creating the tab. Read tools and idle heartbeats leave a cl
 | [`plugin/`](plugin) | Plugin with the skill (`plugin/skills`) and the Antigravity plugin (`plugin/antigravity`, whose `scripts/start.cmd` runs the installed engine with `--stdio-relay`); `install.ps1` copies the skill into that plugin only |
 | [`tests/`](tests) | Engine tests (xUnit v3, `dotnet test`), extension tests (`node --test`), the clean-Windows install check |
 | [`tsconfig.json`](tsconfig.json), [`types/`](types), [`package.json`](package.json) | Type check of the extension's service worker (`tsc`, Chrome and DevTools Protocol types, versions locked in `package-lock.json`), run by `test.ps1`; development only, nothing ships |
-| [`benchmarks/`](benchmarks/README.md) | Token and success benchmark against Chrome DevTools MCP and Playwright MCP (results and method in its README) |
+| [`benchmarks/`](benchmarks/README.md) | Comparative bench against Playwright MCP, Chrome DevTools MCP and agent-browser (`benchmarks/Compare`, C#; method and results in its README) |
 | [`mcpb/`](mcpb) | Claude Desktop extension (`nexus-browser-win-x64.mcpb`, `nexus-browser-win-arm64.mcpb`, attached to every release: the self-contained engine itself, `--mcp`) |
 | [`gemini-extension.json`](gemini-extension.json) | Gemini CLI extension: `gemini extensions install https://github.com/pironjulien/NexusBrowser` (the shared local daemon, token `NEXUS_MCP_TOKEN`) |
 

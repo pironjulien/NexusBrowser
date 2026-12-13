@@ -38,7 +38,7 @@ internal abstract partial class Agent
         _ => throw new ArgumentException(key),
     };
 
-    public void ResetCounters() { Calls.Clear(); Transcript.Clear(); }
+    public void ResetCounters() { Calls.Clear(); Transcript.Clear(); snapshot = null; preferFull = false; triedFull = false; }
 
     /// <summary>One counted tool call. Throws ToolError when the tool reports an error (the adapter decides what an
     /// agent would do next).</summary>
@@ -114,27 +114,39 @@ internal abstract partial class Agent
     protected async Task<string> RefAsync(El target)
     {
         bool fresh = false;
-        if (snapshot is null) { snapshot = await TakeSnapshotAsync(); fresh = true; }
+        if (snapshot is null) { snapshot = await SnapshotAsync(); fresh = true; }
         string? found = Find(snapshot, target);
         if (found is null && !fresh)
         {
-            snapshot = await TakeSnapshotAsync();
+            snapshot = await SnapshotAsync();
             found = Find(snapshot, target);
         }
-        if (found is null && await FullSnapshotAsync() is { } full)
+        if (found is null && !preferFull && !triedFull && (triedFull = true) && await FullSnapshotAsync() is { } full)
         {
-            // A tool whose default snapshot lists interactive elements only: the agent asks for the full tree.
-            snapshot = full;
-            found = Find(snapshot, target);
+            // A tool whose default snapshot leaves elements out (interactive only, or pruned): the agent asks for the
+            // full tree, and keeps asking for it for the rest of the task.
+            found = Find(full, target);
+            if (found is not null || RefCount(full) > RefCount(snapshot)) { preferFull = true; snapshot = full; }
         }
         return found ?? throw new ToolError($"{target} not found in the snapshot");
     }
 
     protected async Task<bool> InSnapshotAsync(El target)
     {
-        snapshot = await TakeSnapshotAsync();
-        return Find(snapshot, target) is not null;
+        snapshot = await SnapshotAsync();
+        if (Find(snapshot, target) is not null) return true;
+        if (preferFull || triedFull) return false;
+        triedFull = true; // asked once per task
+        if (await FullSnapshotAsync() is not { } full) return false;
+        // The full tree shows more than the default one: the agent keeps asking for it for the rest of the task.
+        if (RefCount(full) > RefCount(snapshot)) { preferFull = true; snapshot = full; }
+        return Find(full, target) is not null;
     }
+
+    /// <summary>The snapshot the agent asks for: the full tree once it learned the default one leaves elements out.</summary>
+    protected async Task<string> SnapshotAsync() => preferFull && await FullSnapshotAsync() is { } full ? full : await TakeSnapshotAsync();
+    protected bool preferFull, triedFull;
+    int RefCount(string? text) => text is null ? 0 : text.Split('\n').Count(l => RefIn(l) is not null);
 
     string? Find(string text, El target)
     {

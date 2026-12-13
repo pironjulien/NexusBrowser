@@ -291,6 +291,7 @@ internal sealed class DevToolsAgent(Rig rig) : RefAgent("devtools", rig)
     protected override string? RefIn(string line) => Regex.Match(line, @"uid=([\w]+)") is { Success: true } m ? m.Groups[1].Value : null;
     JsonObject P(JsonObject a) { a["pageId"] = page; return a; }
     protected override async Task<string> TakeSnapshotAsync() => (await Call("take_snapshot", P([]))).Text;
+    protected override async Task<string?> FullSnapshotAsync() => (await Call("take_snapshot", P(new JsonObject { ["verbose"] = true }))).Text;
 
     static int? PageIdFor(string listing, string url)
     {
@@ -398,7 +399,18 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("agent_browser_click", new JsonObject { ["selector"] = await RefAsync(t), ["button"] = "right" }));
     public override async Task DoubleClickAsync(El t) => Keep(await Call("agent_browser_dblclick", new JsonObject { ["selector"] = await RefAsync(t) }));
-    public override async Task FillAsync(El t, string v) => Keep(await Call("agent_browser_fill", new JsonObject { ["selector"] = await RefAsync(t), ["text"] = v }));
+    public override async Task FillAsync(El t, string v)
+    {
+        string selector;
+        try { selector = await RefAsync(t); }
+        catch (ToolError error) when (error.Message.Contains("not found in the snapshot"))
+        {
+            // In the tree without a reference (a date input): its semantic locator, by label.
+            Keep(await Call("agent_browser_find", new JsonObject { ["locator"] = "label", ["value"] = t.Name, ["action"] = "fill", ["text"] = v }));
+            return;
+        }
+        Keep(await Call("agent_browser_fill", new JsonObject { ["selector"] = selector, ["text"] = v }));
+    }
     public override async Task SelectAsync(El t, string o) => Keep(await Call("agent_browser_select", new JsonObject { ["selector"] = await RefAsync(t), ["values"] = new JsonArray(o) }));
     public override async Task CheckAsync(El t) => Keep(await Call("agent_browser_check", new JsonObject { ["selector"] = await RefAsync(t) }));
     public override async Task HoverAsync(El t) => Keep(await Call("agent_browser_hover", new JsonObject { ["selector"] = await RefAsync(t) }));
@@ -438,8 +450,13 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
 
     public override async Task<string> ConsoleAsync() => (await Call("agent_browser_console", [])).Text;
     public override async Task<string> PdfAsync(string path) => (await Call("agent_browser_pdf", new JsonObject { ["path"] = path })).Text;
-    public override async Task<string> ScreenshotAsync(El t, string path) =>
-        (await Call("agent_browser_screenshot", new JsonObject { ["selector"] = await RefAsync(t), ["path"] = path })).Text;
+    public override async Task<string> ScreenshotAsync(El t, string path)
+    {
+        string selector;
+        try { selector = await RefAsync(t); }
+        catch (ToolError error) when (error.Message.Contains("not found in the snapshot")) { selector = $"[aria-label=\"{t.Name}\"]"; } // shown without a reference: a CSS selector
+        return (await Call("agent_browser_screenshot", new JsonObject { ["selector"] = selector, ["path"] = path })).Text;
+    }
 
     public override async Task SwitchToNewTabAsync()
     {
@@ -449,8 +466,17 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
         Keep(await Call("agent_browser_tab_switch", new JsonObject { ["tab"] = "t" + ids.Max() }));
     }
 
-    public override async Task<string> DownloadAsync(El link, string folder) =>
-        (await Call("agent_browser_download", new JsonObject { ["selector"] = await RefAsync(link), ["path"] = Path.Join(folder, "download.csv") })).Text;
+    public override async Task<string> DownloadAsync(El link, string folder)
+    {
+        string path = Path.Join(folder, "download.csv");
+        try { return (await Call("agent_browser_download", new JsonObject { ["selector"] = await RefAsync(link), ["path"] = path })).Text; }
+        catch (ToolError)
+        {
+            // Its other documented way: click, then wait for the download.
+            await ClickAsync(link);
+            return (await Call("agent_browser_wait_for_download", new JsonObject { ["path"] = path, ["waitTimeoutMs"] = 15000 })).Text;
+        }
+    }
 
     public override async Task ScrollAsync(El container) =>
         Keep(await Call("agent_browser_scroll", new JsonObject { ["selector"] = await RefAsync(container), ["direction"] = "down", ["amount"] = 250 })); // less than the panel's height: no row skipped
