@@ -62,12 +62,13 @@ internal sealed class Daemon : IDisposable
         }
     }
 
-    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string agent, string? body, string? session = null)
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string agent, string? body, string? session = null, IReadOnlyDictionary<string, string>? headers = null)
     {
         using var request = new HttpRequestMessage(method, $"{Base}/mcp?agent={agent}");
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         if (session is not null) request.Headers.Add("mcp-session-id", session);
+        foreach (var (name, value) in headers ?? new Dictionary<string, string>()) request.Headers.Add(name, value);
         return await _http.SendAsync(request);
     }
 

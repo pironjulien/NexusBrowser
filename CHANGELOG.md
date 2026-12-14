@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.15] - 2026-12-14
+
+### Changed
+- MCP 2026-07-28 now follows the final text of the revision instead of its draft. `server/discover` answers
+  `supportedVersions`, the server in `_meta`, `ttlMs` and `cacheScope`. Every modern result carries `resultType`
+  and no `mcp-session-id`. On HTTP, the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers must repeat the
+  body (400, `-32020`), an unknown version is refused with the supported ones (400, `-32022`), and a method the
+  revision removed, such as `ping`, answers 404. Initialize-based clients (Antigravity) keep their sessions.
+
 ### Added
 - Comparative bench results for 2.40.14 (`benchmarks/results/2026-12-14-nexusbrowser-2.40.14`): 282/282 kept; README
   and `benchmarks/README.md` tables updated. The bench counts the user's tab only once the page reports it visible at
@@ -2530,7 +2539,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...HEAD
+[2.40.15]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...v2.40.15
 [2.40.14]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...v2.40.14
 [2.40.13]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...v2.40.13
 [2.40.12]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...v2.40.12

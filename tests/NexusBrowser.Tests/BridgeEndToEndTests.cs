@@ -135,7 +135,7 @@ public sealed class BridgeEndToEndTests : IDisposable
         var identity = ("Claude", "claude-newsession");
 
         var discover = await mcp.HandleJsonRpcLineAsync("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\"}", identity, Environment.ProcessId, ct);
-        Assert.Equal("2026-07-28", (string?)discover?["result"]?["protocolVersion"]);
+        Assert.Equal("2026-07-28", (string?)discover?["result"]?["supportedVersions"]?[0]);
 
         var list = await mcp.HandleJsonRpcLineAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", identity, Environment.ProcessId, ct);
         Assert.Equal(49, (list?["result"]?["tools"] as JsonArray)?.Count);

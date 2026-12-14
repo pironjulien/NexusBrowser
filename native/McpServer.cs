@@ -763,6 +763,22 @@ public sealed partial class McpServer : IDisposable
             try { parsed = JsonNode.Parse(bodyJson, documentOptions: BridgeAuth.StrictJson); }
             catch (JsonException) { parsed = null; }
             string? rpcMethod = parsed is JsonObject rpc ? GetString(rpc, "method") : null;
+            // MCP 2026-07-28 on HTTP: an unknown version or headers that do not repeat the body are refused (400), a
+            // method the revision does not have answers 404, and no session id is ever named.
+            string? modernVersion = parsed is JsonObject modernReq ? StatelessMcp.RequestedVersion(modernReq) : null;
+            if (modernVersion is not null)
+            {
+                var modernObj = (JsonObject)parsed!;
+                var refusal = modernVersion != StatelessMcp.Version ? StatelessMcp.Unsupported(modernObj["id"], modernVersion)
+                    : StatelessMcp.Mismatch(modernObj, modernVersion, headers) is { } why ? StatelessMcp.Error(modernObj["id"], StatelessMcp.HeaderMismatch, why) : null;
+                if (refusal is not null) { await WriteHttpJsonAsync(stream, 400, refusal, null); return; }
+                if (rpcMethod is { } named && !named.StartsWith("notifications/", StringComparison.Ordinal) &&
+                    named is not ("server/discover" or "tools/list" or "tools/call"))
+                {
+                    await WriteHttpJsonAsync(stream, 404, StatelessMcp.Error(modernObj["id"], -32601, $"Method not found: {named}"), null);
+                    return;
+                }
+            }
 
             string activeSessionId;
             if (!string.IsNullOrEmpty(sessionId))
@@ -804,10 +820,8 @@ public sealed partial class McpServer : IDisposable
             var replyObj = await replyTask;
             lock (_httpSessionsLock)
                 if (_sessionAgents.ContainsKey(activeSessionId)) _sessionLastSeen[activeSessionId] = EmergencyStop.NowMonotonic();
-            var extraHeaders = new Dictionary<string, string>
-            {
-                ["mcp-session-id"] = activeSessionId,
-            };
+            var extraHeaders = new Dictionary<string, string>();
+            if (modernVersion is null) extraHeaders["mcp-session-id"] = activeSessionId;
             if (BeforeHttpReplyAsync is { } beforeReply) await beforeReply();
 
             if (replyObj is null)
@@ -866,7 +880,7 @@ public sealed partial class McpServer : IDisposable
 
     private static async Task WriteHttpJsonAsync(NetworkStream stream, int status, JsonObject? payload, Dictionary<string, string>? extraHeaders = null)
     {
-        string reason = status switch { 202 => "Accepted", 503 => "Service Unavailable", _ => "OK" };
+        string reason = status switch { 202 => "Accepted", 400 => "Bad Request", 404 => "Not Found", 503 => "Service Unavailable", _ => "OK" };
         byte[] body = payload != null ? Encoding.UTF8.GetBytes(payload.ToJsonString(CompactJson)) : [];
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"HTTP/1.1 {status} {reason}\r\n");
@@ -945,6 +959,9 @@ public sealed partial class McpServer : IDisposable
         ct = requestCts.Token;
         try
         {
+            var modern = StatelessMcp.RequestedVersion(req);
+            if (modern is not null && modern != StatelessMcp.Version)
+                return StatelessMcp.Unsupported(idNode, modern);
             JsonObject result = method switch
             {
                 "initialize" => HandleInitialize(@params),
@@ -955,12 +972,15 @@ public sealed partial class McpServer : IDisposable
                 _ => throw new InvalidOperationException($"Method not found: {method}"),
             };
 
-            return new JsonObject
+            var response = new JsonObject
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = idNode,
                 ["result"] = result,
             };
+            if (modern is not null || method == "server/discover")
+                StatelessMcp.Complete(response, method, BuildServerInfo());
+            return response;
         }
         catch (Exception ex) when (Boundary.Recoverable(ex))
         {
@@ -1024,26 +1044,16 @@ public sealed partial class McpServer : IDisposable
             : InitializeProtocolVersions[^1];
     }
 
+    /// <summary>server/discover in the final form of 2026-07-28: supportedVersions; resultType, the server in _meta
+    /// and the tool list's freshness are added by StatelessMcp.Complete.</summary>
     private static JsonObject HandleDiscover() => new()
     {
-        ["protocolVersion"] = StatelessProtocolVersion,
+        ["supportedVersions"] = new JsonArray(StatelessProtocolVersion),
         ["capabilities"] = new JsonObject
         {
             ["tools"] = new JsonObject { ["listChanged"] = false },
         },
-        ["serverInfo"] = BuildServerInfo(),
         ["instructions"] = Instructions,
-        ["_meta"] = new JsonObject
-        {
-            ["cacheHints"] = new JsonObject
-            {
-                ["tools/list"] = new JsonObject
-                {
-                    ["ttlMs"] = 61800,
-                    ["scope"] = "private",
-                },
-            },
-        },
     };
 
     private static JsonObject HandleToolsList() => new()

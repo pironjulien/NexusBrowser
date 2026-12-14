@@ -205,7 +205,7 @@ public sealed partial class NativeProcessTests : IDisposable
         Assert.True(code == 0, stderr);
         var answers = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(l => JsonNode.Parse(l)!).OrderBy(a => (int)a["id"]!).ToList();
         Assert.Equal(3, answers.Count);
-        Assert.Equal("2026-07-28", (string?)answers[0]["result"]!["protocolVersion"]);
+        Assert.Equal("2026-07-28", (string?)answers[0]["result"]!["supportedVersions"]![0]);
         Assert.Equal(49, answers[1]["result"]!["tools"]!.AsArray().Count);
         Assert.False((bool)answers[2]["result"]!["isError"]!, answers[2].ToJsonString());
         Assert.Equal(7, (int)answers[2]["result"]!["structuredContent"]!["data"]![0]!["id"]!);
