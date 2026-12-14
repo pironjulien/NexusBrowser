@@ -2825,7 +2825,7 @@ test("field_state et select_option : aucune représentation de la valeur d'un ch
 // -----------------------------------------------------------------------------
 // 3. Iframes d'une autre origine : sessions enfants (OOPIF) et mondes isolés (même processus)
 // -----------------------------------------------------------------------------
-function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocument = false} = {}) {
+function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocument = false, onCommand = null} = {}) {
     const frame = richDom((h) => [h('button', {id: 'act'}, 'Action cadre'), h('label', {for: 'f'}, 'Saisie cadre'), h('input', {id: 'f'})]);
     const top = richDom((h) => [h('button', {id: 'top-btn'}, 'Action cadre'), h('iframe', {id: 'frame'})]);
     const iframe = top.byId('frame');
@@ -2852,6 +2852,7 @@ function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocume
     const h = harness(top.page, {
         debuggerSendCommand: (target, method, params) => {
             calls.push({session: target.sessionId || null, method, params});
+            if (onCommand) onCommand(target, method, params);
             if (method === 'Page.getFrameTree') {
                 if (target.sessionId === SESSION) return {frameTree: {frame: {id: 'F1', url: 'http://localhost:2/frame', securityOrigin: 'http://localhost:2', loaderId: 'L3'}}};
                 return {frameTree};
@@ -6736,4 +6737,16 @@ test('2.40.12 boîte de dialogue ouverte par un clic : dite une fois dans la ré
     await h.emit(1, 'Page.javascriptDialogOpening', {type: 'prompt', message: 'New name', url: 'https://x.invalid/', defaultPrompt: ''});
     const prompt = await h.run('active_tab', {tabId: 1});
     assert.equal(prompt.data.pendingDialogs[0].defaultPrompt, '');
+});
+
+test('2.40.13 saisie dans une iframe hors processus : le clic de focus part sans l\'attente fixe de 0,6 s', async () => {
+    let start = 0, firstPress = null;
+    const {h, attach} = crossOriginHarness({oopif: true, onCommand: (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed' && firstPress === null) firstPress = Date.now() - start;
+    }});
+    await attach();
+    start = Date.now();
+    const res = await h.run('fill', {tabId: 1, locator: {label: 'Saisie cadre'}, value: 'Bonjour'});
+    assert.equal(res.data.verified, true, JSON.stringify(res));
+    assert.ok(firstPress !== null && firstPress < 400, `first focus click after ${firstPress} ms`);
 });

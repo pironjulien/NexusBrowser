@@ -3031,6 +3031,9 @@ const FOCUS_EMULATION_SETTLE_MS = 150;
 // perdu après 150 ms, la frappe suivante dans le même cadre reçue).
 const FOCUS_EMULATION_CHILD_SETTLE_MS = 600;
 const FOCUS_EMULATION_MAX_WAIT_MS = 1000;
+// Relances d'un geste perdu dans une iframe d'une autre origine (aucun événement arrivé) : toutes les 150 ms, dans le
+// même budget qu'avant, au lieu d'une seule attente de 0,6 s.
+const FOCUS_RETRY_STEP_MS = 150;
 
 /** La page principale se croit-elle active ? (document.hasFocus, relu depuis le monde isolé : la page ne peut pas
  * remplacer la fonction pour fausser l'attente) */
@@ -3889,8 +3892,8 @@ async function performMouseAction(params, options) {
         // pointerdown) n'a atteint l'élément, dont le point a été vérifié : une seule relance, sans doublon possible.
         // Le premier clic part sans attendre la prise de l'émulation (quickFocus) : jusqu'à deux relances, chacune
         // seulement si la sonde prouve que rien n'est arrivé, comme avant l'attente fixe plus une relance.
-        for (let attempt = 0; attempt < 2 && probe && probe.seen.length === 0; attempt++) {
-            await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
+        for (let waited = 0; waited < 2 * FOCUS_EMULATION_CHILD_SETTLE_MS && probe && probe.seen.length === 0; waited += FOCUS_RETRY_STEP_MS) {
+            await sleepMs(FOCUS_RETRY_STEP_MS);
             try {
                 run = await runMouseSequence(target, sequence);
             } finally {
@@ -5595,8 +5598,12 @@ async function typeIntoElement(tabId, locate, opts) {
 }
 
 async function typeWithDebugger(target, locate, opts) {
+    // Texte d'un seul bloc (insertText) : pas d'attente fixe de l'émulation du focus dans une iframe d'une autre
+    // origine ; le clic de focus puis le texte sont refaits une fois après ce délai s'ils ne sont pas arrivés (banc du
+    // 14/12 : 0,6 s par saisie). Touche par touche : l'attente fixe d'avant.
+    const quick = !opts.perKey;
     const prep = await prepareAnywhere(target, locate, {
-        probe: ["keydown", "beforeinput", "input"], allowUnreachable: true, forEdit: true, timeoutMs: opts.timeoutMs
+        probe: ["keydown", "beforeinput", "input"], allowUnreachable: true, forEdit: true, timeoutMs: opts.timeoutMs, quickFocus: quick
     });
     if (prep?.__dialog) return { data: { ...dialogInterruption(prep.__dialog), method: "cdp" } };
     if (!prep?.success) return { error: prepareError(prep, locate) };
@@ -5664,6 +5671,13 @@ async function typeWithDebugger(target, locate, opts) {
             if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...base, method: "cdp" } };
             state = await edit("state");
             if (state.focused) focus = "click";
+            for (let waited = 0; !focus && quick && root.sessionId && waited < FOCUS_EMULATION_CHILD_SETTLE_MS; waited += FOCUS_RETRY_STEP_MS) {
+                await sleepMs(FOCUS_RETRY_STEP_MS);
+                const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
+                if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp" } };
+                state = await edit("state");
+                if (state.focused) focus = "click";
+            }
         }
         if (!focus) {
             state = await edit("focus");
@@ -5710,8 +5724,18 @@ async function typeWithDebugger(target, locate, opts) {
         }
 
         // 4. Relecture avant les touches finales (Entrée peut légitimement vider ou soumettre le champ).
-        const after = await edit("state");
-        const probe = await readMouseProbe(root, prep.probeId, false);
+        let after = await edit("state");
+        let probe = await readMouseProbe(root, prep.probeId, false);
+        for (let waited = 0; quick && root.sessionId && opts.value.length && probe && !probe.seen.includes("input")
+            && sameText(after.value, before, state.kind) && waited < FOCUS_EMULATION_CHILD_SETTLE_MS; waited += FOCUS_RETRY_STEP_MS) {
+            // Rien n'est arrivé (aucun input, valeur inchangée) : le texte encore, au plus jusqu'au délai d'avant.
+            await sleepMs(FOCUS_RETRY_STEP_MS);
+            assertNotStopped();
+            const r = await sendCommandWatchingDialogs(target, "Input.insertText", { text: opts.value });
+            if (r?.__dialog) return { data: { ...dialogInterruption(r.__dialog), ...base, method: "cdp" } };
+            after = await edit("state");
+            probe = await readMouseProbe(root, prep.probeId, false);
+        }
         // Effet prouvé : un input de confiance (un beforeinput annulé par la page ne compte pas).
         const trustedInput = probe ? probe.seen.includes("input") : null;
         const verified = sameText(after.value, expected, state.kind);

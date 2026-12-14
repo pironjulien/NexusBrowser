@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.13] - 2026-12-14
+
+### Changed
+- Typing in a cross-origin frame (`browser_fill`, one block of text) no longer waits a fixed 0.6 s for the frame's
+  process to take the focus emulation: the focus click goes at once and is redone every 150 ms only while the field
+  is not focused, and the text is sent again the same way only while nothing reached the field (no `input`, value
+  unchanged), both within the former 0.6 s; the setter fallback is unchanged. A click resent in such a frame is also
+  retried every 150 ms within the former budget instead of after 0.6 s. Key-by-key typing keeps the fixed wait.
+  Bench: typing then clicking in a cross-origin frame 1.04 s to about 0.5 s. Extension 2.40.13.
+
 ### Added
 - Comparative bench results for 2.40.12 (`benchmarks/results/2026-12-14-nexusbrowser-2.40.12`): 282/282 kept, median
   343 ms (352 ms in 2.40.11); README and `benchmarks/README.md` tables updated.
@@ -2507,7 +2517,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...HEAD
+[2.40.13]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...v2.40.13
 [2.40.12]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...v2.40.12
 [2.40.11]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...v2.40.11
 [2.40.10]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.9...v2.40.10
