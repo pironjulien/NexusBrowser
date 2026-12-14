@@ -45,7 +45,7 @@ internal static class Report
                 int na = set.Count(t => t["unsupported"]!.GetValue<bool>());
                 var okSet = set.Where(t => t["ok"]!.GetValue<bool>()).ToList();
                 var ms = okSet.Select(t => t["ms"]!.GetValue<double>());
-                md.AppendLine($"| {mode} | {tool} | {ok}/{set.Count} | {falseOk} | {na} | {F(Median(ms))} ({F(Percentile(ms, .25))}–{F(Percentile(ms, .75))}) | {F(Median(okSet.Select(t => (double)t["calls"]!.GetValue<int>())))} | {F(Median(okSet.Select(t => (double)t["tokens"]!.GetValue<int>())))} | {(mode == "shared" ? set.Count(t => t["userTabHidden"]!.GetValue<bool>()).ToString() : "–")} |");
+                md.AppendLine($"| {mode} | {tool} | {ok}/{set.Count} | {falseOk} | {na} | {F(Median(ms))} ({F(Percentile(ms, .25))}–{F(Percentile(ms, .75))}) | {F(Median(okSet.Select(t => (double)t["calls"]!.GetValue<int>())))} | {F(Median(okSet.Select(t => (double)t["tokens"]!.GetValue<int>())))} | {(mode == "shared" ? UserTab(set) : "–")} |");
             }
         md.AppendLine().AppendLine("Real effect: judged by the page itself (trusted events, values, files, server log), never by the tool's answer. False success: the tool answered without an error but the effect is missing. Median time, calls and tokens are over successful trials. Tokens: o200k_base count of the text of every tool response of the trial (images not counted).").AppendLine();
 
@@ -69,6 +69,13 @@ internal static class Report
         foreach (var t in trials.Where(t => !t["ok"]!.GetValue<bool>()))
             md.AppendLine($"- {t["mode"]} r{t["round"]} {t["scenario"]} / {t["tool"]}: {t["detail"]}{(t["error"] is { } e ? " — " + Trim(e.ToString(), 300) : "")}");
         File.WriteAllText(Path.Join(dir, "summary.md"), md.ToString());
+    }
+
+    /// <summary>Hidden among the trials where the user's tab was proved visible at the start ("hidden/measured").</summary>
+    static string UserTab(List<JsonNode> set)
+    {
+        var measured = set.Where(t => t["userTabMeasured"]?.GetValue<bool>() != false).ToList();
+        return $"{measured.Count(t => t["userTabHidden"]!.GetValue<bool>())}/{measured.Count}";
     }
 
     static string Trim(string s, int n) => (s.Length <= n ? s : s[..n] + "…").Replace("\n", " ").Replace("|", "/");

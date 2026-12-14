@@ -77,7 +77,8 @@ internal static class Program
             {
                 try
                 {
-                    var lines = File.ReadAllLines(progress);
+                    using var stream = new FileStream(progress, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    var lines = new StreamReader(stream).ReadToEnd().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
                     foreach (var line in lines.Skip(printed)) Console.WriteLine(line);
                     printed = lines.Length;
                 }

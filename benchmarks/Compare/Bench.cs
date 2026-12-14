@@ -11,7 +11,7 @@ namespace NexusBrowserCompare;
 
 internal sealed record TrialResult(
     string Tool, string Mode, int Round, string Scenario, string Category, bool Ok, bool Claimed, bool Unsupported, string Detail, string? Error,
-    double Ms, int Calls, int Tokens, int Images, bool UserTabHidden, bool UserWindowBlurred, bool UserTabClosed, string[] Transcript);
+    double Ms, int Calls, int Tokens, int Images, bool UserTabHidden, bool UserWindowBlurred, bool UserTabClosed, string[] Transcript, string[]? PageEvents = null, bool UserTabMeasured = true);
 
 internal static class Bench
 {
@@ -100,10 +100,21 @@ internal static class Bench
         string t = $"{scenario.Id}-{agent.Key}-{mode}-{round}-{no}";
         string dir = Path.Join(rig.Dir, "trials", t);
         Directory.CreateDirectory(dir);
+        // The user's tab in front, proved by the page itself (its last visibility report says visible), before the
+        // trial starts; otherwise this trial's disturbance is not measured (a tab already hidden reports nothing more).
+        bool measured = userTab is null;
         if (userTab is not null)
         {
-            await rig.Cdp!.SendAsync("Target.activateTarget", new JsonObject { ["targetId"] = userTab });
-            await Task.Delay(250);
+            for (int attempt = 0; attempt < 3 && !measured; attempt++)
+            {
+                await rig.Cdp!.SendAsync("Target.activateTarget", new JsonObject { ["targetId"] = userTab });
+                for (int i = 0; i < 10 && !measured; i++)
+                {
+                    await Task.Delay(100);
+                    measured = LastVisibility(fixture, userT, DateTime.UtcNow) == "visible";
+                }
+            }
+            await Task.Delay(150);
         }
         var trial = new Trial { T = t, Fixture = fixture, Agent = agent, Dir = dir, RigDir = rig.Dir, Started = DateTime.UtcNow };
         agent.ResetCounters();
@@ -137,7 +148,8 @@ internal static class Bench
         if (userTab is not null)
         {
             var userEvents = fixture.Events(userT).Where(e => DateTime.Parse(e["at"]!.ToString()).ToUniversalTime() is var at && at >= start && at <= end.AddMilliseconds(400)).ToList();
-            hidden = userEvents.Any(e => e["k"]?.ToString() == "user-visibility" && e["state"]?.ToString() == "hidden");
+            hidden = userEvents.Any(e => e["k"]?.ToString() == "user-visibility" && e["state"]?.ToString() == "hidden")
+                || LastVisibility(fixture, userT, end.AddMilliseconds(400)) != "visible";
             blurred = userEvents.Any(e => e["k"]?.ToString() == "user-blur");
         }
         // Housekeeping, not counted: the tool closes its extra tabs; the bench closes any page left beyond the user's
@@ -153,8 +165,14 @@ internal static class Bench
         double ms = agent.Calls.Count > 0 ? (end - start).TotalMilliseconds : 0;
         return new TrialResult(rig.Name, mode, round, scenario.Id, scenario.Category, verdict.Ok && !unsupported, claimed, unsupported, verdict.Detail, error,
             Math.Round(watch.Elapsed.TotalMilliseconds, 1), agent.Calls.Count, agent.Calls.Sum(c => c.Tokens), agent.Calls.Count(c => c.Image),
-            hidden || closed, blurred, closed, [.. agent.Transcript]);
+            hidden || closed, blurred, closed, [.. agent.Transcript],
+            // A failed trial keeps what the page reported, so a judge or page problem can be told from a tool's.
+            verdict.Ok ? null : [.. trial.Events.Select(e => e.ToJsonString())], measured);
     }
+
+    static string? LastVisibility(Fixture fixture, string userT, DateTime until) =>
+        fixture.Events(userT).Where(e => e["k"]?.ToString() == "user-visibility" && DateTime.Parse(e["at"]!.ToString()).ToUniversalTime() <= until)
+            .Select(e => e["state"]?.ToString()).LastOrDefault();
 
     static async Task SweepPages(Rig rig, string? userTab)
     {

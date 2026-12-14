@@ -13,7 +13,19 @@ internal static class Worker
     public static void Log(string line)
     {
         string stamped = DateTime.Now.ToString("HH:mm:ss") + " " + line;
-        lock (typeof(Worker)) File.AppendAllText(progressFile, stamped + Environment.NewLine);
+        // The host reads this file while the worker writes it: a sharing violation is retried, never fatal to the run.
+        lock (typeof(Worker))
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using var stream = new FileStream(progressFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                    using var writer = new StreamWriter(stream);
+                    writer.WriteLine(stamped);
+                    return;
+                }
+                catch (IOException) when (attempt < 20) { Thread.Sleep(50); }
+            }
     }
 
     public static RigPaths Paths(Options options)

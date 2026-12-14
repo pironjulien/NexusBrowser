@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Comparative bench results for 2.40.14 (`benchmarks/results/2026-12-14-nexusbrowser-2.40.14`): 282/282 kept; README
+  and `benchmarks/README.md` tables updated. The bench counts the user's tab only once the page reports it visible at
+  the start of a trial, keeps the page's own reports with every failed trial, and no longer stops when the host reads
+  its progress file at the moment the worker writes it.
+
 ## [2.40.14] - 2026-12-14
 
 ### Changed

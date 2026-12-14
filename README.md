@@ -81,10 +81,10 @@ every browser on an invisible desktop ([method and per-task results](benchmarks/
 
 | Tool | Real effect | False success | Median time | Median response tokens | User's tab hidden |
 |---|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.40.12** | **282/282** | **0** | 343 ms | **237** | **0/141** |
-| Playwright MCP 0.0.87 | 270/282 | 0 | 585 ms | 609 | 3/141 |
-| agent-browser 0.45.0 | 270/282 | 6 | **232 ms** | 288 | 141/141 |
-| Chrome DevTools MCP 1.16.0 | 258/282 | 0 | 820 ms | 238 | 3/141 |
+| **NexusBrowser 2.40.14** | **282/282** | **0** | 348 ms | **236** | **0/141** |
+| Playwright MCP 0.0.87 | 270/282 | 0 | 586 ms | 609 | 3/141 |
+| agent-browser 0.45.0 | 270/282 | 6 | **229 ms** | 287 | 2/2 measured |
+| Chrome DevTools MCP 1.16.0 | 258/282 | 0 | 847 ms | 238 | 3/141 |
 
 NexusBrowser is the only one with every task done and the user's tab never hidden; agent-browser is faster, and
 Chrome DevTools MCP answers as briefly. Claude in Chrome cannot be scripted, and browser-use and Stagehand need a
