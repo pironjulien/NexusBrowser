@@ -6,7 +6,7 @@ person's own tab is disturbed.
 
 | Tool | Version | Started as |
 |---|---|---|
-| [NexusBrowser](https://github.com/pironjulien/NexusBrowser) | 2.40.11 (installed release) | `NexusBrowser.exe --mcp --agent claude`, with its extension and a bridge of the bench's own |
+| [NexusBrowser](https://github.com/pironjulien/NexusBrowser) | 2.40.12 (installed release) | `NexusBrowser.exe --mcp --agent claude`, with its extension and a bridge of the bench's own |
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp` 0.0.87 (server 1.66.0-alpha-2026-12-10) | `node cli.js --config <bench config> --output-dir <run> --caps pdf` |
 | [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `chrome-devtools-mcp` 1.16.0 | `node chrome-devtools-mcp.js --executablePath <chrome> --userDataDir <run> --usageStatistics=false` |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs) | `agent-browser` 0.45.0 | `agent-browser.exe mcp --tools all` |
@@ -14,49 +14,48 @@ person's own tab is disturbed.
 All four drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
 profile of its own, never the person's Chrome profile.
 
-Latest run: [`results/2026-12-13-nexusbrowser-2.40.11/summary.md`](results/2026-12-13-nexusbrowser-2.40.11/summary.md)
-(every trial with each tool's answers in `results.json`; `host.json` for the person's desktop). The first run, with
-NexusBrowser 2.40.10, is kept in [`results/2026-12-13-baseline-nexusbrowser-2.40.10`](results/2026-12-13-baseline-nexusbrowser-2.40.10/summary.md):
-its failures led to 2.40.11 (see below). Between the two runs the adapters of the other tools were also made fairer
-(an agent's usual fallbacks, listed under Adapters), so compare the other tools on the latest run only.
+Latest run: [`results/2026-12-14-nexusbrowser-2.40.12/summary.md`](results/2026-12-14-nexusbrowser-2.40.12/summary.md)
+(every trial with each tool's answers in `results.json`; `host.json` for the person's desktop). Earlier runs are kept:
+[2.40.10](results/2026-12-13-baseline-nexusbrowser-2.40.10/summary.md) (its failures led to 2.40.11; the adapters of
+the other tools were made fairer after it, so compare them on later runs only) and
+[2.40.11](results/2026-12-13-nexusbrowser-2.40.11/summary.md) (its slow spots led to 2.40.12).
 
-## Results (2026-12-13, 3 rounds, 47 tasks, two modes: 282 trials per tool)
+## Results (2026-12-14, 3 rounds, 47 tasks, two modes: 282 trials per tool)
 
 | Tool | Real effect | False success | No tool for it | Median time per task | Median calls | Median response tokens | Person's tab hidden (shared mode) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.40.11** | **282/282** | **0** | 0 | 352 ms | 4 | **237** | **0/141** |
-| Playwright MCP 0.0.87 | 270/282 | 0 | 0 | 594 ms | 4 | 609 | 3/141 |
-| agent-browser 0.45.0 | 270/282 | 6 | 0 | **233 ms** | 4 | 286 | 141/141 |
-| Chrome DevTools MCP 1.16.0 | 257/282 | 1 | 12 | 828 ms | 4 | 238 | 3/141 |
+| **NexusBrowser 2.40.12** | **282/282** | **0** | 0 | 343 ms | 4 | **237** | **0/141** |
+| Playwright MCP 0.0.87 | 270/282 | 0 | 0 | 585 ms | 4 | 609 | 3/141 |
+| agent-browser 0.45.0 | 270/282 | 6 | 0 | **232 ms** | 4 | 288 | 141/141 |
+| Chrome DevTools MCP 1.16.0 | 258/282 | 0 | 12 | 820 ms | 4 | 238 | 3/141 |
 
 - **Success**: NexusBrowser is the only tool that succeeded on every task, in both modes, with no false success.
   Playwright MCP failed the closed shadow root (it does not see it) and the virtualized list (its click waits for an
   element the list keeps re-laying out); agent-browser's answer to a network request carries the body only in its
   structured content, not in the text an agent reads (its 6 false successes), and it refuses a button still disabled
-  instead of waiting; Chrome DevTools MCP has no right click and no PDF, failed the list re-rendered every 250 ms and,
-  in a background tab, the virtualized list and the infinite feed, and once reported a click two frames down that
-  never arrived.
+  instead of waiting; Chrome DevTools MCP has no right click and no PDF, and failed the list re-rendered every 250 ms
+  and, in a background tab, the virtualized list and the infinite feed.
 - **The person's tab**: in shared mode a "user" tab is the visible tab of the same browser before every trial.
   agent-browser brings its own tab to the front on every task (it has no background option). Playwright MCP
   (`--background`) and Chrome DevTools MCP (`--backgroundNewPages`) hid it only when a `target=_blank` link opened a
   new tab. NexusBrowser never hid it.
-- **Time**: agent-browser is the fastest (median 233 ms; the fastest tool on 30 tasks, Playwright MCP on 11,
-  NexusBrowser on 5). NexusBrowser is second overall (352 ms). It is slower than the best on: a covered button
-  (1.7 s against 0.3 s: it waits its 1.2 s timeout for the cover to leave before saying so), an element screenshot (2.2 s against 0.08 s for Playwright MCP: it waits up to
-  1 s for a frame that a background tab does not draw), a cross-origin frame (1.1 s: a fixed 0.6 s for the frame's
-  process to take the focus emulation), a pointer drag (1.8 s) and the animation task (2.1 s against 0.8 s).
+- **Time**: agent-browser is the fastest (median 232 ms; the fastest tool on 31 tasks, Playwright MCP on 9,
+  NexusBrowser on 6, Chrome DevTools MCP on 1). NexusBrowser is second overall (343 ms). It is still clearly slower
+  than the best on: an element screenshot (2.1 s against 0.08 s for Playwright MCP), the animation task (2.1 s against
+  0.8 s), a pointer drag (1.8 s against 0.6 s) and typing in a cross-origin frame (1.0 s against 0.2 s).
 - **Tokens**: NexusBrowser and Chrome DevTools MCP answer the shortest (median 237 and 238 tokens per task;
-  agent-browser 286, Playwright MCP 609). Chrome DevTools MCP is the lightest on 22 tasks, NexusBrowser on 17,
+  agent-browser 288, Playwright MCP 609). Chrome DevTools MCP is the lightest on 22 tasks, NexusBrowser on 17,
   agent-browser on 8. Over all successful trials NexusBrowser's answers total 131k tokens, the least of the four
-  (Chrome DevTools MCP 162k on 25 fewer successes, agent-browser 202k, Playwright MCP 286k): it acts on role and name
-  locators without a snapshot. Its dialog answers (about 390 tokens) are longer than Chrome DevTools MCP's (213).
-- **The person's desktop**: 0 of 8,489 foreground samples (every 250 ms) showed a window of the bench.
+  (Chrome DevTools MCP 162k on 24 fewer successes, agent-browser 200k, Playwright MCP 286k): it acts on role and name
+  locators without a snapshot.
+- **The person's desktop**: 0 of 8,399 foreground samples (every 250 ms) showed a window of the bench.
 
-Per task, time and tokens: [summary.md](results/2026-12-13-nexusbrowser-2.40.11/summary.md#by-scenario-both-modes).
+Per task, time and tokens: [summary.md](results/2026-12-14-nexusbrowser-2.40.12/summary.md#by-scenario-both-modes).
 
-### What it found in NexusBrowser (fixed in 2.40.11)
+### What it found in NexusBrowser
 
-The first run (2.40.10) succeeded on 168 of 188 trials, with 8 false successes and the person's tab hidden twice:
+The first run (2.40.10) succeeded on 168 of 188 trials, with 8 false successes and the person's tab hidden twice.
+Fixed in **2.40.11** (282/282 since):
 
 - `browser_wait_for` counted the text of `<script>` and `<style>`: it answered before the awaited text showed.
 - `browser_click` on a disabled button sent the click and answered success; it now waits for the button to be enabled.
@@ -68,14 +67,21 @@ The first run (2.40.10) succeeded on 168 of 188 trials, with 8 false successes a
 - `browser_network_response` refused a body whose end-of-load event was still on its way; it now waits up to 3 s.
 - `browser_new_tab` returned Chrome's whole Tab object: about 100 tokens fewer per opening now.
 
+Faster in **2.40.12** (same 282/282), each against 2.40.11:
+
+- A click covered by a recognized modal or cookie banner is said at once instead of after the whole timeout:
+  covered button 1.68 s to 0.43 s, modal 1.69 s to 0.45 s.
+- A click in a cross-origin frame no longer waits a fixed 0.6 s first (resent only if nothing arrived): 1.0 s to
+  0.38 s two frames down.
+- A dialog is said once in the click's answer: about 60 tokens fewer per dialog.
+- Tried and dropped: ending an element screenshot's frame wait at the first screencast frame gave no gain (a hidden
+  tab starts drawing late); going faster would need focus emulation during a read, which NexusBrowser refuses by design.
+
 ### Still to improve in NexusBrowser
 
-- Say a covered element at once when its cover is a modal or a banner (it does not leave by itself) instead of
-  waiting the whole timeout (1.7 s per covered click).
-- Element screenshots of a background tab: wait for a drawn screencast frame instead of a `requestAnimationFrame`
-  that never fires there (2.2 s).
-- Cross-origin frames: wait for the frame's process to report the focus emulation instead of a fixed 0.6 s.
-- Shorter dialog answers (the dialog is repeated in full).
+- Element screenshots of a background tab (2.1 s), without making a read change the page's visibility.
+- Typing in a cross-origin frame still waits the fixed 0.6 s (a click no longer does).
+- Pointer drag (1.8 s) and waiting for an animation (2.1 s, mostly the focus emulation settling).
 
 ## Method
 

@@ -1,0 +1,6 @@
+{
+  "foregroundSamples": 8399,
+  "benchWindowInFront": 0,
+  "benchWindowInFrontAt": [],
+  "note": "Every browser ran on an invisible desktop; the person\u0027s foreground was sampled every 250 ms during the whole run."
+}

@@ -77,14 +77,14 @@ bridge shared by several agents.
 47 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
 downloads, virtualized lists, infinite feeds, comboboxes, drag and drop, network bodies, exports...), each judged by
 the page itself, 3 rounds in each tool's own browser and 3 with the user's tab kept in front of the same browser,
-every browser on an invisible desktop ([method and per-task results](benchmarks/README.md), 2026-12-13):
+every browser on an invisible desktop ([method and per-task results](benchmarks/README.md), 2026-12-14):
 
 | Tool | Real effect | False success | Median time | Median response tokens | User's tab hidden |
 |---|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.40.11** | **282/282** | **0** | 352 ms | **237** | **0/141** |
-| Playwright MCP 0.0.87 | 270/282 | 0 | 594 ms | 609 | 3/141 |
-| agent-browser 0.45.0 | 270/282 | 6 | **233 ms** | 286 | 141/141 |
-| Chrome DevTools MCP 1.16.0 | 257/282 | 1 | 828 ms | 238 | 3/141 |
+| **NexusBrowser 2.40.12** | **282/282** | **0** | 343 ms | **237** | **0/141** |
+| Playwright MCP 0.0.87 | 270/282 | 0 | 585 ms | 609 | 3/141 |
+| agent-browser 0.45.0 | 270/282 | 6 | **232 ms** | 288 | 141/141 |
+| Chrome DevTools MCP 1.16.0 | 258/282 | 0 | 820 ms | 238 | 3/141 |
 
 NexusBrowser is the only one with every task done and the user's tab never hidden; agent-browser is faster, and
 Chrome DevTools MCP answers as briefly. Claude in Chrome cannot be scripted, and browser-use and Stagehand need a

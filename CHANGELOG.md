@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- Comparative bench results for 2.40.12 (`benchmarks/results/2026-12-14-nexusbrowser-2.40.12`): 282/282 kept, median
+  343 ms (352 ms in 2.40.11); README and `benchmarks/README.md` tables updated.
+
 ## [2.40.12] - 2026-12-14
 
 ### Changed
