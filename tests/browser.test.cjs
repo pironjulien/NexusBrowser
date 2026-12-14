@@ -1727,7 +1727,7 @@ test('click par repère (mark) passe aussi par la souris CDP', async () => {
     assert.equal(h.clicks, 1);
 });
 
-function dragPage() {
+function dragPage({sourceDraggable = true} = {}) {
     let synthetic = 0;
     let drops = 0;
     const doc = listenable({});
@@ -1736,7 +1736,7 @@ function dragPage() {
         scrollIntoView() {}, getBoundingClientRect: () => ({x, y: 100, width: 40, height: 40}),
         dispatchEvent(ev) { if (ev && ev.type) synthetic++; }
     });
-    const src = mk('source', 0, true);
+    const src = mk('source', 0, sourceDraggable);
     const dst = mk('zone', 200, false);
     dst.onTrusted = (type) => { if (type === 'drop') drops++; };
     doc.querySelectorAll = (sel) => sel === '#source' ? [src] : (sel === '#zone' ? [dst] : []);
@@ -6749,4 +6749,16 @@ test('2.40.13 saisie dans une iframe hors processus : le clic de focus part sans
     const res = await h.run('fill', {tabId: 1, locator: {label: 'Saisie cadre'}, value: 'Bonjour'});
     assert.equal(res.data.verified, true, JSON.stringify(res));
     assert.ok(firstPress !== null && firstPress < 400, `first focus click after ${firstPress} ms`);
+});
+
+test('2.40.14 glisser à la souris (rien de déplaçable nativement) : pas d\'attente d\'un drop HTML5 qui ne viendra pas', async () => {
+    const dp = dragPage({sourceDraggable: false});
+    dp.page.window.getSelection = () => ({toString: () => ''});
+    const h = harness(dp.page, {nativeDrag: false});
+    const start = Date.now();
+    const res = await h.run('drag_and_drop', {tabId: 1, from_selector: '#source', to_selector: '#zone', steps: 2, delayMs: 0});
+    assert.equal(res.data.success, true);
+    assert.equal(res.data.html5_fallback, false);
+    assert.equal(dp.synthetic, 0);
+    assert.ok(Date.now() - start < 400, `waited ${Date.now() - start} ms`);
 });

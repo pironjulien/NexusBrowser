@@ -1864,6 +1864,21 @@ function agyMouseKit(spec, textKit, locatorKit) {
         if (lk && typeof lk.sensitiveField === "function") return lk.sensitiveField(el);
         return String((el && el.type) || "").toLowerCase() === "password";
     }
+    // Glisser natif (HTML5) possible depuis cet élément : lui ou un ancêtre draggable, un lien, une image, du texte
+    // sélectionné. Faux seulement quand rien ne l'est (aucun drop natif à attendre).
+    function dragCapableOf(el) {
+        for (let n = el, i = 0; n && n.nodeType === 1 && i < 50; n = n.parentNode, i++) {
+            const tag = String(n.tagName).toUpperCase();
+            const attr = typeof n.getAttribute === "function" ? n.getAttribute("draggable") : null;
+            if (attr === "false") return false;
+            if (n.draggable === true || attr === "true" || tag === "IMG" || (tag === "A" && typeof n.getAttribute === "function" && n.getAttribute("href") !== null)) return true;
+        }
+        try {
+            const sel = ((el.ownerDocument && el.ownerDocument.defaultView) || win0).getSelection();
+            if (sel && String(sel).length) return true;
+        } catch (_) { return true; }  // no selection API here: treated as draggable text, waited for as before
+        return false;
+    }
     // Lien qui ouvre un nouvel onglet (target=_blank) : voir performMouseAction.
     function blankLinkOf(el) {
         for (let n = el, i = 0; n && n.nodeType === 1 && i < 50; n = n.parentNode, i++) {
@@ -2447,6 +2462,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             hit: describe(chosen.hit),
             frameDepth: chosen.depth,
             draggable: !!(el.draggable === true || (typeof el.getAttribute === "function" && el.getAttribute("draggable") === "true")),
+            dragCapable: dragCapableOf(el),
             blankLink: blankLinkOf(el),
             devicePixelRatio: win0.devicePixelRatio || 1,
             recoveredMark: recoveredMark || undefined
@@ -8164,7 +8180,10 @@ async function dragAndDrop(params = {}) {
     // Le drop natif peut suivre de peu le relâchement : relecture brève de la sonde de destination.
     let dstProbe = null;
     if (dst?.probeId) {
-        for (let i = 0; i < 5; i++) {
+        // Rien de déplaçable nativement sous la source (draggable, lien, image, texte sélectionné) : aucun drop HTML5
+        // ne viendra, une seule lecture (banc du 14/12 : 0,3 s d'attente après chaque glisser à la souris).
+        const tries = src && src.dragCapable === false ? 1 : 5;
+        for (let i = 0; i < tries; i++) {
             dstProbe = await readMouseProbe(dst.root, dst.probeId, false);
             if (!dstProbe || dstProbe.drops > 0) break;
             await sleepMs(MOUSE_RETRY_MS);

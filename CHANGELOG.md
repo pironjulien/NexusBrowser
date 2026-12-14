@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.14] - 2026-12-14
+
+### Changed
+- `browser_drag_and_drop` from an element nothing can drag natively (no `draggable` element or ancestor, link, image
+  or selected text) reads the destination once after the release instead of waiting up to 0.3 s for an HTML5 `drop`
+  that cannot come; HTML5 drags wait as before. Bench: pointer-event drag 1.79 s to 1.53 s. Extension 2.40.14.
+
 ## [2.40.13] - 2026-12-14
 
 ### Changed
@@ -2517,7 +2524,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...HEAD
+[2.40.14]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...v2.40.14
 [2.40.13]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...v2.40.13
 [2.40.12]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.11...v2.40.12
 [2.40.11]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.10...v2.40.11
