@@ -90,7 +90,8 @@ internal sealed class FakeHost(InstallLayout layout) : IInstallHost
         if (OnEngine?.Invoke(exe, list) is { } answer) return answer;
         return list[0] switch
         {
-            "--version" => (0, File.ReadAllText(exe).Split(' ')[1]),
+            // The stable launcher answers for the engine current.json names, as the real one runs it.
+            "--version" => (0, File.ReadAllText(exe == layout.StableExe ? Files.ReadObject(layout.CurrentFile)!["exe"]!.ToString() : exe).Split(' ')[1]),
             "--register" => (0, "Claude Code: declared\nCodex: declared"),
             "--refresh-extension" => (2, """{"verified":false}"""),
             "--shutdown-bridge" => (0, "bridge stopped"),
@@ -156,11 +157,16 @@ public sealed class InstallerTests : IDisposable
     private Installer Make() => new(_layout, _host, _output);
 
     /// <summary>A release package as package-release.ps1 lays it out, with a text engine.</summary>
-    private string Package(string version, string tag = "a")
+    private string Package(string version, string tag = "a", string? launcher = null)
     {
         string root = _dir[$"package-{version}-{tag}-{Guid.NewGuid():N}"];
         Directory.CreateDirectory(Path.Join(root, "engine"));
         File.WriteAllText(Path.Join(root, "engine", "NexusBrowser.exe"), $"engine {version} {tag}");
+        if (launcher is not null)
+        {
+            Directory.CreateDirectory(Path.Join(root, "engine", "launcher"));
+            File.WriteAllText(Path.Join(root, "engine", "launcher", "NexusBrowser.exe"), launcher);
+        }
         File.WriteAllText(Path.Join(root, "VERSION"), version + "\n");
         File.WriteAllText(Path.Join(root, "install.ps1"), "throw 'A package script must never run'");
         Directory.CreateDirectory(Path.Join(root, "native", "resources"));
@@ -230,6 +236,81 @@ public sealed class InstallerTests : IDisposable
         var receipt = Files.ReadObject(_layout.CacheReceipt)!;
         Assert.Equal(sha, receipt["archive_sha256"]!.ToString());
         Assert.Equal(PayloadDigest.Compute(_layout.App), receipt["payload_fingerprint"]!.ToString());
+    }
+
+    /// <summary>
+    /// Regression of 16/12/2026: Claude Desktop moved its data to Claude-Data with an old copy of its configuration,
+    /// which named a versions\ folder an update had removed ("could not start"). The AI clients get the stable launcher,
+    /// never a versioned engine, at every pass; the tasks, the daemon spec and the native host (rewritten at each pass)
+    /// keep naming the build itself.
+    /// </summary>
+    [Fact]
+    public void TheAiClientsGetTheStableLauncherNeverAVersionedEngine()
+    {
+        string first = Package("2.40.17", "first", launcher: "launcher 1");
+        Assert.Equal(0, Make().Switch(first, From(first, Options()), null, sandbox: false));
+        string stable = _layout.StableExe, firstExe = Current()["exe"]!.ToString();
+        Assert.Equal(Path.Join(_layout.NativeRoot, "NexusBrowser.exe"), stable);
+        Assert.Equal("launcher 1", File.ReadAllText(stable));
+        Assert.Equal([$"--register --engine-exe {stable} --source-root {_layout.App} --backups {_layout.Backups}"], _host.Registrations);
+        Assert.Contains(_host.Calls, c => c.Exe == stable && c.Args.SequenceEqual(["--version"]));  // checked end to end
+        Assert.Equal(firstExe, TaskXml.Command(_host.FakeTasks.Xml(TaskNames.Bridge)));
+        Assert.Equal(firstExe, Files.ReadObject(Path.Join(_layout.LocalRoot, "native-host", "com.nexus.browser_auth.json"))!["path"]!.ToString());
+
+        // An update (maintenance: --update-only) with the same launcher: nothing rewritten, the same declared path.
+        _host.Calls.Clear();
+        string second = Package("2.40.18", "second", launcher: "launcher 1");
+        Assert.Equal(0, Make().Switch(second, From(second, Options(register: false, updateOnly: true)), null, sandbox: false));
+        Assert.NotEqual(firstExe, Current()["exe"]!.ToString());
+        Assert.Equal([$"--register --engine-exe {stable} --source-root {_layout.App} --backups {_layout.Backups} --update-only"], _host.Registrations);
+        Assert.Equal([stable], Directory.EnumerateFiles(_layout.NativeRoot, "NexusBrowser.exe*"));
+
+        // A new launcher while an AI session runs the old one: swapped in, the running copy set aside, then removed
+        // by a later pass once that session has ended.
+        string third = Package("2.40.19", "third", launcher: "launcher 2");
+        using (var running = new FileStream(stable, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        {
+            Assert.Equal(0, Make().Switch(third, From(third, Options(register: false, updateOnly: true)), null, sandbox: false));
+            Assert.Equal("launcher 2", File.ReadAllText(stable));
+            using var reader = new StreamReader(running);
+            Assert.Equal("launcher 1", reader.ReadToEnd());
+        }
+        Make().Core(_layout.App, Options(register: false, skipLaunch: true, controller: Current()["exe"]!.ToString()));
+        Assert.Equal([stable], Directory.EnumerateFiles(_layout.NativeRoot, "NexusBrowser.exe*"));
+        Assert.All(_host.Registrations, r => Assert.Contains($"--engine-exe {stable} ", r));
+    }
+
+    [Fact]
+    public void APayloadWithoutLauncherKeepsTheInstalledOneElseDeclaresItsEngine()
+    {
+        // No launcher anywhere (an older payload on a first install): the engine itself, as before.
+        string old = Package("2.40.16", "old");
+        Assert.Equal(0, Make().Switch(old, From(old, Options()), null, sandbox: false));
+        Assert.Equal([$"--register --engine-exe {Current()["exe"]} --source-root {_layout.App} --backups {_layout.Backups}"], _host.Registrations);
+        Assert.Contains("No stable launcher in this build", _output.ToString());
+
+        // Once installed, the launcher stays the declared path even for a payload restored without one.
+        string next = Package("2.40.17", "next", launcher: "launcher 1");
+        Assert.Equal(0, Make().Switch(next, From(next, Options()), null, sandbox: false));
+        _host.Calls.Clear();
+        string restored = Package("2.40.16", "restored");
+        Assert.Equal(0, Make().Switch(restored, From(restored, Options()), null, sandbox: false));
+        Assert.Equal("launcher 1", File.ReadAllText(_layout.StableExe));
+        Assert.Equal([$"--register --engine-exe {_layout.StableExe} --source-root {_layout.App} --backups {_layout.Backups}"], _host.Registrations);
+    }
+
+    [Fact]
+    public void ALauncherThatDoesNotAnswerThisVersionFailsTheUpdateAndRestoresThePrevious()
+    {
+        string first = Package("2.40.17", "first", launcher: "launcher 1");
+        Make().Switch(first, From(first, Options()), null, sandbox: false);
+        string firstExe = Current()["exe"]!.ToString();
+        string second = Package("2.40.18", "second", launcher: "launcher broken");
+        _host.OnEngine = (exe, args) => exe == _layout.StableExe && File.ReadAllText(exe) == "launcher broken" ? (3, "NexusBrowser: engine missing") : null;
+        var error = Assert.Throws<InvalidOperationException>(() => Make().Switch(second, From(second, Options()), null, sandbox: false));
+        Assert.Contains("the previous version is restored", error.Message);
+        Assert.Equal(firstExe, Current()["exe"]!.ToString());
+        Assert.Contains("Stable launcher", File.ReadAllText(_layout.Journal));
     }
 
     [Fact]

@@ -18,8 +18,8 @@ internal partial class BrowserJsonContext : System.Text.Json.Serialization.JsonS
 
 /// <summary>
 /// Declares the nexus-browser MCP server to the AI clients found on this PC (--register, public install by get.ps1).
-/// Claude Code (CLI or ~/.claude.json), Claude Desktop and Codex (~/.codex/config.toml): one stdio entry each, this
-/// executable with --mcp, the client's name as NEXUS_BROWSER_AGENT (its tab group). Antigravity: a nexus-browser plugin
+/// Claude Code (CLI or ~/.claude.json), Claude Desktop and Codex (~/.codex/config.toml): one stdio entry each, the
+/// executable --engine-exe names (the installer gives its stable launcher) with --mcp, the client's name as NEXUS_BROWSER_AGENT (its tab group). Antigravity: a nexus-browser plugin
 /// (plugin/: its manifest, logo and skill, plus that stdio server), never an entry in its global mcp_config.json. An entry of
 /// ours (this engine, or the former Python server mcp_server.py) is replaced in place; an entry the user wrote
 /// differently, or a nexus-browser plugin providing another server, is left alone. Each file is written atomically after
@@ -268,17 +268,22 @@ public static partial class ClientRegistration
         return SameToml(before, after);
     }
 
+    /// <summary>An engine path the installer writes, relative to %LOCALAPPDATA%\NexusBrowser: the stable launcher
+    /// (since 2.40.17), or an immutable build of an earlier installer.</summary>
+    [GeneratedRegex(@"^(NexusBrowser\.exe|versions/[0-9a-f]{16}/NexusBrowser\.exe)$", RegexOptions.IgnoreCase)]
+    private static partial Regex InstalledRelative();
+
     private static bool CodexInstallerBlock(string block, string localAppData)
     {
         // Exact signature of our native declaration; never remove a customized server just because its executable
-        // happens to have the same basename. The versioned executable path itself can change on each upgrade.
+        // happens to have the same basename. An earlier installer wrote a versioned path, changed on each upgrade.
         var command = Regex.Match(block, "(?m)^command = (\"(?:[^\"\\\\]|\\\\.)*\")\\s*$");
         if (!command.Success) return false;
         try
         {
             string path = JsonSerializer.Deserialize(command.Groups[1].Value, BrowserJsonContext.Default.String)!;
             string relative = Path.GetRelativePath(Path.Join(localAppData, "NexusBrowser"), Path.GetFullPath(path)).Replace('\\', '/');
-            bool installed = Regex.IsMatch(relative, @"^versions/[0-9a-f]{16}/NexusBrowser\.exe$", RegexOptions.IgnoreCase) ||
+            bool installed = InstalledRelative().IsMatch(relative) ||
                 relative.Equals("app/engine/NexusBrowser.exe", StringComparison.OrdinalIgnoreCase) ||
                 relative.Equals("native/NexusBrowser.exe", StringComparison.OrdinalIgnoreCase);
             return installed &&

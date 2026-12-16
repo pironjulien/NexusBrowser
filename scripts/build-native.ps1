@@ -24,6 +24,18 @@ if ($Runtime) {
 }
 & dotnet @arguments
 if ($LASTEXITCODE) { throw 'Native NexusBrowser build failed.' }
+# The stable launcher (launcher\, %LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe once installed) in launcher\ beside the
+# engine: compiled ahead of time with -Runtime, else a framework-dependent single file for this PC's architecture.
+$launcherOut = Join-Path $OutputDirectory 'launcher'
+$launcher = @('publish', (Join-Path $repositoryRoot 'launcher\NexusBrowser.Launcher.csproj'), '-c', 'Release', '-o', $launcherOut, '--nologo', '-p:DebugType=none')
+if ($Runtime) { $launcher += @('-r', $Runtime) }
+else {
+    $hostRid = if (($env:PROCESSOR_ARCHITEW6432, $env:PROCESSOR_ARCHITECTURE) -contains 'ARM64') { 'win-arm64' } else { 'win-x64' }
+    $launcher += @('-r', $hostRid, '--self-contained', 'false', '-p:PublishSingleFile=true', '-p:PublishAot=false')
+}
+& dotnet @launcher
+if ($LASTEXITCODE) { throw 'NexusBrowser launcher build failed.' }
+if (@(Get-ChildItem -LiteralPath $launcherOut -File).Name -join ',' -ne 'NexusBrowser.exe') { throw "Launcher: one NexusBrowser.exe expected in $launcherOut." }
 $candidate = Join-Path $OutputDirectory 'NexusBrowser.exe'
 if ($Runtime) {
     # Compiled ahead of time: no managed assembly beside the executable, Skia's native library next to it.

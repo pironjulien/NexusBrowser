@@ -4,8 +4,10 @@
 param([switch]$EntriesOnly)
 $ErrorActionPreference = 'Stop'
 $current = Get-Content (Join-Path $env:LOCALAPPDATA 'NexusBrowser\current.json') -Raw | ConvertFrom-Json
-$exe = $current.exe
-if (-not (Test-Path -LiteralPath $exe)) { throw "engine missing: $exe" }
+if (-not (Test-Path -LiteralPath $current.exe)) { throw "engine missing: $($current.exe)" }
+# The AI clients declare the stable launcher, never the versioned engine (it runs the engine current.json names).
+$exe = Join-Path $env:LOCALAPPDATA 'NexusBrowser\NexusBrowser.exe'
+if (-not (Test-Path -LiteralPath $exe)) { throw "stable launcher missing: $exe" }
 
 # --- Entries: Codex, Claude Desktop, Antigravity plugin, Claude Code.
 $codex = Get-Content (Join-Path $HOME '.codex\config.toml') -Raw
@@ -20,7 +22,10 @@ $global = Join-Path $HOME '.gemini\antigravity\mcp_config.json'
 if ((Test-Path $global) -and (Get-Content $global -Raw | ConvertFrom-Json).mcpServers.'nexus-browser') { throw 'Antigravity global duplicate' }
 $claude = (& cmd.exe /d /c 'claude mcp get nexus-browser' 2>&1 | Out-String)
 if ($LASTEXITCODE -or -not $claude.Contains($exe)) { throw "Claude Code entry: $claude" }
-Write-Host 'Entries: Claude Code, Claude Desktop, Codex, Antigravity plugin OK'
+if (Select-String -LiteralPath (Join-Path $HOME '.codex\config.toml'), (Join-Path $env:APPDATA 'Claude\claude_desktop_config.json') -Pattern 'NexusBrowser\\\\versions' -Quiet) {
+    throw 'a client entry names a versioned engine'
+}
+Write-Host 'Entries: Claude Code, Claude Desktop, Codex, Antigravity plugin OK (stable launcher)'
 
 # --- Shared daemon: token from the user variable, tools listed over Streamable HTTP.
 $token = [Environment]::GetEnvironmentVariable('NEXUS_MCP_TOKEN', 'User')
@@ -40,7 +45,7 @@ catch { if ($_.Exception.Message -eq 'no token accepted') { throw } }
 Write-Host 'Daemon: health, token, 49 tools OK'
 if ($EntriesOnly) { return }
 
-# --- Round trip over stdio, as Claude Desktop or Codex start it.
+# --- Round trip over stdio, as Claude Desktop or Codex start it: through the stable launcher.
 $info = New-Object Diagnostics.ProcessStartInfo $exe, '--mcp'
 $info.UseShellExecute = $false; $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
 $info.Environment['NEXUS_BROWSER_AGENT'] = 'CI'

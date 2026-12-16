@@ -13,7 +13,8 @@ public static partial class ClientRegistration
             current["disabled"]?.ToString() == "true" || current["command"] is not JsonValue command) return false;
         string path = command.ToString();
         string relative = Path.GetRelativePath(Path.Join(c.LocalAppData, "NexusBrowser"), Path.GetFullPath(path)).Replace('\\', '/');
-        if (!Regex.IsMatch(relative, @"^(versions/[0-9a-f]{16}|app/engine|native)/NexusBrowser\.exe$", RegexOptions.IgnoreCase)) return false;
+        // The stable launcher, or an engine path of an earlier installer (moved to the launcher by this update).
+        if (!Regex.IsMatch(relative, @"^((versions/[0-9a-f]{16}|app/engine|native)/)?NexusBrowser\.exe$", RegexOptions.IgnoreCase)) return false;
         var copy = current.DeepClone().AsObject();
         if (copy["type"]?.ToString() == "stdio") copy.Remove("type");
         return JsonNode.DeepEquals(copy, Entry(path, agent));

@@ -571,6 +571,50 @@ public sealed class ClientRegistrationTests : IDisposable
         Assert.Equal(before, File.ReadAllText(ClaudeJson));
     }
 
+    /// <summary>Regression of 16/12/2026: an entry naming a versioned engine (left by an earlier installer, or copied
+    /// by Claude Desktop into Claude-Data) is moved to the stable launcher by the next update, in every client; then
+    /// nothing changes at later updates, whatever the engine version.</summary>
+    [Fact]
+    public void UpdateOnlyMovesVersionedEntriesToTheStableLauncher()
+    {
+        string old = Path.Join(Local, "NexusBrowser", "versions", "d83ae119053624dc", "NexusBrowser.exe");
+        string stable = Path.Join(Local, "NexusBrowser", "NexusBrowser.exe");
+        File.WriteAllText(ClaudeJson, new JsonObject { ["mcpServers"] = new JsonObject { ["nexus-browser"] = Entry("Claude", old) } }.ToJsonString());
+        Directory.CreateDirectory(Path.GetDirectoryName(CodexConfig)!);
+        File.WriteAllText(CodexConfig, "model = \"x\"\n\n" + CodexBlock(old));
+        string data = Path.Join(Local, "Claude-Data", "anthropicpbc.claude_abc");
+        Directory.CreateDirectory(data);
+        string desktop = Path.Join(data, "claude_desktop_config.json");
+        File.WriteAllText(desktop, new JsonObject
+        {
+            ["mcpServers"] = new JsonObject { ["nexus-android"] = new JsonObject { ["command"] = "android.exe" }, ["nexus-browser"] = Entry("Claude", old) },
+            ["preferences"] = new JsonObject { ["sidebarMode"] = "epitaxy" },
+        }.ToJsonString());
+        string plugin = Path.Join(Home, ".gemini", "config", "plugins", "nexus-browser");
+        Directory.CreateDirectory(plugin);
+        File.WriteAllText(Path.Join(plugin, "plugin.json"), "{}");
+        File.WriteAllText(Path.Join(plugin, "mcp_config.json"), new JsonObject { ["mcpServers"] = new JsonObject { ["nexus-browser"] = Entry("Antigravity", old) } }.ToJsonString());
+
+        using var output = new StringWriter();
+        Assert.Equal(0, ClientRegistration.Register(Context(stable), null, true, output, updateOnly: true));
+        Assert.Equal(stable, (string?)ReadJson(ClaudeJson)!["mcpServers"]!["nexus-browser"]!["command"]);
+        Assert.Equal("model = \"x\"\n\n" + CodexBlock(stable), File.ReadAllText(CodexConfig));
+        AssertJson(Entry("Claude", stable), ReadJson(desktop)!["mcpServers"]!["nexus-browser"]);
+        Assert.Equal("android.exe", (string?)ReadJson(desktop)!["mcpServers"]!["nexus-android"]!["command"]);
+        Assert.Equal("epitaxy", (string?)ReadJson(desktop)!["preferences"]!["sidebarMode"]);
+        AssertJson(Entry("Antigravity", stable), ReadJson(Path.Join(plugin, "mcp_config.json"))!["mcpServers"]!["nexus-browser"]);
+
+        // The stable entries are the installer's own: kept as they are at the next update, recognised for removal
+        // when a plugin takes over.
+        string[] before = [File.ReadAllText(ClaudeJson), File.ReadAllText(CodexConfig), File.ReadAllText(desktop)];
+        Assert.Equal(0, ClientRegistration.Register(Context(stable), null, true, output, updateOnly: true));
+        Assert.Equal(before, new[] { File.ReadAllText(ClaudeJson), File.ReadAllText(CodexConfig), File.ReadAllText(desktop) });
+        Assert.Contains("Claude Desktop: already declared", output.ToString());
+        File.AppendAllText(CodexConfig, "\n[plugins.\"nexus-browser@nexus-plugins\"]\nenabled = true\n");
+        Assert.Equal(ClientRegistration.Removed, ClientRegistration.Codex(Context(stable)));
+        Assert.DoesNotContain("mcp_servers.nexus-browser", File.ReadAllText(CodexConfig));
+    }
+
     [Fact]
     public void UpdateOnlyPreservesAnActiveAntigravityDaemonRouteAndDisabledPluginChoice()
     {

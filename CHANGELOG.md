@@ -5,6 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.17] - 2026-12-16
+
+### Fixed
+- The AI clients no longer declare a versioned engine. Claude Code, Claude Desktop, Codex and Antigravity get the
+  stable launcher `%LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe`, whatever the engine version. Before, an entry named
+  `versions\<fingerprint>\NexusBrowser.exe`, and a client configuration the update did not rewrite pointed to a
+  removed build. That happened when Claude Desktop moved its data to `Claude-Data` with an old copy: "could not
+  start". The next update moves every entry an earlier version wrote to the launcher.
+
+### Added
+- The launcher (`launcher/`, Native AOT, a small file): it runs the engine `current.json` names, only a build under
+  `versions\`, with the same arguments, standard streams and exit code. The engine ends with it when the AI app
+  stops it. An update swaps the launcher even while a session runs it: the running copy is set aside and removed
+  once that session ends. The installer checks the new launcher answers the new version before declaring it; the
+  scheduled tasks, the shared daemon and Chrome's native host keep naming the build itself, rewritten at each update.
+
 ## [2.40.16] - 2026-12-16
 
 ### Changed
@@ -2548,7 +2564,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...HEAD
+[2.40.17]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...v2.40.17
 [2.40.16]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...v2.40.16
 [2.40.15]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...v2.40.15
 [2.40.14]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...v2.40.14

@@ -1,5 +1,6 @@
 # Release package of one architecture: NexusBrowser-<rid>.zip, what get.ps1 unpacks into %LOCALAPPDATA%\NexusBrowser\app.
-# engine\ (NexusBrowser.exe compiled ahead of time with libSkiaSharp.dll, no .NET needed), extension\, the installer and its scripts, the
+# engine\ (NexusBrowser.exe compiled ahead of time with libSkiaSharp.dll, no .NET needed; launcher\NexusBrowser.exe, the
+# stable launcher the AI clients declare), extension\, the installer and its scripts, the
 # Antigravity plugin and the skill, native\resources\bridge_config.json (extension IDs). No sources, no tests.
 # -Mcpb: also the Claude Desktop extension nexus-browser-<rid>.mcpb (server type binary: this engine, --mcp), packed by the
 # official mcpb CLI (Node). Used by the release workflow and the Install CI; outputs outside the repository.

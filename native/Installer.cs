@@ -157,6 +157,8 @@ internal sealed class WindowsInstallHost : IInstallHost, IDisposable
 ///    install without NexusSystem maintenance, removed where it is installed) that runs this engine's --self-update;
 ///  - shared MCP daemon (127.0.0.1:16182, bearer token): on a Nexus workstation declared to the daemon supervisor,
 ///    else (public install) task "NexusBrowser MCP" at logon with the user token NEXUS_MCP_TOKEN;
+///  - stable launcher %LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe (runs the engine current.json names): the one path
+///    declared to the AI clients, so no client configuration names a build a later update removes;
 ///  - AI clients: public install, the clients found get the server; any other pass refreshes only what is installed;
 ///  - a running bridge or daemon an agent uses is never stopped: its build waits for its next start;
 ///  - older builds no process runs any more are removed.
@@ -429,6 +431,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             if (busy) Warn("Agents are driving Chrome tabs: the running bridge and daemon keep their build until their next start.");
         }
         Files.WriteAtomic(layout.CurrentFile, new JsonObject { ["exe"] = exe, ["version"] = version, ["fingerprint"] = build.Fingerprint }.ToJsonString(Files.Indented));
+        string clientExe = InstallStableLauncher(candidate, version, exe);
 
         // --- 3. Native host, and the leftovers of the bridge before 17/10/2026 (NexusAGY), in one real-registry pass.
         string manifest = WriteNativeHostManifest(exe, sourceRoot);
@@ -569,9 +572,10 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         // --- 7. Antigravity (Nexus workstation): plugin nexus-browser on the shared daemon, its skill; one declaration only.
         if (o.Register && !o.UpdateOnly && supervised && token is { Length: > 0 }) WorkstationAntigravity(sourceRoot, token);
 
-        // --- 8. AI clients. Public install: the clients found get the server (stdio, this engine). Every other pass:
-        //        only what is already installed follows this engine; transports, custom routes and disabled choices kept.
-        List<string> registrationArgs = ["--register", "--engine-exe", exe, "--source-root", sourceRoot, "--backups", layout.Backups];
+        // --- 8. AI clients. Public install: the clients found get the server (stdio, the stable launcher). Every other
+        //        pass: only what is already installed follows it (an entry naming a versioned engine is moved to the
+        //        launcher); transports, custom routes and disabled choices kept.
+        List<string> registrationArgs = ["--register", "--engine-exe", clientExe, "--source-root", sourceRoot, "--backups", layout.Backups];
         if (!o.Register) registrationArgs.Add("--update-only");
         var registration = host.RunEngine(controlExe, registrationArgs, 120);
         if (!o.Pack) Say(registration.Output);
@@ -620,6 +624,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         string legacy = layout.LegacyEngineFolder;
         if (Directory.Exists(legacy) && EngineBuilds.RemoveIfUnused(legacy, images)) Journal($"Legacy engine folder removed: {legacy}");
         foreach (string gone in EngineBuilds.RemoveLeftovers(legacy, images)) Journal($"Legacy engine leftover removed: {gone}");
+        foreach (string gone in StableLauncher.RemoveAside(layout.NativeRoot)) Journal($"Former launcher copy removed: {gone}");
         string venv = Path.Join(layout.LocalRoot, "venv");
         var pythons = host.Images("python", "pythonw");
         if (Directory.Exists(venv) && EngineBuilds.RemoveIfUnused(venv, pythons)) Journal($"Former Python environment removed: {venv}");
@@ -633,6 +638,23 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         if (o.Register && o.Pack) Say(registration.Output);  // the NEXUS_PACK_RESULT line stays the last
         else if (bridgeDeferred) Say($"NexusBrowser {version} prepared; the running bridge is kept until its next natural exit.");
         else Say($"NexusBrowser {version} installed.");
+    }
+
+    /// <summary>The path declared to the AI clients: the stable launcher, installed from this build and checked end to
+    /// end (it must answer this version through current.json). A build without a launcher (a payload restored from an
+    /// earlier version) keeps the one already installed; with none at all, the versioned engine as before.</summary>
+    private string InstallStableLauncher(string candidate, string version, string exe)
+    {
+        string stable = layout.StableExe, shipped = StableLauncher.In(candidate);
+        if (File.Exists(shipped) && StableLauncher.Install(shipped, stable, host.Pause)) Journal($"Stable launcher installed: {stable}");
+        if (!File.Exists(stable))
+        {
+            Warn($"No stable launcher in this build: the AI clients get the versioned engine {exe}.");
+            return exe;
+        }
+        var answer = host.RunEngine(stable, ["--version"], 30);
+        if (answer.Code != 0 || answer.Output != version) throw new InvalidDataException($"Stable launcher {stable} answers '{answer.Output}', expected {version}.");
+        return stable;
     }
 
     /// <summary>Native host com.nexus.browser_auth: the Chrome extension has the engine (started by Chrome) compute the

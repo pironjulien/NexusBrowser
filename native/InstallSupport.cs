@@ -12,7 +12,8 @@ namespace NexusBrowser.Native;
 /// <summary>
 /// Where NexusBrowser lives on this PC, outside OneDrive: data in ~\.nexus\nexus-browser (token, logs, captures,
 /// exports), immutable engine builds in %LOCALAPPDATA%\NexusBrowser\versions\&lt;fingerprint&gt;, the one in use named by
-/// current.json, the published package (extension folder Chrome loads, plugin, guide) in %LOCALAPPDATA%\NexusBrowser\app.
+/// current.json, the published package (extension folder Chrome loads, plugin, guide) in %LOCALAPPDATA%\NexusBrowser\app,
+/// and the stable launcher the AI clients declare, %LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe.
 /// Every path is a contract read by NexusSystem's maintenance (current.json, versions, app) and by older engines.
 /// </summary>
 internal sealed record InstallLayout(string NativeRoot, string Home)
@@ -21,6 +22,8 @@ internal sealed record InstallLayout(string NativeRoot, string Home)
         new(Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusBrowser"), BridgeSecurity.HomeDir());
 
     public string App => Path.Join(NativeRoot, "app");
+    /// <summary>The stable launcher the AI clients declare (StableLauncher.cs), whatever the engine version.</summary>
+    public string StableExe => Path.Join(NativeRoot, StableLauncher.FileName);
     public string Versions => Path.Join(NativeRoot, "versions");
     public string CurrentFile => Path.Join(NativeRoot, "current.json");
     public string CacheReceipt => Path.Join(NativeRoot, "release-cache.json");

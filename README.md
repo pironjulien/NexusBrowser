@@ -241,6 +241,7 @@ the extension before creating the tab. Read tools and idle heartbeats leave a cl
 | --- | --- |
 | [`extension/`](extension) | Chrome MV3 extension "NexusBrowser": CDP actions, locators, network, dialogs, cross-origin iframes, exports, tab ownership |
 | [`native/`](native) | The engine, `NexusBrowser.exe` (C#, .NET 11): native host `com.nexus.browser_auth` (`--auth-host`), local bridge (`--bridge`: WebSocket 9224 for the extension, HTTP 9225 for the agents), the 49 MCP tools over stdio (`--mcp`) or as the shared HTTP daemon (`--http 16182`), client registration (`--register`), extension check (`--refresh-extension`), stdio relay to the shared daemon for the Antigravity Marketplace plugin (`--stdio-relay`); shared policy and page probes in `native/resources/` |
+| [`launcher/`](launcher) | The stable launcher `%LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe` the AI clients declare (Native AOT, a few lines): runs the engine `current.json` names, same arguments, streams and exit code |
 | [`plugin/`](plugin) | Plugin with the skill (`plugin/skills`) and the Antigravity plugin (`plugin/antigravity`, whose `scripts/start.cmd` runs the installed engine with `--stdio-relay`); `install.ps1` copies the skill into that plugin only |
 | [`tests/`](tests) | Engine tests (xUnit v3, `dotnet test`), extension tests (`node --test`), the clean-Windows install check |
 | [`tsconfig.json`](tsconfig.json), [`types/`](types), [`package.json`](package.json) | Type check of the extension's service worker (`tsc`, Chrome and DevTools Protocol types, versions locked in `package-lock.json`), run by `test.ps1`; development only, nothing ships |
@@ -451,7 +452,11 @@ pwsh -NoProfile -File install.ps1
   reaches Chrome.
 - `install.ps1 -Register` (what the one-line installer runs) declares the server over stdio to Claude Code, Claude
   Desktop and Codex, and as a `nexus-browser` plugin to Antigravity, when found (`NexusBrowser.exe --register`), with
-  `NEXUS_BROWSER_AGENT` set to the client's name (its tab group). Where the shared MCP daemon token is present,
+  `NEXUS_BROWSER_AGENT` set to the client's name (its tab group). Every entry names the stable launcher
+  `%LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe` ([`launcher/`](launcher)), never a `versions\` folder: it runs the
+  engine `current.json` names, with the client's arguments and standard streams, and ends it when the client stops
+  it, so an update or a copied client configuration never leaves an entry pointing to a removed build. An entry an
+  earlier version wrote with a `versions\` path moves to the launcher at the next update. Where the shared MCP daemon token is present,
   Antigravity's plugin (server and skill) points to the shared HTTP daemon (`NexusBrowser.exe --http 16182`) with
   `?agent=antigravity`; without that token the installer warns and skips the daemon. Without `-Register` nothing new
   is declared: the clients already declared follow the new engine, the bridge, native host and task are still

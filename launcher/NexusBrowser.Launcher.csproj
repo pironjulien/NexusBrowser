@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stable entry point %LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe (EngineLauncher.cs): the path every AI client
+       declares, whatever the engine version. Release: Native AOT, one small file with no .NET runtime to load, so the
+       installer can swap it while MCP hosts keep an older copy running. Development builds (scripts\build-native.ps1
+       without -Runtime): a framework-dependent single file, no C++ linker needed. -->
+  <PropertyGroup>
+    <!-- A Windows program, like the engine: started by an AI app without a console, it never opens a window. -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>NexusBrowser</AssemblyName>
+    <RootNamespace>NexusBrowser.Launcher</RootNamespace>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+    <!-- Both release architectures in the restore graph, so packages.lock.json covers the release publishes. -->
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <!-- The two packages below are pinned on purpose (see there): their "delete explicit reference" notice is answered. -->
+    <SuppressGenerateILCompilerExplicitPackageReferenceWarning>true</SuppressGenerateILCompilerExplicitPackageReferenceWarning>
+    <SuppressILLinkExplicitPackageReferenceWarning>true</SuppressILLinkExplicitPackageReferenceWarning>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The AOT compiler and the trimmer, pinned like the engine's (packages.lock.json, Dependabot). -->
+    <PackageReference Include="Microsoft.DotNet.ILCompiler" Version="11.0.1" />
+    <PackageReference Include="Microsoft.NET.ILLink.Tasks" Version="11.0.1" />
+  </ItemGroup>
+</Project>
