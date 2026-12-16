@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.18] - 2026-12-16
+
+### Fixed
+- NexusSystem's automatic update now moves Claude Desktop's entry to the stable launcher too. The maintenance only
+  lists the AI apps it maintains (`NEXUS_PACK_TARGETS`), never Claude Desktop, so 2.40.17 left that entry on a
+  `versions\` path. That list is also why Claude Desktop's entry was never refreshed before. With `--update-only`, an
+  app outside the list now gets one change: an exact entry of the installer that names a versioned engine moves to
+  the launcher. A route of your own and an app the installer never declared stay untouched.
+
 ## [2.40.17] - 2026-12-16
 
 ### Fixed
@@ -2564,7 +2573,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...HEAD
+[2.40.18]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...v2.40.18
 [2.40.17]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...v2.40.17
 [2.40.16]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...v2.40.16
 [2.40.15]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...v2.40.15

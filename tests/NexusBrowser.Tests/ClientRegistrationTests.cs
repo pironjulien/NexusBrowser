@@ -615,6 +615,49 @@ public sealed class ClientRegistrationTests : IDisposable
         Assert.DoesNotContain("mcp_servers.nexus-browser", File.ReadAllText(CodexConfig));
     }
 
+    /// <summary>The cause behind 16/12/2026: NexusSystem maintenance runs the update with NEXUS_PACK_TARGETS set to
+    /// the apps it maintains, never Claude Desktop, so its entry was never refreshed and kept naming a build the update
+    /// removed. Outside that list, an update-only pass moves an exact entry of this installer to the stable launcher and
+    /// touches nothing else.</summary>
+    [Fact]
+    public void UpdateOnlyMovesAnEntryOutsideTheMaintainedAppsToTheStableLauncherOnly()
+    {
+        string old = Path.Join(Local, "NexusBrowser", "versions", "d83ae119053624dc", "NexusBrowser.exe");
+        string stable = Path.Join(Local, "NexusBrowser", "NexusBrowser.exe");
+        string data = Path.Join(Local, "Claude-Data", "anthropicpbc.claude_abc"), classic = Path.Join(Roaming, "Claude");
+        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(classic);
+        string desktop = Path.Join(data, "claude_desktop_config.json"), custom = Path.Join(classic, "claude_desktop_config.json");
+        File.WriteAllText(desktop, new JsonObject { ["mcpServers"] = new JsonObject { ["nexus-browser"] = Entry("Claude", old) } }.ToJsonString());
+        var mine = Entry("Claude", old); mine["args"]!.AsArray().Add("--verbose");
+        string customText = new JsonObject { ["mcpServers"] = new JsonObject { ["nexus-browser"] = mine } }.ToJsonString();
+        File.WriteAllText(custom, customText);
+
+        // Without the launcher as target (an older payload restored): nothing to move to, nothing written.
+        using var output = new StringWriter();
+        string before = File.ReadAllText(desktop);
+        Assert.Equal(0, ClientRegistration.Register(Context(old), "claude-code,codex,antigravity", true, output, updateOnly: true));
+        Assert.Equal(before, File.ReadAllText(desktop));
+        Assert.Contains("Claude Desktop=skipped", output.ToString());
+
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, ClientRegistration.Register(Context(stable), "claude-code,codex,antigravity", true, output, updateOnly: true));
+        AssertJson(Entry("Claude", stable), ReadJson(desktop)!["mcpServers"]!["nexus-browser"]);
+        Assert.Equal(customText, File.ReadAllText(custom));  // a route of the user's: never touched
+        Assert.Contains($"Claude Desktop: declared in {desktop} (moved to the stable launcher)", output.ToString());
+        Assert.Contains("Claude Desktop=declared", output.ToString());
+
+        // Moved once: the next maintenance leaves it alone.
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, ClientRegistration.Register(Context(stable), "claude-code,codex,antigravity", true, output, updateOnly: true));
+        Assert.Contains("Claude Desktop=skipped", output.ToString());
+
+        // Outside the list on an ordinary install (not update-only), nothing at all.
+        File.WriteAllText(desktop, before);
+        Assert.Equal(0, ClientRegistration.Register(Context(stable), "codex", true, output));
+        Assert.Equal(before, File.ReadAllText(desktop));
+    }
+
     [Fact]
     public void UpdateOnlyPreservesAnActiveAntigravityDaemonRouteAndDisabledPluginChoice()
     {

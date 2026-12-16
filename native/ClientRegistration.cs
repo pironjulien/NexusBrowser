@@ -24,7 +24,8 @@ internal partial class BrowserJsonContext : System.Text.Json.Serialization.JsonS
 /// ours (this engine, or the former Python server mcp_server.py) is replaced in place; an entry the user wrote
 /// differently, or a nexus-browser plugin providing another server, is left alone. Each file is written atomically after
 /// a backup. Prints one line per client, and with NEXUS_PACK=1 a last "NEXUS_PACK_RESULT ..." line for the Nexus pack.
-/// NEXUS_PACK_TARGETS (the pack's -Only / -Skip): only these AI apps are configured.
+/// NEXUS_PACK_TARGETS (the pack's -Only / -Skip): only these AI apps are configured. With --update-only, an app outside
+/// that list only has an exact entry of this installer naming a versioned engine moved to the stable launcher.
 /// </summary>
 public static partial class ClientRegistration
 {
@@ -385,17 +386,19 @@ public static partial class ClientRegistration
         var results = new List<(string Client, string? Result)>();
         foreach (var (client, declare) in new (string, Func<Context, string?>)[] { ("Claude Code", ClaudeCode), ("Codex", Codex), ("Antigravity", Antigravity) })
         {
-            if (scope is not null && !scope.Contains(client)) { results.Add((client, Skipped)); continue; }
-            try { results.Add((client, updateOnly ? UpdateExisting(c, client) : declare(c))); }
+            bool outside = scope is not null && !scope.Contains(client);
+            if (outside && !updateOnly) { results.Add((client, Skipped)); continue; }
+            try { results.Add((client, outside ? MoveToLauncher(c, client) ?? Skipped : updateOnly ? UpdateExisting(c, client) : declare(c))); }
             catch (Exception error) when (error is IOException or JsonException or InvalidDataException or UnauthorizedAccessException)
             { results.Add((client, $"failed: {error.Message}")); }
         }
         try
         {
-            if (scope is not null && !scope.Contains("Claude Desktop")) results.Add(("Claude Desktop", Skipped));
+            bool outside = scope is not null && !scope.Contains("Claude Desktop");
+            if (outside && !updateOnly) results.Add(("Claude Desktop", Skipped));
             else
             {
-                var desktops = updateOnly ? UpdateExistingDesktops(c) : ClaudeDesktop(c);
+                var desktops = outside ? MoveDesktopsToLauncher(c) : updateOnly ? UpdateExistingDesktops(c) : ClaudeDesktop(c);
                 for (int i = 0; i < desktops.Count; i++) results.Add(("Claude Desktop" + (i > 0 ? $" ({i + 1})" : ""), desktops[i]));
             }
         }
