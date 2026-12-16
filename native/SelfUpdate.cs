@@ -10,7 +10,8 @@ using System.Text.RegularExpressions;
 namespace NexusBrowser.Native;
 
 /// <summary>
-/// --self-update, what the task "NexusBrowser Update" runs (the bridge starts it on POST /api/update). NexusSystem owns
+/// --self-update, what the task "NexusBrowser Update" runs (the bridge starts it on POST /api/update; the task exists only
+/// where NexusSystem maintenance does not, see <see cref="NexusSystemOwnsUpdates"/>). NexusSystem owns
 /// periodic maintenance: when its maintenance is installed, that runs. Otherwise the latest release package of this
 /// PC's architecture is downloaded, checked against the release's SHA256SUMS.txt (and its build provenance when the
 /// GitHub CLI is signed in), unpacked, and the NEW package's own engine installs it (--install --switch --update-only):
@@ -37,6 +38,12 @@ internal static partial class SelfUpdate
         string root = Path.Join(home, ".nexus", "nexussystem", "maintenance");
         return File.Exists(Path.Join(root, "NexusMaintenance.exe")) ? "engine" : File.Exists(Path.Join(root, "get-nexus.ps1")) ? "worker" : "standalone";
     }
+
+    /// <summary>NexusSystem updates this product: its maintenance is installed (engine or older worker) and its task
+    /// exists, the one the bridge's POST /api/update and --self-update hand over to. Then the task "NexusBrowser Update"
+    /// would be a second updater doing nothing: the installer neither creates nor keeps it.</summary>
+    internal static bool NexusSystemOwnsUpdates(string home, ITaskStore tasks) =>
+        Route(home) != "standalone" && tasks.State(CentralTask) != "Absent";
 
     public static int Run(TextWriter output)
     {

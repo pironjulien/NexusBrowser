@@ -1838,12 +1838,9 @@ public sealed class BridgeServer : IAsyncDisposable
             status["state"] = "updating"; status["message"] = $"Updating to {latest}..."; WriteUpdateStatus(status);
             try
             {
-                var start = new ProcessStartInfo("schtasks.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                foreach (var part in new[] { "/Run", "/TN", UpdateTaskName }) start.ArgumentList.Add(part);
-                using var process = Process.Start(start) ?? throw new IOException("Update task not started");
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                await process.WaitForExitAsync(timeout.Token);
-                if (process.ExitCode != 0) throw new IOException($"Task scheduler refused the update (exit {process.ExitCode})");
+                // Absent where NexusSystem maintenance owned the updates (the installer removes it there) and was removed since.
+                if (!await RunUpdateTaskAsync(UpdateTaskName, queryFirst: true, ct))
+                    throw new IOException($"task '{UpdateTaskName}' is absent; install NexusSystem or run the latest release's get.ps1 again");
                 return (202, status);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -526,6 +526,30 @@ public sealed class InstallerTests : IDisposable
         Assert.DoesNotContain(_host.Calls, c => c.Exe == cache);
     }
 
+    [Theory]
+    [InlineData("NexusMaintenance.exe", true, false)]
+    [InlineData("get-nexus.ps1", true, false)]
+    [InlineData("NexusMaintenance.exe", false, true)]  // maintenance files without its task: nothing would update NexusBrowser
+    [InlineData(null, true, true)]
+    public void TheUpdateTaskExistsOnlyWhereNexusSystemMaintenanceDoesNot(string? maintenanceFile, bool centralTask, bool expected)
+    {
+        // A PC updated before: its "NexusBrowser Update" task is there. NexusSystem's maintenance hands both POST
+        // /api/update and --self-update over to its own task, so a second updater is removed, never created again.
+        string package = Package("2.36.0");
+        Assert.Equal(0, Make().Switch(package, From(package, Options()), null, sandbox: false));
+        Assert.NotNull(_host.FakeTasks.Xml(TaskNames.Update));
+        string maintenance = Directory.CreateDirectory(Path.Join(_layout.Home, ".nexus", "nexussystem", "maintenance")).FullName;
+        Assert.StartsWith(_dir.Path, maintenance, StringComparison.OrdinalIgnoreCase);
+        if (maintenanceFile is not null) File.WriteAllText(Path.Join(maintenance, maintenanceFile), "");
+        if (centralTask) _host.FakeTasks.Register(SelfUpdate.CentralTask, _host.FakeTasks.Xml(TaskNames.Bridge)!);
+
+        string next = Package("2.36.1");
+        Assert.Equal(0, Make().Switch(next, From(next, Options(updateOnly: true)), null, sandbox: false));
+        Assert.Equal(expected, _host.FakeTasks.Xml(TaskNames.Update) is not null);
+        Assert.Equal(!expected, (File.Exists(_layout.Journal) ? File.ReadAllText(_layout.Journal) : "").Contains($"Task '{TaskNames.Update}' removed: NexusSystem maintenance updates NexusBrowser.", StringComparison.Ordinal));
+        Assert.Equal(!expected, SelfUpdate.NexusSystemOwnsUpdates(_layout.Home, _host.FakeTasks));
+    }
+
     [Fact]
     public void ADevelopmentInstallOnlyRefreshesWhatIsInstalled()
     {

@@ -154,7 +154,7 @@ internal sealed class WindowsInstallHost : IInstallHost, IDisposable
 ///    %LOCALAPPDATA%\NexusBrowser\versions\&lt;fingerprint&gt;, never written again, named by current.json;
 ///  - native host com.nexus.browser_auth declared to Chrome (real HKCU, out of the package under the Claude app);
 ///  - task "NexusBrowser Bridge" without trigger (the bridge starts on demand), task "NexusBrowser Update" (public
-///    install) that runs this engine's --self-update;
+///    install without NexusSystem maintenance, removed where it is installed) that runs this engine's --self-update;
 ///  - shared MCP daemon (127.0.0.1:16182, bearer token): on a Nexus workstation declared to the daemon supervisor,
 ///    else (public install) task "NexusBrowser MCP" at logon with the user token NEXUS_MCP_TOKEN;
 ///  - AI clients: public install, the clients found get the server; any other pass refreshes only what is installed;
@@ -477,11 +477,20 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             host.UserId, RestartCount: 3, StartWhenAvailable: true)));
         Say($"Task '{names.Bridge}' -> {exe}");
 
-        // --- 5. Update task (public install only): the bridge starts it on POST /api/update; it runs --self-update of
-        //     THIS controller's build (installed in versions like any build), never an updater of a restored older
-        //     payload. A clone updates through git.
+        // --- 5. Update task (public install without NexusSystem maintenance only): the bridge starts it on POST
+        //     /api/update; it runs --self-update of THIS controller's build (installed in versions like any build), never
+        //     an updater of a restored older payload. A clone updates through git. Where NexusSystem maintenance and its
+        //     task are installed, both hand over to it: this task would be a second updater, so it is removed.
         string? updaterFolder = null;
-        if (isPublic)
+        if (SelfUpdate.NexusSystemOwnsUpdates(layout.Home, tasks))
+        {
+            if (tasks.Xml(names.Update) is not null)
+            {
+                tasks.Delete(names.Update);
+                Journal($"Task '{names.Update}' removed: NexusSystem maintenance updates NexusBrowser.");
+            }
+        }
+        else if (isPublic)
         {
             var updater = EngineBuilds.Install(Path.GetDirectoryName(controlExe)!, layout.Versions);
             updaterFolder = updater.Directory;

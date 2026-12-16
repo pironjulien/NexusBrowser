@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.40.16] - 2026-12-16
+
+### Changed
+- No more "NexusBrowser Update" task where NexusSystem maintenance is installed: the bridge's `POST /api/update` and
+  `--self-update` already hand over to NexusSystem's own task, so this one only doubled it. The installer removes it
+  there and creates it only on a public install without NexusSystem. Chrome keeps updating the extension from the
+  Chrome Web Store. Without that task and without NexusSystem, `POST /api/update` says how to update instead of a
+  bare task-scheduler error.
+
 ## [2.40.15] - 2026-12-14
 
 ### Changed
@@ -2539,7 +2548,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...HEAD
+[2.40.16]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...v2.40.16
 [2.40.15]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.14...v2.40.15
 [2.40.14]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.13...v2.40.14
 [2.40.13]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.12...v2.40.13

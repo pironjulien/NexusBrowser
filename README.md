@@ -153,10 +153,12 @@ them.
 
 The bridge can also update a public install itself (the contract shared by the Nexus products): it writes
 `~\.nexus\status\browser.json` (`version`, `latest` read from the `releases/latest` redirect at most once a day,
-`state`, `message`), `GET /api/update` returns it and `POST /api/update` (bridge token) starts the "NexusBrowser
-Update" task, which runs the installed engine (`NexusBrowser.exe --self-update`: NexusSystem's maintenance when it is
-installed, else the latest release, checked, installed by its own engine) outside the bridge (the current version is kept;
-deferred while an agent works in Chrome). A clone updates with git instead.
+`state`, `message`), `GET /api/update` returns it and `POST /api/update` (bridge token) hands over to NexusSystem's
+maintenance task when it is installed. Without NexusSystem, it starts the "NexusBrowser Update" task, which runs the
+installed engine (`NexusBrowser.exe --self-update`: the latest release, checked, installed by its own engine) outside
+the bridge (the current version is kept; deferred while an agent works in Chrome). That task exists only on a public
+install without NexusSystem maintenance: where NexusSystem is installed, the installer removes it. The extension
+itself is updated by Chrome from the Chrome Web Store. A clone updates with git instead.
 
 Automatic maintenance is owned by NexusSystem (`get-nexus.ps1 -Maintain`), not by a second product timer. It calls
 `get.ps1 -UpdateOnly` on an already installed release: no new AI app is configured and disabled or custom routes stay
@@ -394,7 +396,7 @@ its model provider under its own privacy policy.
   delete them: delete the `browser` folder (or single month files) at any time. `browser_logs(scope="tool")` lets
   the AI read these logs itself (its own journal, `bridge.log`, `engine.log`, `install.log`) to find a failure.
 - **Removing it**: remove the extension from Chrome, delete the scheduled tasks `NexusBrowser Bridge`,
-  `NexusBrowser MCP` and `NexusBrowser Update` (`Nexus Browser ...` before 2.35.12; both at once:
+  `NexusBrowser MCP` and `NexusBrowser Update` when present (`Nexus Browser ...` before 2.35.12; both at once:
   `Get-ScheduledTask -TaskName 'Nexus*Browser *' | Unregister-ScheduledTask`) and the
   registry key `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.nexus.browser_auth`, then delete
   `~/.nexus/nexus-browser/` and `~/.nexus/journal/browser/` (and `%LOCALAPPDATA%\NexusBrowser\` after
@@ -441,7 +443,9 @@ pwsh -NoProfile -File install.ps1
   `%LOCALAPPDATA%\NexusBrowser\versions\`; token, logs, screenshots and exports live in `~\.nexus\nexus-browser`;
   the per-call journal lives in `~\.nexus\journal\browser\` (see [Privacy](#-privacy)).
 - Scheduled task `NexusBrowser Bridge` with **no trigger**: the bridge starts on demand (first agent call,
-  `schtasks /Run`). Installs before 2.35.12 named the tasks `Nexus Browser ...`: the installer renames them, keeping
+  `schtasks /Run`). A task rather than a child process: the bridge must outlive whoever asked for it (an AI app's
+  stdio server, Chrome's native host, both closed or killed with their process tree) and run outside a packaged
+  (MSIX) AI app, whose virtualized AppData and registry the bridge must never see. Installs before 2.35.12 named the tasks `Nexus Browser ...`: the installer renames them, keeping
   their settings and disabled state, and never starts a second bridge or daemon beside one still running.
 - Native host `com.nexus.browser_auth` declared to Chrome (HKCU): it computes the extension's proofs, the token never
   reaches Chrome.
