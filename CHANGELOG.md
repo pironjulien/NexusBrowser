@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.41.1] - 2026-12-17
+
+### Fixed
+- The changes of 2.41.0 now reach Chrome: 2.41.0 changed the extension without raising its own version
+  (`extension/manifest.json`, 2.40.16), so Chrome kept the previous extension, without the `unsaved` check or the
+  reuse of the user's tab. The extension is 2.41.1. A test now fails when the extension differs from the release its
+  manifest names.
+
 ## [2.41.0] - 2026-12-17
 
 ### Fixed
@@ -2592,7 +2600,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...HEAD
+[2.41.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...v2.41.1
 [2.41.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...v2.41.0
 [2.40.18]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...v2.40.18
 [2.40.17]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...v2.40.17

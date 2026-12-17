@@ -6850,3 +6850,19 @@ test('site déjà ouvert par Julien (connexion faite à la demande de l\'agent) 
     assert.deepEqual(removed, []);
     assert.equal(h.owners()[7], undefined);
 });
+
+// 2.41.0 a changé background.js sans relever extension/manifest.json : Chrome gardait l'extension 2.40.16, sans le
+// relevé des changements non enregistrés ni la reprise de l'onglet de Julien. La version de l'extension est celle du
+// produit qui l'a changée en dernier (v2.40.16) : l'extension doit être identique à ce qu'elle était à cette version.
+test('extension changée : sa version (extension/manifest.json) relevée, jamais celle d\'une version déjà publiée', (t) => {
+    const {execFileSync} = require('node:child_process');
+    const root = path.join(__dirname, '..');
+    const git = (...args) => execFileSync('git', args, {cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
+    const version = JSON.parse(fs.readFileSync(path.join(root, 'extension/manifest.json'), 'utf8')).version;
+    try { git('rev-parse', '--verify', '--quiet', 'refs/tags/v2.40.16'); } catch (_) { return t.skip('release tags not fetched (shallow clone)'); }
+    let tagged = true;
+    try { git('rev-parse', '--verify', '--quiet', `refs/tags/v${version}`); } catch (_) { tagged = false; }
+    if (!tagged) return;  // nouvelle version de l'extension, pas encore publiée
+    const changed = git('diff', '--name-only', `v${version}`, '--', 'extension').split('\n').filter(Boolean);
+    assert.deepEqual(changed, [], `extension/ changed since v${version}, the version its manifest still names: raise extension/manifest.json to the new product version`);
+});
