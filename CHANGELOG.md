@@ -5,6 +5,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.41.0] - 2026-12-17
+
+### Fixed
+- A click that a site has not saved yet is no longer reported as plainly done. Gmail keeps a star, a deletion or an
+  archive on hold before sending it to its server: 3 seconds to more than a minute in a background tab, measured on
+  17/12/2026. A reload or a closed tab in between loses it, while the click had answered "success" (five Gmail
+  accounts, cleaned up by an agent, came back). After a click, a key or a drag, the answer now says `unsaved`, with
+  the page's own warning, when the page holds a change it had not before. The check asks the page the question
+  Chrome asks before closing it (`beforeunload`), without leaving it. `browser_wait_for(saved=True)` waits until the
+  page has nothing left to send. A page already holding changes before the gesture, such as a form being filled,
+  adds nothing.
+
+### Changed
+- `browser_new_tab` takes over the user's own tab when the site is already open there, with the same origin and the
+  same account (`/u/1/`, `authuser`). This is the usual case after an agent asked the user to sign in: a new tab
+  was a stranger to some sites (sign-in again, bot checks). The tab stays where it is, with its page and session, and
+  joins nothing (`reused_user_tab`). `browser_close_tab` hands a user's tab back instead of closing it (`handed_back`),
+  for adopted tabs too. `reuse=False` always opens a new tab. A tab another agent holds is never taken.
+
 ## [2.40.18] - 2026-12-16
 
 ### Fixed
@@ -2573,7 +2592,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...HEAD
+[2.41.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...v2.41.0
 [2.40.18]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...v2.40.18
 [2.40.17]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.16...v2.40.17
 [2.40.16]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.15...v2.40.16

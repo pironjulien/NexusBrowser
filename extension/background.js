@@ -1201,6 +1201,10 @@ async function handleCommand(req) {
     const busyAgent = client && (tabId !== null || action === "create_tab") ? client.agent : null;
     if (busyAgent) busyStart(busyAgent);
     const errorMark = tabId !== null && GESTURE_ACTIONS.has(action) ? pageErrorMark(tabId) : null;
+    // Changement que la page n'a pas encore enregistré sur son serveur : relevé seulement s'il naît de ce geste (une
+    // page déjà « non enregistrée » avant lui, un formulaire en cours, ne dit rien de plus).
+    const saveWatch = tabId !== null && SAVE_WATCHED_ACTIONS.has(action);
+    const unsavedBefore = saveWatch ? await unsavedChanges(tabId) : null;
     let result;
     try {
         result = await routeCommand({ action, params }, client);
@@ -1230,7 +1234,75 @@ async function handleCommand(req) {
         await flushPageEvents(visible);
         result = annotatePageErrors(result, pageErrorsSince(visible, errorMark));
     }
+    if (saveWatch && visible !== null && !unsavedBefore) result = await annotateUnsaved(result, visible);
     return annotatePendingDialogs(result, visible);
+}
+
+// Gestes après lesquels la page peut garder un changement à envoyer à son serveur (Gmail : étoile, corbeille,
+// archivage). Les saisies de champ en sont exclues : un formulaire rempli n'est « enregistré » qu'à son envoi.
+const SAVE_WATCHED_ACTIONS = new Set(["click", "press_key", "drag_and_drop"]);
+const UNSAVED_PROBE_MS = 1000;
+const UNSAVED_MESSAGE_CHARS = 200;
+const SAVED_POLL_MS = 250;
+/**
+ * La page a-t-elle des changements pas encore enregistrés ? Même question que Chrome à la fermeture : un
+ * BeforeUnloadEvent envoyé à ses écouteurs, sans quitter la page. Gmail y répond tant qu'une requête au serveur attend
+ * (mesuré le 17/12/2026 : « Des demandes au serveur sont en instance de traitement… », puis rien une fois envoyée).
+ * Sans ce relevé, un clic disait « réussi » alors que Gmail retenait la suppression de 3 s à plus d'une minute dans un
+ * onglet de fond, et un rechargement ou une fermeture la perdait (cinq comptes Gmail, AGY, 17/12/2026).
+ */
+const UNSAVED_PROBE = "(() => { try { const e = document.createEvent('BeforeUnloadEvent'); e.initEvent('beforeunload', false, true); " +
+    "window.dispatchEvent(e); const v = e.returnValue; if (typeof v === 'string' && v) return v; " +
+    "return e.defaultPrevented || v === false ? '' : null; } catch (_) { return null; } })()";
+
+/** Texte que la page donne pour ses changements non enregistrés ("" sans texte), null s'il n'y en a aucun. */
+async function unsavedChanges(tabId) {
+    if (!attachedDebuggers.has(tabId) || pendingDialogs.has(tabId)) return null;
+    try {
+        // Monde isolé, comme toute lecture : l'événement atteint quand même les écouteurs de la page (DOM partagé) et
+        // returnValue est un attribut de l'événement, lu tel que la page l'a posé (vérifié sur Gmail le 17/12/2026).
+        const target = { tabId };
+        const contextId = await rootContextId(rootOf(target));
+        const call = chrome.debugger.sendCommand(target, "Runtime.evaluate", { expression: UNSAVED_PROBE, returnByValue: true, contextId });
+        call.catch(() => {});
+        const value = (await withTimeout(call, UNSAVED_PROBE_MS, "unsaved changes not read"))?.result?.value;
+        if (typeof value !== "string") return null;
+        const text = maskLogText(value.trim());
+        return text.length > UNSAVED_MESSAGE_CHARS ? `${text.slice(0, UNSAVED_MESSAGE_CHARS)}…` : text;
+    } catch (error) {
+        swallowed("unsaved changes probe", error);
+        return null;
+    }
+}
+
+/** Réponse d'un geste après lequel la page dit avoir des changements non enregistrés : champ unsaved et la conduite à tenir. */
+async function annotateUnsaved(result, tabId) {
+    if (!result?.data || typeof result.data !== "object" || Array.isArray(result.data) || result.data.dialogOpened) return result;
+    const pending = await unsavedChanges(tabId);
+    if (pending === null) return result;
+    return { ...result, data: { ...result.data, unsaved: pending || true, unsaved_note:
+        "The page reports a change not saved on its server yet: it may exist only on screen. Before saying it is done, " +
+        "closing or reloading the tab, wait for it with browser_wait_for(saved=True)." } };
+}
+
+/** Attend que la page n'ait plus de changement non enregistré (browser_wait_for saved=True). */
+async function waitSaved(params = {}) {
+    const tabId = await resolveTargetTab(params);
+    const target = await ensureDebugger(tabId);
+    // La page rend et s'exécute comme un onglet visible pendant l'attente.
+    await ensureFocusEmulation(target);
+    const timeoutMs = Math.max(0, Math.min(50000, parseInt(params.timeoutMs, 10) || 10000));
+    const start = Date.now();
+    let pending = await unsavedChanges(tabId);
+    while (pending !== null && Date.now() - start + SAVED_POLL_MS <= timeoutMs) {
+        if (pendingDialogs.has(tabId)) break;
+        await sleepMs(SAVED_POLL_MS);
+        pending = await unsavedChanges(tabId);
+    }
+    const elapsedMs = Date.now() - start;
+    if (pending === null) return { data: { saved: true, elapsed_ms: elapsedMs } };
+    return { error: `Timeout after ${timeoutMs} ms: the page still reports changes not saved on its server` +
+        `${pending ? ` ("${pending}")` : ""}. Do not reload or close the tab: they would be lost.` };
 }
 
 // Gestes : commandes qui agissent sur la page. Les erreurs non interceptées qu'elle lève pendant l'une d'elles sont
@@ -1544,6 +1616,9 @@ async function routeCommand(req, client = null) {
 
             case "find":
                 return await findElements(params);
+
+            case "wait_saved":
+                return await waitSaved(params);
 
             case "network_requests":
                 return await getNetworkRequests(params);
@@ -4454,8 +4529,50 @@ async function tabOfNewWindow(win) {
     return tab;
 }
 
+/** Sélecteur de compte d'une adresse Google et semblables (/u/1/, authuser=1) : "0" par défaut. */
+function accountSelector(parsed) {
+    const inPath = /\/u\/(\d+)(?:\/|$)/.exec(parsed.pathname);
+    return inPath ? inPath[1] : (parsed.searchParams.get("authuser") || "0");
+}
+
+/**
+ * Onglet de l'utilisateur déjà ouvert sur le site demandé (même origine, même compte), libre de tout agent : celui où
+ * il vient de se connecter quand l'agent le lui a demandé. Le plus récemment utilisé ; null s'il n'y en a pas.
+ */
+async function userTabForSite(url) {
+    let wanted;
+    try { wanted = new URL(url); } catch (_) { return null; }
+    if (wanted.protocol !== "https:" && wanted.protocol !== "http:") return null;
+    let tabs = [];
+    try { tabs = await chrome.tabs.query({}); } catch (error) { swallowed("tabs for reuse", error); return null; }
+    const candidates = tabs.filter(tab => {
+        if (!Number.isInteger(tab.id) || tabOwners.has(tab.id) || tab.incognito || isProtectedUrl(tab.url)) return false;
+        try {
+            const seen = new URL(tab.url || tab.pendingUrl || "");
+            return seen.origin === wanted.origin && accountSelector(seen) === accountSelector(wanted);
+        } catch (_) { return false; }
+    });
+    candidates.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    return candidates[0] || null;
+}
+
 async function createTab(params, client = null) {
     const url = checkNavigableUrl(params.url || "about:blank");
+    // Site déjà ouvert par l'utilisateur (il s'y est connecté à la demande de l'agent) : son onglet est repris tel quel,
+    // à sa place et en arrière-plan, au lieu d'un nouvel onglet que le site traite en visiteur inconnu (connexion à
+    // refaire, contrôle anti-robot). reuse=false : toujours un nouvel onglet.
+    if (params.reuse !== false && validClient(client)) {
+        const mine = await userTabForSite(url);
+        if (mine) {
+            const restore = Number.isInteger(mine.index)
+                ? { windowId: mine.windowId, index: mine.index, groupId: Number.isInteger(mine.groupId) ? mine.groupId : -1 } : null;
+            await rememberTabOwner(mine.id, client, "adopted", restore ? { restore } : {});
+            return { data: { ...newTabFields({ ...mine, url: maskUrl(mine.url || "") }), adopted: true, reused_user_tab: true,
+                owner: client.agent, note: "The user's own tab on this site was taken over as it is (their session, the page " +
+                "they left it on); it stays where it is. browser_navigate moves it if needed; browser_close_tab hands it back " +
+                "without closing it. reuse=False opens a new tab instead." } };
+        }
+    }
     let active = false;
     if (params.active === true) {
         active = true;
@@ -4626,6 +4743,12 @@ async function releaseTab(params = {}) {
 
 async function closeTab(params = {}) {
     const tabId = await resolveTargetTab(params);
+    // Onglet de l'utilisateur (adopté, ou repris par browser_new_tab) : rendu, jamais fermé.
+    if (tabOwners.get(tabId)?.adopted) {
+        const released = await releaseTab(params);
+        if (released?.data) return { data: { ...released.data, success: true, closedTabId: null, handed_back: true } };
+        return released;
+    }
     // Une boîte ouverte (ou le beforeunload qu'ouvre la fermeture) bloque chrome.tabs.remove jusqu'au délai du pont
     // (20 s, vu sur x.com le 03/11) : signalée aussitôt, sans l'accepter.
     const open = pendingDialogs.get(tabId);

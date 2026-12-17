@@ -15,8 +15,12 @@ Do not create a question card just to report progress.
 
 ## One tab per agent session
 - Always start with `browser_new_tab(url)` and keep the returned `id`: every page command needs `tab_id`.
-- Commands on any other tab are refused (the user's tabs, other agents' tabs). To act on one of the user's tabs, only
-  when they asked: `browser_adopt_tab(tab_id, user_asked=True)`, then `browser_release_tab(tab_id)` at the end.
+- Commands on any other tab are refused (the user's tabs, other agents' tabs), with one exception: when the user
+  already has the site open (same origin and account, for instance after you asked them to sign in and they said it
+  is done), `browser_new_tab(url)` takes over that tab as it is (`reused_user_tab: true`: their session, the page they
+  left it on, left in place), and `browser_close_tab` hands it back without closing it. `reuse=False` always opens a
+  new tab. To act on any other tab of the user's, only when they asked: `browser_adopt_tab(tab_id, user_asked=True)`,
+  then `browser_release_tab(tab_id)` at the end.
 - Tabs your tab opens (`target=_blank` links, popups, sign-in windows) are yours too and stay in the background
   (the tab the user is looking at keeps the foreground): find them with `browser_list_tabs()`, which shows each tab's owner and state; `browser_active_tab()` reads the user's active tab.
   Only your own tabs (opened or adopted) show their full title and URL; the user's and other agents' tabs show their
@@ -76,6 +80,10 @@ Do not create a question card just to report progress.
   zooms on an area to read small text. A view unchanged since the last image sent says `unchanged` and attaches
   nothing (`force=True` resends it). `full_page=True` is always written to a file (refused with `inline=True`).
   `browser_vision_inspect(tab_id, inline=True)` draws numbered markers with their `image_box`.
+- A change that must reach the site's server (Gmail: delete, archive, star; any web app): a click or key after which
+  the page still holds it unsaved answers `unsaved` (the page's own warning). Gmail holds such a change from 3 s to
+  over a minute in a background tab, and a reload or close loses it. Wait with `browser_wait_for(saved=True)` before
+  saying it is done, reloading or closing the tab, then check the result after a reload.
 - Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
   pause; `browser_wait_load` and `browser_wait_network_idle` also exist.
 

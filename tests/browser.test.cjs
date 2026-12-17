@@ -5231,7 +5231,8 @@ test('erreur de page arrivée après la réponse du clic : attendue par un aller
     }});
     const res = await h.run('click', {tabId: 1, selector: 'button'});
     assert.equal(res.data.pageErrors?.errors[0].message, 'Error: tardive');
-    const flush = h.calls.at(-1);
+    // Dernier appel avant le relevé des changements non enregistrés (BeforeUnloadEvent), qui suit la purge.
+    const flush = h.calls.filter(c => !/BeforeUnloadEvent/.test(c.params?.expression || '')).at(-1);
     assert.equal(flush.method, 'Runtime.releaseObjectGroup');
     // Aucun code exécuté dans la page, et aucune méthode refusée aux extensions.
     assert.ok(!h.calls.some(c => UNTRUSTED_REFUSED.has(c.method) || (c.method === 'Runtime.evaluate' && c.params?.expression === '0')));
@@ -5817,8 +5818,9 @@ test('list_tabs / active_tab : URL et titre complets pour ses onglets, domaine s
         query: async (q = {}) => q.active ? tabs.filter(t => t.active) : tabs,
         get: async (id) => tabs.find(t => t.id === id)
     }});
-    await h.run('create_tab', {url: 'https://a.invalid', group: false}, AGENT_A);
-    await h.run('create_tab', {url: 'https://b.invalid', group: false}, AGENT_B);
+    // reuse: false, les onglets 200 et 201 de la liste simulée sont ceux que Chrome crée ici, pas des onglets de Julien.
+    await h.run('create_tab', {url: 'https://a.invalid', group: false, reuse: false}, AGENT_A);
+    await h.run('create_tab', {url: 'https://b.invalid', group: false, reuse: false}, AGENT_B);
     const list = (await h.run('list_tabs', {}, AGENT_A)).data;
     const text = JSON.stringify(list);
     for (const secret of ['SECRET1', 'SECRET2', 'Banque de Julien', 'Page de B', 'secret.pdf', 'f.ico']) assert.ok(!text.includes(secret), secret);
@@ -6761,4 +6763,90 @@ test('2.40.14 glisser à la souris (rien de déplaçable nativement) : pas d\'at
     assert.equal(res.data.html5_fallback, false);
     assert.equal(dp.synthetic, 0);
     assert.ok(Date.now() - start < 400, `waited ${Date.now() - start} ms`);
+});
+
+// Changements non enregistrés (17/12/2026) : Gmail retenait une suppression faite dans un onglet de fond de 3 s à plus
+// d'une minute ; le clic disait « réussi » et un rechargement la perdait (cinq comptes, AGY).
+test('clic après lequel la page garde un changement non enregistré : unsaved et la conduite à tenir', async () => {
+    let pending = null;
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) {
+            assert.notEqual(params.contextId, undefined, 'relevé dans le monde isolé');
+            return {result: {value: pending}};
+        }
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') pending = 'Des demandes au serveur sont en instance de traitement.';
+        return undefined;
+    }});
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(res.data.unsaved, 'Des demandes au serveur sont en instance de traitement.');
+    assert.match(res.data.unsaved_note, /browser_wait_for\(saved=True\)/);
+    // Envoyée : l'attente rend la main dès que la page n'a plus rien en attente.
+    setTimeout(() => { pending = null; }, 300);
+    const saved = await h.run('wait_saved', {tabId: 1, timeoutMs: 5000});
+    assert.equal(saved.data.saved, true);
+    // Toujours en attente à l'échéance : erreur qui dit de ne pas recharger.
+    pending = '';
+    const stuck = await h.run('wait_saved', {tabId: 1, timeoutMs: 600});
+    assert.match(stuck.error, /still reports changes not saved.*Do not reload or close/);
+});
+
+test('page déjà non enregistrée avant le geste (formulaire en cours) : rien d\'ajouté au clic', async () => {
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: 'Formulaire modifié'}};
+        return undefined;
+    }});
+    await h.run('click', {tabId: 1, selector: 'button'});  // débogueur attaché : le relevé d'avant le geste lit la page
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(res.data.unsaved, undefined);
+});
+
+test('relevé des changements non enregistrés : la question que pose Chrome avant de fermer, sans quitter la page', () => {
+    const h = harness();
+    const probe = h.evalInContext('UNSAVED_PROBE');
+    const run = (handler) => vm.runInNewContext(probe, {
+        document: {createEvent: () => ({returnValue: '', defaultPrevented: false, initEvent() {}})},
+        window: {dispatchEvent: (e) => handler(e)}
+    });
+    assert.equal(run(() => {}), null);
+    assert.equal(run(e => { e.returnValue = 'Changements en attente'; }), 'Changements en attente');
+    assert.equal(run(e => { e.defaultPrevented = true; }), '');
+    assert.equal(vm.runInNewContext(probe, {document: {}, window: {}}), null);
+});
+
+test('site déjà ouvert par Julien (connexion faite à la demande de l\'agent) : son onglet repris, rendu sans être fermé', async () => {
+    const removed = [];
+    let next = 300;
+    const tabs = [
+        {id: 7, index: 4, windowId: 10, groupId: -1, active: true, lastAccessed: 5, title: 'OVH', url: 'https://www.ovh.com/manager/#/hub'},
+        {id: 8, index: 5, windowId: 10, groupId: -1, active: false, lastAccessed: 9, title: 'Gmail', url: 'https://mail.google.com/mail/u/0/#inbox'}
+    ];
+    const h = harness({}, {autoOwn: false, tabs: {
+        create: async (p) => ({id: next++, url: p.url, active: false, windowId: 10}),
+        query: async () => tabs,
+        get: async (id) => tabs.find(t => t.id === id) || {id, url: 'https://example.invalid', windowId: 10},
+        remove: async (id) => { removed.push(id); },
+        group: async () => 101, ungroup: async () => {}, move: async () => {}
+    }});
+    const reused = await h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, AGENT_A);
+    assert.equal(reused.data.id, 7);
+    assert.equal(reused.data.reused_user_tab, true);
+    assert.equal(h.owners()[7].adopted, true);
+    // Autre compte Google (/u/1/) : jamais l'onglet du compte 0.
+    const other = await h.run('create_tab', {url: 'https://mail.google.com/mail/u/1/#inbox', group: false}, AGENT_A);
+    assert.equal(other.data.reused_user_tab, undefined);
+    assert.equal(other.data.id, 300);
+    // reuse: false : toujours un nouvel onglet.
+    const fresh = await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/', group: false, reuse: false}, AGENT_A);
+    assert.equal(fresh.data.id, 301);
+    // Même compte sans reuse: false : l'onglet de Julien.
+    assert.equal((await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/#all', group: false}, AGENT_A)).data.id, 8);
+    // Déjà à un agent : jamais repris par un autre.
+    const codex = await h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, AGENT_B);
+    assert.notEqual(codex.data.id, 7);
+    // Fermeture : rendu à Julien, jamais fermé.
+    const closed = await h.run('close_tab', {tabId: 7}, AGENT_A);
+    assert.equal(closed.data.handed_back, true);
+    assert.equal(closed.data.closedTabId, null);
+    assert.deepEqual(removed, []);
+    assert.equal(h.owners()[7], undefined);
 });
