@@ -598,12 +598,16 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             // An extension connected before the update is waited for in an automatic update too (NEXUS_PACK, 18/12/2026:
             // not waited for, the restarted bridge found it still reconnecting and Chrome kept the previous extension
             // until its next start). Without it (no Chrome, never installed), the automatic update does not wait.
-            var refresh = host.RunEngine(controlExe, ["--refresh-extension", "--wait-ready", o.Pack && !extensionLinked ? "0" : "30", "--source-root", sourceRoot], 90);
+            // A kept bridge serves the extension it knows: reloading the extension to this version under it left a 2.42.2
+            // bridge serving extensions 2.42.3 to 2.42.5 for 3 h on 18/12/2026. Its version is only checked then; the
+            // extension follows when the bridge restarts (the next update or maintenance run reloads it).
+            string[] mode = bridgeDeferred ? ["--refresh-extension", "--check-only"] : ["--refresh-extension"];
+            var refresh = host.RunEngine(controlExe, [.. mode, "--wait-ready", o.Pack && !extensionLinked ? "0" : "30", "--source-root", sourceRoot], 90);
             // A restarted bridge waits for the extension's next attempt: its backoff reaches 30 s, then its keep-alive
             // alarm runs every minute. An extension connected before the update gets that long, never the "add the
             // extension" guide (it opened chrome://extensions in the user's Chrome on 08/11/2026 for nothing).
             for (int wait = 0; refresh.Code == 2 && extensionLinked && wait < ExtensionReconnectWaits; wait++)
-                refresh = host.RunEngine(controlExe, ["--refresh-extension", "--wait-ready", "30", "--source-root", sourceRoot], 90);
+                refresh = host.RunEngine(controlExe, [.. mode, "--wait-ready", "30", "--source-root", sourceRoot], 90);
             Say($"Extension: {refresh.Output}");
             if (refresh.Code == 2 && extensionLinked)
                 Warn("The extension was connected before this update and has not reconnected yet: it reconnects by itself, nothing to add to Chrome.");
@@ -612,6 +616,8 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
                 if (!o.Pack) host.RunScript(Path.Join(sourceRoot, "scripts", "guide-extension.ps1"), [], output);
             }
             else if (refresh.Code == 2 && host.IsChromeRunning()) Warn("Chrome is open but its NexusBrowser extension is not connected to the bridge.");
+            else if (refresh.Code is 1 or 3 && bridgeDeferred)
+                Say("Extension kept on its version, the one the running bridge serves, until that bridge restarts.");
             else if (refresh.Code == 1) Warn("The loaded extension is not this version yet: reload it in chrome://extensions.");
             else if (refresh.Code == 3)
                 Warn("Extension reload deferred while agents work (commands still running, or an extension older than 2.35.10 that would lose their tabs). " +
@@ -620,6 +626,9 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         }
 
         if (o.UpdateOnly) Say("NEXUS_UPDATE_RESULT " + Receipt(version).ToJsonString());
+        // A full install writes no receipt of its own: one left by an earlier maintenance run described another version
+        // than current.json (2.42.5 "deferred" on both PCs, 18/12/2026). It is rewritten for this one.
+        else if (File.Exists(ReceiptFile)) Receipt(version);
 
         // --- 10. Older builds no process runs any more, the legacy fixed folder and the former updaters are removed.
         //     Process images read by QueryFullProcessImageNameW; nothing is removed while a candidate cannot be read.
@@ -766,6 +775,8 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         Warn("Daemon upgrade deferred: valid HTTP sessions and responses keep serving; legacy instances await natural exit.");
     }
 
+    private string ReceiptFile => Path.Join(layout.LocalRoot, "update-receipt.json");
+
     /// <summary>Read-only activation receipt (~\.nexus\nexus-browser\update-receipt.json): installed files are never
     /// taken as proof of loaded code; done only when the daemon, the bridge and the extension run this build.</summary>
     internal JsonObject Receipt(string published)
@@ -783,7 +794,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             }
         }
         var receipt = ActivationState(current, daemon, bridge, extension, published);
-        Files.WriteAtomic(Path.Join(layout.LocalRoot, "update-receipt.json"), receipt.ToJsonString());
+        Files.WriteAtomic(ReceiptFile, receipt.ToJsonString());
         return receipt;
     }
 

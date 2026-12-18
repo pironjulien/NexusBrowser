@@ -432,6 +432,101 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task BatchUntilThatCannotBeReadStopsAsUnknown()
+    {
+        // A find that fails or gives no count was read as "count 0": "absent" held at once, "locator" ran every pass blind.
+        int scrolls = 0;
+        bool findFails = false;
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "scroll" => new JsonObject { ["success"] = true, ["position"] = ++scrolls * 400 },
+            "find" when findFails => throw new InvalidOperationException("Page not readable: the frame is gone"),
+            "find" => new JsonObject { ["candidates"] = new JsonArray() },  // no count
+            _ => new JsonObject { ["success"] = true },
+        });
+        var before = await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":5,"until":{"absent":{"role":"dialog"}},"steps":[{"tool":"browser_scroll","args":{}}]}"""));
+        var answer = Payload(before);
+        Assert.True((bool)before["isError"]!, answer.ToJsonString());
+        Assert.True(answer.ContainsKey("until_met") && answer["until_met"] is null, answer.ToJsonString());
+        Assert.Equal("not_done", (string)answer["outcome"]!);  // read before any step: nothing ran
+        Assert.Equal(0, scrolls);
+
+        // Unreadable after steps ran (no batch tab: read in the steps' tab once they ran): unknown, with the find error.
+        findFails = true;
+        var after = await session.CallAsync("browser_batch", Args(
+            """{"repeat":5,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{"tab_id":5}}]}"""));
+        answer = Payload(after);
+        Assert.True((bool)after["isError"]!, answer.ToJsonString());
+        Assert.Null(answer["until_met"]);
+        Assert.Equal("unknown", (string)answer["outcome"]!);
+        Assert.False((bool)answer["retry_safe"]!);
+        Assert.Contains("the frame is gone", (string)answer["error"]!);
+        Assert.Equal(1, scrolls);  // stopped after the first pass, never more steps blind
+
+        // No tab at all: refused before anything runs.
+        var tabless = await session.CallAsync("browser_batch", Args(
+            """{"repeat":3,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_list_tabs","args":{}}]}"""));
+        answer = Payload(tabless);
+        Assert.True((bool)tabless["isError"]!);
+        Assert.Contains("until needs a tab", (string)answer["error"]!);
+        Assert.Equal("not_done", (string)answer["outcome"]!);
+        Assert.DoesNotContain("list-tabs", session.Actions);
+    }
+
+    [Fact]
+    public async Task WaitsGoOnWhileTheExtensionReloadsForAnUpdate()
+    {
+        // 18/12/2026, 15:43:10: browser_wait_for failed at once when the extension reloaded for an update.
+        int finds = 0, downloads = 0;
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "find" when ++finds <= 2 => throw new InvalidOperationException(BridgeServer.ReloadingMessage),
+            "find" => new JsonObject { ["count"] = 1 },
+            "wait-download" when ++downloads <= 2 => throw new InvalidOperationException(BridgeServer.ReloadingMessage),
+            "wait-download" => new JsonObject { ["success"] = true, ["id"] = 3, ["state"] = "complete" },
+            _ => new JsonObject(),
+        });
+        var waited = await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":5000}"""));
+        Assert.False((bool)waited["isError"]!, Payload(waited).ToJsonString());
+        Assert.Equal(3, finds);
+        var download = await session.CallAsync("browser_wait_download", Args("""{"tab_id":7,"timeout_ms":5000,"since_ms":1000}"""));
+        Assert.False((bool)download["isError"]!, Payload(download).ToJsonString());
+        Assert.Equal(3, downloads);
+        var sent = session.Commands.Where(c => (string)c["action"]! == "wait-download").Select(c => (JsonObject)c["params"]!).ToList();
+        Assert.All(sent, p => Assert.Equal(1000, (int)p["since"]!));
+        Assert.True((int)sent[^1]["timeoutMs"]! < 5000);  // the retries share the caller's deadline
+
+        // A reload that outlasts the wait ends it with the reload's own answer (nothing was done).
+        finds = int.MinValue;
+        var late = await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":600}"""));
+        Assert.True((bool)late["isError"]!);
+        Assert.Contains("reloading for an update", (string)Payload(late)["error"]!);
+    }
+
+    [Fact]
+    public async Task WaitDownloadAcrossAReloadPinsSinceToTheCallStart()
+    {
+        // The extension derives since from the tab's last action, which its reload loses: the retry must carry it.
+        int downloads = 0;
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "wait-download" when ++downloads <= 1 => throw new InvalidOperationException(BridgeServer.ReloadingMessage),
+            "wait-download" => new JsonObject { ["success"] = true, ["id"] = 3, ["state"] = "complete" },
+            _ => new JsonObject(),
+        });
+        long before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var download = await session.CallAsync("browser_wait_download", Args("""{"tab_id":7,"timeout_ms":5000}"""));
+        long after = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert.False((bool)download["isError"]!, Payload(download).ToJsonString());
+        var sent = session.Commands.Where(c => (string)c["action"]! == "wait-download").Select(c => (JsonObject)c["params"]!).ToList();
+        Assert.Equal(2, sent.Count);
+        Assert.Null(sent[0]["since"]);  // first call: the extension's own last-action time
+        long since = (long)sent[1]["since"]!;
+        Assert.InRange(since, before - 5000, after - 5000);
+    }
+
+    [Fact]
     public async Task WebMcpUsesAnIsolatedProbeChecksTheSchemaAndRequiresAccord()
     {
         bool called = false;

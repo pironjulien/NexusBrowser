@@ -129,11 +129,12 @@ public static partial class ExtensionRefresh
 
     public static async Task<(int Code, JsonObject Report)> RunAsync(BridgeCall call, bool checkOnly, double waitReady,
         string version, string[] features, Func<TimeSpan, CancellationToken, Task>? delay = null, CancellationToken ct = default,
-        bool forceReload = false)
+        bool forceReload = false, TimeProvider? time = null)
     {
         if (waitReady is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(waitReady), "--wait-ready must be between 0 and 30 seconds");
         delay ??= Task.Delay;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        time ??= TimeProvider.System;
+        long clock = time.GetTimestamp();
         JsonNode? ping, tabs;
         while (true)
         {
@@ -145,7 +146,7 @@ public static partial class ExtensionRefresh
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidOperationException or OperationCanceledException or System.Text.Json.JsonException && !ct.IsCancellationRequested)
             {
-                if (clock.Elapsed.TotalSeconds >= waitReady)
+                if (time.GetElapsedTime(clock).TotalSeconds >= waitReady)
                     return (Disconnected, new JsonObject { ["connected"] = false, ["verified"] = false });
                 await delay(TimeSpan.FromMilliseconds(250), ct);
             }
@@ -185,6 +186,8 @@ public static partial class ExtensionRefresh
             if (update?["downloaded"]?.GetValue<bool>() != true)
                 return (Stale, new JsonObject { ["verified"] = false, ["deferred"] = true, ["reason"] = "store-update-not-yet-available", ["store_status"] = update?["status"]?.DeepClone() });
         }
+        double verifySeconds = 10;
+        bool underWayReload = false;
         try
         {
             // An extension that keeps agent tabs drains its commands first: the call lasts up to the drain delay.
@@ -199,8 +202,15 @@ public static partial class ExtensionRefresh
             if (warning is not null) deferred["forced"] = true;
             return (Busy, deferred);
         }
-        var reload = System.Diagnostics.Stopwatch.StartNew();
-        while (reload.Elapsed.TotalSeconds < 10)
+        catch (InvalidOperationException underWay) when (IsReloadUnderWay(underWay.Message))
+        {
+            // A reload already under way (the bridge reloading an older extension by itself, or another refresh): it
+            // drains first, then reloads; its result is verified like this one's.
+            verifySeconds = DrainSeconds + 10;
+            underWayReload = true;
+        }
+        long reload = time.GetTimestamp();
+        while (time.GetElapsedTime(reload).TotalSeconds < verifySeconds)
         {
             await delay(TimeSpan.FromMilliseconds(250), ct);
             try
@@ -223,6 +233,10 @@ public static partial class ExtensionRefresh
                 // The bridge or the extension is not back yet: next try until the deadline.
             }
         }
+        // The reload under way was another's (the bridge's own, deferred while an agent finished a long command): it is
+        // still to come, not a wrong folder.
+        if (underWayReload)
+            return (Busy, new JsonObject { ["connected"] = true, ["busy"] = true, ["verified"] = false, ["reason"] = "reload-under-way-unconfirmed" });
         var unconfirmed = new JsonObject { ["connected"] = true, ["verified"] = false, ["error"] = "extension-refresh-unconfirmed" };
         // An unpacked extension reloads from the folder Chrome recorded at "Load unpacked": when that folder is not the one
         // this installation updates (an old checkout, a copy that is no longer kept up to date), the reload brings back
@@ -252,6 +266,11 @@ public static partial class ExtensionRefresh
     // Refusals that leave everything as it was: commands still running, a live session an older extension protects.
     private static bool IsDeferral(string message) =>
         message.Contains("deferred", StringComparison.Ordinal) || message.Contains("still working", StringComparison.Ordinal);
+
+    // A reload already under way: refused by the bridge (ReloadingMessage) or by the extension (its RELOADING_MESSAGE,
+    // the same text, or "reload_extension is already in progress" while it drains).
+    internal static bool IsReloadUnderWay(string message) =>
+        BridgeServer.IsReloading(message) || message.Contains("already in progress", StringComparison.Ordinal);
 
     /// <summary>Command line: --refresh-extension [--check-only] [--force-reload] [--wait-ready N] [--token-file F] [--port P].</summary>
     public static async Task<int> MainAsync(bool checkOnly, string? waitReady, string? tokenFile, int httpPort, string? sourceRoot = null,

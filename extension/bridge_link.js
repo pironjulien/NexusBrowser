@@ -102,6 +102,8 @@
                 client_nonce: this.clientNonce,
                 role: this.role,
                 extension_id: this.extensionId,
+                // Sa version : le pont recharge une extension plus ancienne que lui (2.43.2).
+                version: globalThis.chrome?.runtime?.getManifest?.()?.version,
                 // Champ absent pour l'hôte natif : un pont antérieur à l'appairage reste compatible.
                 ...(this.auth === "native" ? {} : { auth: this.auth })
             }));

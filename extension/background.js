@@ -783,8 +783,54 @@ const pendingFileChoosers = new Map();
 const activeUploads = new Set();
 // Un flux CDP suspend sa production si ses images ne sont pas acquittées.
 // Ne garder ni l'image ni ses métadonnées : seul l'identifiant sert à l'ACK.
-const captureScreencasts = new Set();
+// Page.startScreencast et Page.stopScreencast valent pour toute la session du débogueur : une capture et un
+// défilement qui se chevauchent sur un onglet partagent un seul flux, compté par clé (cible), démarré au premier
+// preneur et arrêté au dernier, seulement s'il a démarré. Clé -> { count, started: Promise<boolean> }.
+const captureScreencasts = new Map();
+// Arrêt en cours d'un flux, attendu par le preneur suivant (sinon l'arrêt tardif coupe son flux neuf).
+const screencastStops = new Map();
 const captureTargetKey = (target) => `${target.tabId}|${target.sessionId || ""}`;
+const RENDERING_SCREENCAST = { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 };
+
+/** Prend le flux d'images minuscule de target (démarré au passage 0 -> 1) ; rend true s'il tourne. */
+async function acquireScreencast(target) {
+    const key = captureTargetKey(target);
+    const held = captureScreencasts.get(key);
+    if (held) {
+        held.count++;
+        return held.started;
+    }
+    const entry = { count: 1, started: null };
+    captureScreencasts.set(key, entry);
+    entry.started = (async () => {
+        await screencastStops.get(key);
+        try {
+            await chrome.debugger.sendCommand(target, "Page.startScreencast", RENDERING_SCREENCAST);
+            return true;
+        } catch (error) {
+            // Flux indisponible : capture directe (onglet visible, ou Chrome qui refuse le flux).
+            swallowed("screencast to keep rendering", error);
+            return false;
+        }
+    })();
+    return entry.started;
+}
+
+/** Rend le flux pris par acquireScreencast : arrêté au passage 1 -> 0, seulement s'il avait démarré. */
+async function releaseScreencast(target) {
+    const key = captureTargetKey(target);
+    const entry = captureScreencasts.get(key);
+    if (!entry || --entry.count > 0) return;
+    captureScreencasts.delete(key);
+    // L'arrêt est inscrit AVANT toute attente : un preneur arrivé pendant qu'on attend le démarrage l'attend, au lieu
+    // de relancer un flux que cet arrêt tardif couperait.
+    const stop = entry.started
+        .then(started => started ? chrome.debugger.sendCommand(target, "Page.stopScreencast") : undefined)
+        .catch(() => {})
+        .finally(() => { if (screencastStops.get(key) === stop) screencastStops.delete(key); });
+    screencastStops.set(key, stop);
+    await stop;
+}
 
 // params: any, its shape depends on the CDP event named by method (checked field by field below).
 chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ params) => {
@@ -943,6 +989,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
         tabNetwork.delete(tabId);
         unsavedGestures.delete(tabId);
         lastActionAt.delete(tabId);
+        navigationDownloads.delete(tabId);
         networkRecording.delete(tabId);
         forgetTabFrames(tabId);
         const pending = pendingFileChoosers.get(tabId);
@@ -3063,6 +3110,12 @@ function mouseClickCount(params) {
     return count;
 }
 
+// Preuve d'un geste : dblclick pour un double clic gauche (deux click ne prouvent pas un double clic) ; Chrome
+// n'émet dblclick que pour le bouton principal, les autres boutons gardent leur événement.
+function mouseProofEvent(button, clickCount) {
+    return button === "left" && clickCount === 2 ? "dblclick" : MOUSE_PROOF_EVENT[button];
+}
+
 function mouseProbeTypes(kind, button, clickCount) {
     if (kind === "hover") return ["mouseover", "mousemove"];
     if (button === "right") return ["contextmenu", "auxclick"];
@@ -3260,6 +3313,9 @@ const crossOriginSupport = new Map();
 const domEnabledSessions = new Set();
 // tabId -> horodatage de la dernière action (clic, saisie, touche) : point de départ de wait_download
 const lastActionAt = new Map();
+// tabId -> { id, at }: download that the agent's last navigation of the tab started (a file URL). wait_download takes
+// it whatever its origin (a page on a.com navigated to a file on cdn.b.com), as long as no later action came after it.
+const navigationDownloads = new Map();
 const FRAME_WORLD_NAME = "nexus-browser";
 let axTokenSeq = 0;
 // `${tabId}|${frameId}|${loaderId}` -> document du cadre lisible par le script de son parent (même origine)
@@ -4041,9 +4097,12 @@ async function performMouseAction(params, options) {
     if (kind === "hover") {
         report.trusted_hover = probe ? probe.trusted > 0 : null;
     } else {
-        report.trusted_click = probe ? probe.seen.includes(MOUSE_PROOF_EVENT[button]) : null;
+        const proofEvent = mouseProofEvent(button, clickCount);
+        report.trusted_click = probe ? probe.seen.includes(proofEvent) : null;
         report.trusted_events = probe ? probe.seen.filter(type => type !== "pointerdown") : null;
-        if (report.trusted_click === false) {
+        if (report.trusted_click === false && proofEvent === "dblclick" && probe.seen.includes("click")) {
+            report.warning = "The clicks reached the element but no dblclick did (element re-rendered after the first click?): check the effect.";
+        } else if (report.trusted_click === false) {
             report.warning = "No trusted event reached the element (re-rendered during the click?): check the effect.";
         } else if (report.trusted_click === null) {
             report.note = "Effect not read back: the page changed during the click (navigation?).";
@@ -4064,7 +4123,8 @@ function leanMouseReport(report, button, kind) {
     if (lean.button === "left") delete lean.button;
     if (lean.clickCount === 1) delete lean.clickCount;
     if (lean.id === null || lean.id === undefined) delete lean.id;
-    if (kind !== "hover" && Array.isArray(lean.trusted_events) && lean.trusted_events.length === 1 && lean.trusted_events[0] === MOUSE_PROOF_EVENT[button]) {
+    // Simple clic seulement : un double clic garde ses événements, qui montrent que le dblclick est bien arrivé.
+    if (kind !== "hover" && report.clickCount === 1 && Array.isArray(lean.trusted_events) && lean.trusted_events.length === 1 && lean.trusted_events[0] === MOUSE_PROOF_EVENT[button]) {
         delete lean.trusted_events;
     }
     return lean;
@@ -4878,8 +4938,11 @@ async function navigateTab(params) {
     try { before = (await chrome.tabs.get(tabId))?.url || null; } catch (error) { swallowed("address before navigation", error); }
     const loader = target ? () => mainDocumentLoader(target) : null;
     const loaderBefore = loader ? await loader() : null;
+    const startedAt = Date.now();
+    // A new navigation replaces the download of the previous one.
+    navigationDownloads.delete(tabId);
     const updatedTab = await chrome.tabs.update(tabId, { url });
-    return await withHandoff(tabId, slimTabAnswer(await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore })));
+    return await withHandoff(tabId, slimTabAnswer(await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore, startedAt })));
 }
 
 // Champs de l'objet Tab de Chrome que la réponse d'une navigation ne rend pas (audible, frozen, mutedInfo, lastAccessed,
@@ -4911,7 +4974,7 @@ async function mainDocumentLoader(target) {
  * encore en place (un geste ou un wait_load enchaîné visait la page quittée, mesuré le 03/11). Une navigation que
  * Chrome refuse sans erreur (data: de premier niveau ouverte par une extension) est dite, pas annoncée réussie.
  */
-async function settleNavigation(tabId, tab, { before = null, url = null, loader = null, loaderBefore = null } = {}) {
+async function settleNavigation(tabId, tab, { before = null, url = null, loader = null, loaderBefore = null, startedAt = null } = {}) {
     if (!tab?.pendingUrl && tab?.status !== "loading") return { data: tab };
     const deadline = Date.now() + NAVIGATION_SETTLE_MS;
     let current = tab;
@@ -4938,6 +5001,14 @@ async function settleNavigation(tabId, tab, { before = null, url = null, loader 
                     note: `The page of ${url} loaded and the site redirected the tab back to ${before} (a sign-in or ` +
                         "consent wall, a moved page): read the page before acting." } };
             }
+            // Adresse qui sert un fichier : Chrome le télécharge et l'onglet reste sur sa page, comme après un refus
+            // (risf.fr le 18/12 : 3 « refused » suivis d'un wait_download réussi). Le téléchargement est cherché avant.
+            const download = await downloadStartedByNavigation(url, startedAt);
+            if (download) {
+                navigationDownloads.set(tabId, { id: download.id, at: startedAt });
+                return { data: { ...current, download_started: true, download_id: download.id,
+                    note: `${url} started a download; the tab stays on ${before}. browser_wait_download waits for the file.` } };
+            }
             if (loaderAfter) return { error: `Chrome refused to open ${url}: the tab stays on ${before}. Nothing else was done.` };
             return { error: `The tab is back on ${before} after opening ${url}: Chrome refused it, or the site loaded it ` +
                 "and redirected back (the navigation may have run). Read the page before resending." };
@@ -4945,6 +5016,32 @@ async function settleNavigation(tabId, tab, { before = null, url = null, loader 
         return { data: current };
     }
     return { data: { ...current, note: `Still loading after ${NAVIGATION_SETTLE_MS / 1000} s: browser_wait_load or browser_wait_for before acting.` } };
+}
+
+/**
+ * Téléchargement commencé depuis la navigation (startedAt) dont l'adresse, avant ou après redirections, est celle
+ * demandée. chrome.downloads ne dit pas l'onglet d'origine : l'adresse et l'heure font la preuve.
+ */
+async function downloadStartedByNavigation(url, startedAt) {
+    if (!url || !startedAt || !chrome.downloads?.search) return null;
+    // Chrome downloads by navigation only over http(s): any other scheme is a refusal, no need to look.
+    if (!/^https?:/i.test(String(url))) return null;
+    const href = (u) => { try { return new URL(u).href; } catch (_) { return u; } };
+    const wanted = href(url);
+    // Chrome peut créer l'entrée du téléchargement juste après que l'onglet a cessé de charger : quelques relectures
+    // brèves (500 ms au plus) avant de conclure au refus.
+    for (let attempt = 0; ; attempt++) {
+        try {
+            // Seconde de marge : startTime de Chrome et Date.now() du service worker ne tombent pas au même instant.
+            const items = await chrome.downloads.search({ startedAfter: new Date(startedAt - 1000).toISOString(), orderBy: ["-startTime"] });
+            const found = (items || []).find(d => [d.url, d.finalUrl].some(u => u && href(u) === wanted));
+            if (found || attempt >= 5) return found || null;
+        } catch (error) {
+            swallowed("download started by a navigation", error);
+            return null;
+        }
+        await sleepMs(100);
+    }
 }
 
 /** Enregistrement réseau gardé (débogueur attaché) pendant une durée bornée, même sans commande. */
@@ -6103,18 +6200,11 @@ async function scrollPage(params = {}) {
 
 /** work() avec un flux d'images minuscule (jamais lu) qui garde le rendu d'un onglet de fond actif. */
 async function withRenderingKept(target, work) {
-    const key = captureTargetKey(target);
-    let screencast = false;
-    captureScreencasts.add(key);
+    await acquireScreencast(target);
     try {
-        try {
-            await chrome.debugger.sendCommand(target, "Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 });
-            screencast = true;
-        } catch (error) { swallowed("screencast to keep rendering", error); }
         return await work();
     } finally {
-        if (screencast) await chrome.debugger.sendCommand(target, "Page.stopScreencast").catch(() => {});
-        captureScreencasts.delete(key);
+        await releaseScreencast(target);
     }
 }
 const SCROLL_SETTLE_MAX_MS = 600;
@@ -6362,17 +6452,7 @@ function captureReadiness(settle, shot) {
  * dans l'échéance ; shot.blank dit une image restée d'une seule couleur.
  */
 async function captureScreenshot(target, params, settle = null) {
-    let screencast = false;
-    const key = captureTargetKey(target);
-    captureScreencasts.add(key);
-    try {
-        await chrome.debugger.sendCommand(target, "Page.startScreencast", {
-            format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16
-        });
-        screencast = true;
-    } catch (_) {
-        // Flux indisponible : capture directe (onglet visible, ou Chrome qui refuse le flux).
-    }
+    await acquireScreencast(target);
     try {
         if (!settle) return await chrome.debugger.sendCommand(target, "Page.captureScreenshot", params);
         await waitInPage(target.tabId, settle, false);
@@ -6385,8 +6465,7 @@ async function captureScreenshot(target, params, settle = null) {
         }
         return uniform ? { ...shot, blank: true } : shot;
     } finally {
-        if (screencast) await chrome.debugger.sendCommand(target, "Page.stopScreencast").catch(() => {});
-        captureScreencasts.delete(key);
+        await releaseScreencast(target);
     }
 }
 
@@ -7588,14 +7667,25 @@ async function waitForDownload(params = {}, client = null) {
         try { origin = originOf((await chrome.tabs.get(tabId)).url); } catch (error) { swallowed("tab origin for the download", error); }
     }
     const fromTab = (d) => !origin || [d.referrer, d.url, d.finalUrl].some(u => u && originOf(u) === origin);
+    // Download started by the agent's navigation of this tab (any origin, an about:blank tab included), unless a later
+    // action of the agent (or an explicit since) came after that navigation.
+    const navigation = tabId !== null ? navigationDownloads.get(tabId) : undefined;
+    const navId = navigation && navigation.at >= (params.since !== undefined && params.since !== null
+        ? Number(params.since) : (lastActionAt.get(tabId) ?? 0)) ? navigation.id : undefined;
     const start = Date.now();
     let chosen = null;
     for (;;) {
         const items = await chrome.downloads.search({ startedAfter: new Date(since).toISOString(), orderBy: ["-startTime"] });
-        const candidates = (items || []).filter(d => !since || Date.parse(d.startTime) >= since);
-        chosen = candidates.find(fromTab) || null;
+        let candidates = (items || []).filter(d => !since || Date.parse(d.startTime) >= since);
+        if (navId !== undefined && !candidates.some(d => d.id === navId)) {
+            // Started before since (a navigation more than 60 s ago): looked up by its id.
+            candidates = [...((await chrome.downloads.search({ id: navId })) || []).filter(d => d.id === navId), ...candidates];
+        }
+        chosen = candidates.find(d => d.id === navId) || candidates.find(fromTab) || null;
         // Attribué à l'onglet du client : lui seul pourra en retirer l'entrée (download_erase).
         if (chosen) await rememberDownloadOwner(chosen.id, client);
+        // Final answer: the navigation's download is used once.
+        if (chosen && navId !== undefined && chosen.id === navId && ["complete", "interrupted"].includes(chosen.state)) navigationDownloads.delete(tabId);
         if (chosen && chosen.state === "complete") {
             return { data: { success: true, ...publicDownload(chosen), waited_ms: Date.now() - start } };
         }

@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.43.2] - 2026-12-18
+
+A review of the day's releases, run against their code and the logs of 18/12/2026.
+
+### Fixed
+- An agent's idle tabs really stop holding a bridge upgrade: each session's periodic heartbeat counted as work, so
+  2.42.4's rule never applied (the 2.42.2 bridge served the 2.42.5 extension for 3 h). A kept bridge no longer gets its
+  extension reloaded to the new version either: both stay on one version, and the bridge that replaces it reloads an
+  older extension itself (once, only the unpacked copy of this install, after running commands finish).
+- The session relay of 2.43.0: one engine change at a time; a build that failed to start is retried after 2 min, one
+  that did not answer after 30 min; client requests are no longer held while the old engine ends; an engine that ends
+  by itself ends the session; ids compared by value; no change while the engine holds a pending accord; the engine
+  announces `listChanged`; a changed engine reclaims nothing; one line per attempt in `~\.nexus\nexus-browser\relay.log`.
+- `browser_navigate` to a file: the download it started is reported (`download_started`, `download_id`) instead of
+  "Chrome refused to open", and `browser_wait_download` takes that download whatever its origin.
+- A double click proven by a single `click` is no longer "trusted": it needs the `dblclick`, and its events stay in
+  the answer.
+- A screenshot and a scroll on the same tab share one frame stream: the first to end no longer stops the other's.
+- `browser_batch` until: a condition that cannot be read stops with outcome `unknown`; until without a tab is refused.
+- `browser_wait_for` and `browser_wait_download` keep waiting across an extension reload for an update.
+- `update-receipt.json` no longer describes another version than the installed one.
+
 ## [2.43.1] - 2026-12-18
 
 ### Fixed
@@ -2694,7 +2716,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...HEAD
+[2.43.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...v2.43.2
 [2.43.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...v2.43.1
 [2.43.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...v2.43.0
 [2.42.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...v2.42.6

@@ -95,6 +95,222 @@ public sealed class BridgeShutdownTests : IDisposable
     }
 
     [Fact]
+    public async Task HeartbeatsAloneNeverKeepAnIdleAgentsTabsHoldingTheBridge()
+    {
+        // 18/12/2026: every live MCP session beats every few tens of seconds; counted as agent work, they kept the
+        // 2.42.2 bridge for hours although its agents had stopped working.
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        using var ws = await FakeExtension.ConnectAsync(bridge.WsPort);
+        var (_, _, channel) = await FakeExtension.HandshakeAsync(ws, token, "native", "service_worker");
+        using var stop = new CancellationTokenSource();
+        var responder = FakeExtension.RespondAsync(ws, channel, [], command => command["action"]!.ToString() == "list_tabs"
+            ? new JsonArray(new JsonObject { ["id"] = 31, ["owner"] = "Codex", ["state"] = "other" })
+            : new JsonObject(), stop.Token);
+        bridge.AgentIdleBeforeUpgrade = TimeSpan.FromMilliseconds(800);
+        var agent = ("Codex", "codex-worker");
+        await bridge.SendCommandToChromeAsync("eval", new JsonObject(), 5, agent);  // the agent's last real command
+        // Its session keeps beating (and an installer refresh pings) all along: none of it is the agent working.
+        using var beating = new CancellationTokenSource();
+        var beats = Task.Run(async () =>
+        {
+            while (!beating.IsCancellationRequested)
+            {
+                try
+                {
+                    await bridge.SendCommandToChromeAsync("heartbeat", new JsonObject { ["reclaim"] = false }, 5, agent);
+                    await bridge.SendCommandToChromeAsync("ping", new JsonObject(), 5, (ExtensionRefresh.InstallerAgent, "installer-refresh"));
+                }
+                catch (InvalidOperationException) { return; }  // the bridge stopped
+                await Task.Delay(50);
+            }
+        }, TestContext.Current.CancellationToken);
+        await Task.Delay(1200, TestContext.Current.CancellationToken);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        var (code, report) = await BridgeShutdown.RunAsync(http, bridge.HttpPort, tokenFile, Environment.ProcessId, 0.5,
+            processRunning: _ => !bridge.ShutdownRequested.IsCompleted, ct: TestContext.Current.CancellationToken);
+        beating.Cancel();
+        await beats;
+        Assert.True(code == 0, report.ToJsonString());
+        Assert.True(bridge.ShutdownRequested.IsCompleted);
+        stop.Cancel();
+        await responder;
+    }
+
+    [Fact]
+    public async Task ABridgeReloadsAnOlderExtensionOnceAndNeverANewerOne()
+    {
+        // Since 2.43.2 a kept bridge keeps its extension's version too: the bridge that replaces it brings it along.
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        async Task<List<JsonObject>> Connect(string version)
+        {
+            var ws = await FakeExtension.ConnectAsync(bridge.WsPort);
+            var received = new List<JsonObject>();
+            var (_, _, channel) = await FakeExtension.HandshakeAsync(ws, token, "native", "service_worker", version: version);
+            _ = FakeExtension.RespondAsync(ws, channel, received, _ => new JsonObject { ["ok"] = true }, TestContext.Current.CancellationToken);
+            return received;
+        }
+        List<string> Actions(List<JsonObject> received) { lock (received) return [.. received.Select(c => c["action"]!.ToString())]; }
+        var older = await Connect("2.0.0");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!Actions(older).Contains("reload_extension") && clock.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(50, TestContext.Current.CancellationToken);
+        var reload = older.First(c => c["action"]!.ToString() == "reload_extension");
+        Assert.Equal("Installer", reload["client"]!["agent"]!.ToString());  // the extension accepts a reload from the installer only
+        Assert.Equal(20, (int)reload["params"]!["drain_s"]!);
+        var newer = await Connect(BridgeSecurity.Version.Split('+', '-')[0]);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", Actions(newer));
+    }
+
+    // Copy of the extension signed by the Chrome Web Store (its ID is not the unpacked one of this install).
+    private const string StoreId = "fjapmaccbgdfneoccclmlpgknbbfkaco";
+    private const string StoreOrigin = "chrome-extension://" + StoreId;
+
+    private static List<string> ActionsOf(List<JsonObject> received) { lock (received) return [.. received.Select(c => c["action"]!.ToString())]; }
+
+    private static async Task Until(Func<bool> done, double seconds = 10)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!done() && clock.Elapsed < TimeSpan.FromSeconds(seconds)) await Task.Delay(50, TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>A fake extension that answers each command with the reply built for it (success, data, error).</summary>
+    private static async Task<List<JsonObject>> ConnectExtension(BridgeServer bridge, string token, string version,
+        Func<JsonObject, JsonObject> reply, string extensionId = FakeExtension.Id)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var ws = await FakeExtension.ConnectAsync(bridge.WsPort, "chrome-extension://" + extensionId);
+        var (_, _, channel) = await FakeExtension.HandshakeAsync(ws, token, "native", "service_worker", extensionId, version);
+        var received = new List<JsonObject>();
+        _ = Task.Run(async () =>
+        {
+            while (ws.State == System.Net.WebSockets.WebSocketState.Open)
+            {
+                string? raw;
+                try { raw = await FakeExtension.ReceiveAsync(ws, ct); }
+                catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or OperationCanceledException) { return; }
+                if (raw is null) return;
+                var command = (JsonObject)JsonNode.Parse(channel.Open(JsonNode.Parse(raw)))!;
+                lock (received) received.Add(command);
+                var answer = reply(command);
+                answer["requestId"] = command["requestId"]!.DeepClone();
+                try { await FakeExtension.SendAsync(ws, channel.Seal(answer.ToJsonString()), ct); }
+                catch (Exception ex) when (ex is System.Net.WebSockets.WebSocketException or OperationCanceledException) { return; }
+            }
+        }, ct);
+        return received;
+    }
+
+    private static JsonObject Ok(JsonNode? data) => new() { ["success"] = true, ["data"] = data };
+    private static JsonObject Refused(string error) => new() { ["success"] = false, ["error"] = error };
+
+    [Fact]
+    public async Task AnUnacceptedBridgeReloadIsRetriedByALaterConnectionButNeverChurns()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        bool accept = false;
+        JsonObject Reply(JsonObject command) => command["action"]!.ToString() != "reload_extension" ? Ok(new JsonObject()) : accept
+            ? Ok(new JsonObject { ["reloading"] = true })
+            : Refused("reload_extension deferred: 1 command(s) still running after 20 s. Nothing was reloaded; agents keep working.");
+        var first = await ConnectExtension(bridge, token, "2.0.0", Reply);
+        await Until(() => ActionsOf(first).Contains("reload_extension"));
+        Assert.Contains("reload_extension", ActionsOf(first));
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        // Reconnecting at once retries nothing (at most one reload per 2 minutes per extension and version).
+        var churn = await ConnectExtension(bridge, token, "2.0.0", Reply);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", ActionsOf(churn));
+        // Past that interval, the next connection of the same extension tries again: the deferred reload was not final.
+        bridge.ReloadRetryInterval = TimeSpan.Zero;
+        accept = true;
+        var retry = await ConnectExtension(bridge, token, "2.0.0", Reply);
+        await Until(() => ActionsOf(retry).Contains("reload_extension"));
+        Assert.Contains("reload_extension", ActionsOf(retry));
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        // Accepted: never asked again for that version.
+        var after = await ConnectExtension(bridge, token, "2.0.0", Reply);
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", ActionsOf(after));
+    }
+
+    [Fact]
+    public async Task TheBridgeNeverReloadsTheChromeWebStoreCopy()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin, StoreOrigin]);
+        bridge.Start();
+        var store = await ConnectExtension(bridge, token, "2.0.0", _ => Ok(new JsonObject { ["reloading"] = true }), StoreId);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", ActionsOf(store));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOlderExtensionKnownByItsPingIsReloadedOnlyWhenItKeepsAgentTabs(bool keepsTabs)
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        // Before 2.43.2 the hello carries no version: the bridge pings it.
+        var features = new JsonArray(keepsTabs ? ["tab-ownership", ExtensionRefresh.ReloadDrainFeature] : (JsonNode?[])["tab-ownership"]);
+        var older = await ConnectExtension(bridge, token, "", command => command["action"]!.ToString() == "ping"
+            ? Ok(new JsonObject { ["version"] = "2.35.7", ["features"] = features.DeepClone() })
+            : Ok(new JsonObject { ["reloading"] = true }));
+        await Until(() => ActionsOf(older).Contains("ping"));
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.Equal(keepsTabs, ActionsOf(older).Contains("reload_extension"));
+    }
+
+    [Fact]
+    public async Task AnUnreadableProbeLetsALaterConnectionAskThatExtensionAgain()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin, StoreOrigin]);
+        bridge.Start();
+        int pings = 0;
+        var unpacked = await ConnectExtension(bridge, token, "", command => command["action"]!.ToString() != "ping" ? Ok(new JsonObject())
+            : Ok(new JsonObject { ["version"] = Interlocked.Increment(ref pings) == 1 ? "?" : BridgeSecurity.Version.Split('+', '-')[0] }));
+        await Until(() => ActionsOf(unpacked).Contains("ping"));
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        // A second extension connects: both are asked their version, the first one again since its answer was unreadable.
+        var store = await ConnectExtension(bridge, token, "", _ => Ok(new JsonObject { ["version"] = "2.0.0" }), StoreId);
+        await Until(() => ActionsOf(unpacked).Count(a => a == "ping") >= 2);
+        Assert.Equal(2, ActionsOf(unpacked).Count(a => a == "ping"));
+        Assert.Contains("ping", ActionsOf(store));
+    }
+
+    [Fact]
+    public async Task AStrictCommandNeverFallsBackToAnotherConnection()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        var other = await ConnectExtension(bridge, token, BridgeSecurity.Version.Split('+', '-')[0], _ => Ok(new JsonObject { ["reloading"] = true }));
+        // The connection the bridge meant to reload is gone (reconnected, or another copy): nothing goes elsewhere.
+        using var stream = new MemoryStream();
+        using var socket = System.Net.WebSockets.WebSocket.CreateFromStream(stream, new System.Net.WebSockets.WebSocketCreationOptions { IsServer = true });
+        var gone = new BridgeServer.BridgeClientConnection(socket, "service_worker", FakeExtension.Id, new byte[32], 0);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => bridge.SendCommandToChromeAsync("reload_extension",
+            new JsonObject { ["drain_s"] = 20 }, 5, (ExtensionRefresh.InstallerAgent, "bridge-reload-test"), target: gone, strictTarget: true));
+        Assert.Equal(BridgeServer.TargetGoneMessage, error.Message);
+        await Task.Delay(300, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", ActionsOf(other));
+    }
+
+    [Fact]
     public async Task RunningCommandFinishesBeforeShutdownCanBeAccepted()
     {
         string tokenFile = _dir["token"];

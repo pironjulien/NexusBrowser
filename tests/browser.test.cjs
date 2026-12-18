@@ -1152,6 +1152,38 @@ test('capture : flux refusé par Chrome -> capture directe ; capture en échec -
     assert.equal(failing.calls.filter(c => /Screencast|captureScreenshot/.test(c.method)).at(-1).method, 'Page.stopScreencast');
 });
 
+test('flux de rendu partagé : capture et défilement qui se chevauchent sur un onglet gardent un seul flux, arrêté par le dernier', async () => {
+    let releaseShot;
+    const shotHeld = new Promise(resolve => { releaseShot = resolve; });
+    const h = harness({}, {debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.captureScreenshot') { await shotHeld; return {data: 'base64shot'}; }
+    }});
+    const streams = () => h.calls.map(c => c.method).filter(m => /Screencast$/.test(m));
+    const target = {tabId: 7};
+    const capture = h.ctx.captureScreenshot(target, {format: 'png'});
+    await new Promise(setImmediate);
+    // Le défilement (withRenderingKept) finit pendant la capture : il ne coupe pas le flux de celle-ci.
+    await h.ctx.withRenderingKept(target, async () => 'painted');
+    assert.deepEqual(streams(), ['Page.startScreencast']);
+    assert.equal(h.evalInContext('captureScreencasts.get("7|").count'), 1);
+    // Les images du flux encore tenu restent acquittées (sinon Chrome suspend le flux).
+    await h.emit(7, 'Page.screencastFrame', {sessionId: 3});
+    assert.equal(h.calls.filter(c => c.method === 'Page.screencastFrameAck').length, 1);
+    releaseShot();
+    await capture;
+    assert.deepEqual(streams(), ['Page.startScreencast', 'Page.stopScreencast']);
+    assert.equal(h.evalInContext('captureScreencasts.has("7|")'), false);
+    // Flux refusé par Chrome : aucun arrêt, même à plusieurs preneurs.
+    const refused = harness({}, {debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.startScreencast') throw new Error('Screencast refusé');
+    }});
+    await Promise.all([
+        refused.ctx.withRenderingKept(target, async () => null),
+        refused.ctx.captureScreenshot(target, {format: 'png'})
+    ]);
+    assert.deepEqual(refused.calls.map(c => c.method).filter(m => /Screencast$/.test(m)), ['Page.startScreencast']);
+});
+
 // Décodage d'image du service worker simulé : une capture "white" est d'une seule couleur, toute autre est variée.
 function imageDecoder() {
     return {
@@ -1694,6 +1726,26 @@ test('double clic : deux paires pressed/released, clickCount 1 puis 2', async ()
     assert.equal(res.data.trusted_click, true);
     assert.ok(res.data.trusted_events.includes('dblclick'));
     assert.equal(res.data.clickCount, 2);
+});
+
+test('double clic sans dblclick arrivé : trusted_click false avec avertissement, événements gardés', async () => {
+    // Le second clic (clickCount 2) n'atteint pas l'élément : seul le click du premier est vu.
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.clickCount === 2) return {};
+    }});
+    const res = await h.run('click', {tabId: 1, selector: 'button', click_count: 2});
+    assert.equal(res.data.trusted_click, false);
+    assert.deepEqual(plain(res.data.trusted_events), ['click']);
+    assert.match(res.data.warning, /no dblclick/);
+    assert.equal(res.data.clickCount, 2);
+    // Double clic arrivé : réponse allégée, mais ses événements restent (preuve du dblclick).
+    const ok = await harness().run('click', {tabId: 1, selector: 'button', click_count: 2});
+    assert.equal(ok.data.trusted_click, true);
+    assert.ok(ok.data.trusted_events.includes('dblclick'));
+    assert.equal('coordinates' in ok.data, false);
+    // Clic droit : contextmenu reste la preuve, double ou non (Chrome n'émet dblclick que pour le bouton principal).
+    const right = await harness().run('click', {tabId: 1, selector: 'button', button: 'right', click_count: 2});
+    assert.equal(right.data.trusted_click, true);
 });
 
 test('clic droit : bouton right, buttons 2, contextmenu de confiance', async () => {
@@ -6446,6 +6498,105 @@ test('2.40.6 navigate : une redirection du site vers l\'adresse de départ est u
     });
     const refused = await stay.run('navigate', {tabId: 1, url: 'https://blocked.invalid/'});
     assert.match(refused.error, /^Chrome refused to open https:\/\/blocked\.invalid\/: the tab stays on https:\/\/old\.invalid\/\. Nothing else was done\.$/);
+});
+
+test('navigate vers un fichier : téléchargement commencé, succès avec download_id, jamais « Chrome refused » (risf.fr, 18/12)', async () => {
+    const run = async (downloads) => {
+        let state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10};
+        let gets = 0;
+        const searches = [];
+        const h = harness({}, {
+            tabs: {
+                get: async () => {
+                    gets++;
+                    // Le fichier part en téléchargement : l'onglet reste sur sa page, même document.
+                    if (gets >= 3 && state.pendingUrl) state = {id: 1, url: 'https://old.invalid/', status: 'complete', windowId: 10};
+                    return state;
+                },
+                update: async (id, p) => { state = {...state, pendingUrl: p.url, status: 'loading'}; return state; }
+            },
+            downloads: {search: async (query) => { searches.push(query); return downloads; }, erase: async () => []},
+            debuggerSendCommand: (target, method) => method === 'Page.getFrameTree'
+                ? {frameTree: {frame: {id: 'MAIN', url: state.url, securityOrigin: 'https://old.invalid', loaderId: 'L5'}}}
+                : undefined
+        });
+        return {res: await h.run('navigate', {tabId: 1, url: 'https://files.invalid/doc.pdf'}), searches};
+    };
+    const started = new Date().toISOString();
+    const {res, searches} = await run([{id: 42, url: 'https://files.invalid/doc.pdf', finalUrl: 'https://cdn.invalid/x.pdf', state: 'in_progress', startTime: started}]);
+    assert.equal(res.error, undefined);
+    assert.equal(res.data.download_started, true);
+    assert.equal(res.data.download_id, 42);
+    assert.match(res.data.note, /browser_wait_download/);
+    // Seuls les téléchargements commencés depuis la navigation sont cherchés.
+    assert.ok(Date.parse(searches[0].startedAfter) > Date.now() - 60000);
+    // Adresse finale (après redirections) reconnue aussi.
+    const byFinal = await run([{id: 43, url: 'https://short.invalid/r', finalUrl: 'https://files.invalid/doc.pdf', state: 'in_progress', startTime: started}]);
+    assert.equal(byFinal.res.data.download_id, 43);
+    // Téléchargement d'une autre adresse : le refus reste dit.
+    const other = await run([{id: 44, url: 'https://other.invalid/a.zip', state: 'in_progress', startTime: started}]);
+    assert.match(other.res.error, /^Chrome refused to open https:\/\/files\.invalid\/doc\.pdf/);
+});
+
+// Tab navigated to a file URL: the tab stays on `from`, Chrome downloads `item` (the search mock returns `downloads()`).
+function navigationDownloadHarness(from, downloads, searches = []) {
+    let state = {id: 1, url: from, status: 'complete', windowId: 10};
+    let gets = 0;
+    const h = harness({}, {
+        tabs: {
+            get: async () => {
+                gets++;
+                if (gets >= 3 && state.pendingUrl) state = {id: 1, url: from, status: 'complete', windowId: 10};
+                return state;
+            },
+            update: async (id, p) => { gets = 0; state = {...state, pendingUrl: p.url, status: 'loading'}; return state; }
+        },
+        downloads: {search: async (query) => { searches.push(query); return downloads(query); }, erase: async () => []},
+        debuggerSendCommand: (target, method) => method === 'Page.getFrameTree'
+            ? {frameTree: {frame: {id: 'MAIN', url: state.url, securityOrigin: 'x', loaderId: 'L5'}}}
+            : undefined
+    });
+    return h;
+}
+
+test('wait_download : le téléchargement lancé par une navigation est pris quelle que soit son origine, une seule fois', async () => {
+    const started = new Date().toISOString();
+    const file = {id: 42, url: 'https://cdn.b.invalid/f.pdf', referrer: '', filename: 'C:\\d\\f.pdf', state: 'complete', startTime: started, danger: 'safe'};
+    const h = navigationDownloadHarness('https://a.invalid/', () => [file]);
+    const nav = await h.run('navigate', {tabId: 1, url: 'https://cdn.b.invalid/f.pdf'});
+    assert.equal(nav.data.download_id, 42);
+    const done = await h.run('wait_download', {tabId: 1, timeoutMs: 300});
+    assert.equal(done.error, undefined, done.error);
+    assert.equal(done.data.path, file.filename);
+    // Used once: a second wait goes back to the origin filter.
+    const again = await h.run('wait_download', {tabId: 1, timeoutMs: 200});
+    assert.match(again.error, /No download from https:\/\/a\.invalid/);
+    // A later action of the agent on the tab supersedes the navigation's download.
+    const h2 = navigationDownloadHarness('https://a.invalid/', () => [file]);
+    await h2.run('navigate', {tabId: 1, url: 'https://cdn.b.invalid/f.pdf'});
+    await h2.run('click', {tabId: 1, selector: 'button'});
+    assert.match((await h2.run('wait_download', {tabId: 1, timeoutMs: 200})).error, /No download from https:\/\/a\.invalid/);
+});
+
+test('wait_download : un onglet about:blank ne prend jamais le téléchargement récent d\'un autre (Julien, autre agent)', async () => {
+    const foreign = {id: 9, url: 'https://user.invalid/private.zip', referrer: 'https://user.invalid/', filename: 'C:\\d\\private.zip', state: 'complete', startTime: new Date().toISOString(), danger: 'safe'};
+    const h = harness({}, {virtualTime: true, downloads: downloadsMock([[foreign]]).api, tabs: {get: async (id) => ({id, url: 'about:blank', windowId: 10})}});
+    const res = await h.run('wait_download', {tabId: 1, timeoutMs: 300});
+    assert.equal(res.data, undefined);
+    assert.match(res.error, /No download/);
+    // The same about:blank tab that navigated to the file gets it.
+    const file = {id: 43, url: 'https://cdn.b.invalid/f.pdf', filename: 'C:\\d\\f.pdf', state: 'complete', startTime: new Date().toISOString(), danger: 'safe'};
+    const own = navigationDownloadHarness('about:blank', () => [foreign, file]);
+    assert.equal((await own.run('navigate', {tabId: 1, url: 'https://cdn.b.invalid/f.pdf'})).data.download_id, 43);
+    assert.equal((await own.run('wait_download', {tabId: 1, timeoutMs: 300})).data.path, file.filename);
+});
+
+test('navigate : une adresse non http(s) restée sur place ne cherche aucun téléchargement', async () => {
+    const searches = [];
+    const h = navigationDownloadHarness('https://a.invalid/', () => [], searches);
+    const res = await h.run('navigate', {tabId: 1, url: 'about:blank'});
+    assert.ok(res.error);
+    assert.equal(searches.length, 0);
 });
 
 test('2.40.6 onglet fermé : « no longer exists », pas « user\'s tab: refused »', async () => {

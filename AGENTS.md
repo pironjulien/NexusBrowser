@@ -6,6 +6,8 @@
   (`BridgeSecurity.HomeDir()` / `TestEnvironment.Home`) and check it lies under the temporary folder first; never
   `SpecialFolder.UserProfile` or a hard-coded real path. A guard test that fails writes exactly where it must not: one
   such test overwrote a real `settings.json`.
+- Several agents testing at once: give each its own `NEXUS_BROWSER_BUILD_ROOT` (default `~\.nexus\build\nexus-browser`
+  is shared). One agent's test host locks the DLLs and the other's run silently tests the previous build (18/12/2026).
 - A `browser_eval` cut by its timeout keeps running: never resend blindly after an "outcome unknown" result, read the
   page state first.
 - Never start a browser binary yourself outside the comparative bench (`benchmarks/Compare`), which puts every browser

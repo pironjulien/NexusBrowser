@@ -103,12 +103,23 @@ public sealed class BridgeServer : IAsyncDisposable
     // the extension, and the agent's next command restarts the bridge if it is down), so they no longer hold an
     // upgrade for hours.
     private long _lastAgentCommandAt = Environment.TickCount64;
+    // What the engines send by themselves, not for an agent: every live MCP session beats every few tens of seconds
+    // (and a closed one is announced by a beat), so counting them kept an idle agent's tabs holding the bridge forever.
+    // The installer's extension refresh (agent "Installer": ping, list-tabs, reload) is no agent's work either.
+    private static readonly HashSet<string> BookkeepingActions = new(StringComparer.Ordinal) { "heartbeat", "ping" };
     internal TimeSpan AgentIdleBeforeUpgrade { get; set; } = TimeSpan.FromMinutes(2);
     // Answer to a command that meets an extension reloading for an update: it never ran (retry_safe, "not_done").
     // Scheduled task the installer registers for a public install (InstallSupport.cs, TaskNames).
     internal const string UpdateTaskName = "NexusBrowser Update";
     internal const string ReloadingMessage = "The NexusBrowser extension is reloading for an update: nothing was done. " +
         "Retry in a few seconds; your tabs are kept.";
+
+    // A command bound to one connection (strictTarget) that is no longer there: nothing was sent.
+    internal const string TargetGoneMessage = "The extension connection this command was meant for is gone: nothing was sent.";
+
+    /// <summary>An answer of a command that met the extension reloading for an update (it never ran).</summary>
+    internal static bool IsReloading(string? message) =>
+        message is not null && message.StartsWith("The NexusBrowser extension is reloading for an update", StringComparison.Ordinal);
 
     internal Task ShutdownRequested => _shutdown.Task;
 
@@ -132,6 +143,7 @@ public sealed class BridgeServer : IAsyncDisposable
         // Version the extension answered to the ping sent after authentication (null until it answers): with two copies
         // connected at once (store and unpacked), commands go to the newest one, not to the last one connected.
         public Version? ExtensionVersion { get; set; }
+        public bool Probing { get; set; }
         private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         public BridgeClientConnection(WebSocket webSocket, string role, string extensionId, byte[] sessionKey, int order)
@@ -541,15 +553,19 @@ public sealed class BridgeServer : IAsyncDisposable
             await SafeCloseWebSocketAsync(ws, WebSocketCloseStatus.EndpointUnavailable, "Bridge update in progress; reconnect shortly");
             return;
         }
-        // Two different extensions at once (Web Store and unpacked copies): ask each its version once.
+        // An extension that said its version in its hello and is older than this bridge is reloaded. Without it (an
+        // extension before 2.43.2), it is asked its version, as when two different extensions are connected at once
+        // (Web Store and unpacked copies, ordered by it).
         if (client.Role == "service_worker")
         {
+            if (client.ExtensionVersion is { } said) _ = ReloadOlderExtensionAsync(client, said);
             List<BridgeClientConnection> unprobed;
             lock (_stateLock)
             {
                 var workers = _activeConnections.Where(c => c.Role == "service_worker").ToList();
-                unprobed = workers.Select(c => c.ExtensionId).Distinct().Count() > 1
-                    ? workers.Where(c => c.ExtensionVersion is null).ToList() : [];
+                unprobed = workers.Where(c => c.ExtensionVersion is null && !c.Probing &&
+                    (workers.Select(w => w.ExtensionId).Distinct().Count() > 1 || c == client)).ToList();
+                foreach (var worker in unprobed) worker.Probing = true;
             }
             foreach (var worker in unprobed)
                 _ = ProbeExtensionVersionAsync(worker);
@@ -729,6 +745,8 @@ public sealed class BridgeServer : IAsyncDisposable
 
         int order = Interlocked.Increment(ref _authOrder);
         var client = new BridgeClientConnection(ws, role, extensionId, sessKey, order);
+        // Its version, said in its hello since 2.43.2 (read only to order copies and to reload an older one).
+        if (Version.TryParse(TryGetString(hello, "version") ?? "", out var helloVersion)) client.ExtensionVersion = helloVersion;
         await client.SendAsync(new JsonObject { ["type"] = "auth_ok" }, ct);
         return client;
     }
@@ -871,9 +889,13 @@ public sealed class BridgeServer : IAsyncDisposable
     {
         try
         {
-            JsonNode? ping = await SendCommandToChromeAsync("ping", new JsonObject(), 5.0, client: null, target: client, gone: null);
+            // Strict: a ping that fell back to another connection would give this one that copy's version.
+            JsonNode? ping = await SendCommandToChromeAsync("ping", new JsonObject(), 5.0, client: null, target: client, gone: null, strictTarget: true);
             if (ping?["version"] is not JsonValue v || !v.TryGetValue(out string? text) || !Version.TryParse(text, out var version))
+            {
+                client.Probing = false;  // unreadable: a later connection (a second extension) may ask it again
                 return;
+            }
             List<string> others;
             lock (_stateLock)
             {
@@ -884,14 +906,69 @@ public sealed class BridgeServer : IAsyncDisposable
                     .ToList();
             }
             Log("INFO", $"Chrome Extension version: extension={client.ExtensionId} version={version}");
+            await ReloadOlderExtensionAsync(client, version, ping);
             if (others.Count > 0)
                 Log("WARNING", $"Several NexusBrowser extensions are connected ({client.ExtensionId} {version}, {string.Join(", ", others)}): " +
                     "commands go to the newest one; remove the older copy in chrome://extensions.");
         }
         catch (Exception caught) when (Boundary.Recoverable(caught))
         {
-            // Deliberate best-effort probe: without a version the connection keeps the order of arrival
+            // Deliberate best-effort probe: without a version the connection keeps the order of arrival, and a later
+            // connection (a second extension) may ask it again.
+            if (client.ExtensionVersion is null) client.Probing = false;
         }
+    }
+
+    // Extension id + version whose reload is under way or was accepted: never asked again.
+    private readonly HashSet<string> _reloadAsked = new(StringComparer.Ordinal);
+    // When a reload of that id + version was last not accepted (deferred, timed out, cancelled, target lost).
+    private readonly Dictionary<string, long> _reloadRefusedAt = new(StringComparer.Ordinal);
+    // Least time between two unaccepted reloads of one extension version: its reconnections cause no churn.
+    internal TimeSpan ReloadRetryInterval { get; set; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// An extension older than this bridge, once, per extension and version: since 2.43.2 an installer that keeps the
+    /// previous bridge (an agent at work) does not reload the extension either, so the two stay on one version; the
+    /// bridge that replaces it then brings its extension along. The reload waits for running commands (drain) and the
+    /// agents keep their tabs. Only the unpacked extension of this install is reloaded: the Chrome Web Store copy is
+    /// updated by the store alone (the installer has its own policy for it). One known only by its ping (before 2.43.2)
+    /// is reloaded only when that ping says it keeps agent tabs across a reload. A reload that was not accepted
+    /// (deferred past the drain, timed out, cancelled, connection lost) is tried again by a later connection, at most
+    /// once per <see cref="ReloadRetryInterval"/>.
+    /// </summary>
+    private async Task ReloadOlderExtensionAsync(BridgeClientConnection client, Version version, JsonNode? ping = null)
+    {
+        if (!Version.TryParse(BridgeSecurity.Version.Split('+', '-')[0], out var mine) || version >= mine) return;
+        if (client.ExtensionId != ExtensionRefresh.UnpackedExtensionId) return;
+        if (ping is not null && !ExtensionRefresh.KeepsTabsAcrossReload(ping)) return;
+        string key = $"{client.ExtensionId} {version}";
+        lock (_stateLock)
+        {
+            if (_reloadRefusedAt.TryGetValue(key, out long refused) &&
+                Environment.TickCount64 - refused < (long)ReloadRetryInterval.TotalMilliseconds) return;
+            if (!_reloadAsked.Add(key)) return;
+        }
+        Log("INFO", $"Extension {client.ExtensionId} {version} is older than this bridge ({mine}): reloaded to the installed version");
+        string? notAccepted;
+        try
+        {
+            // Strict: never another copy, nor the connection that replaced this one after a reconnection.
+            JsonNode? answer = await SendCommandToChromeAsync("reload_extension", new JsonObject { ["drain_s"] = ExtensionRefresh.DrainSeconds },
+                ExtensionRefresh.DrainSeconds + 5, (ExtensionRefresh.InstallerAgent, "bridge-reload-" + _instanceId), target: client, gone: null,
+                strictTarget: true);
+            notAccepted = answer?["reloading"] is JsonValue r && r.GetValueKind() == JsonValueKind.True ? null : "the extension did not say it reloads";
+        }
+        catch (Exception caught) when (Boundary.Recoverable(caught))
+        {
+            notAccepted = caught.Message;
+        }
+        if (notAccepted is null) return;
+        lock (_stateLock)
+        {
+            _reloadAsked.Remove(key);
+            _reloadRefusedAt[key] = Environment.TickCount64;
+        }
+        Log("INFO", $"Extension reload not accepted ({notAccepted}): its next connection retries it");
     }
 
     private async Task NotifyExtensionStopAsync(double left, BridgeClientConnection? target = null)
@@ -996,8 +1073,11 @@ public sealed class BridgeServer : IAsyncDisposable
         (string Agent, string Id)? client = null,
         BridgeClientConnection? target = null,
         List<string>? gone = null,
-        bool shutdownProbe = false)
+        bool shutdownProbe = false,
+        bool strictTarget = false)
     {
+        // strictTarget: the command goes to that exact connection or nowhere (never SelectTarget, no retry elsewhere).
+        if (strictTarget && target is null) throw new ArgumentNullException(nameof(target), "A strict command needs its target.");
         string normalizedAction = NormalizeAction(action);
         var payload = new JsonObject
         {
@@ -1033,6 +1113,10 @@ public sealed class BridgeServer : IAsyncDisposable
             {
                 if (shutdownProbe && target is not null && !_activeConnections.Contains(target))
                     throw new InvalidOperationException("An extension disconnected during ownership verification; bridge kept.");
+                if (strictTarget && !_activeConnections.Contains(target!))
+                    throw new InvalidOperationException(TargetGoneMessage);
+                if (strictTarget && target!.Reloading)
+                    throw new InvalidOperationException(ReloadingMessage);
                 chosen = target != null && _activeConnections.Contains(target) && !target.Reloading ? target : SelectTarget();
                 reloading = chosen is null && _activeConnections.Any(c => c.Reloading);
             }
@@ -1049,7 +1133,8 @@ public sealed class BridgeServer : IAsyncDisposable
             {
                 if (_draining && !shutdownProbe) throw new InvalidOperationException("Bridge update in progress: no command was sent; retry after reconnecting.");
                 _pendingRequests[reqId] = new PendingCommand(chosen, tcs, normalizedAction, Environment.TickCount64);
-                if (!shutdownProbe && client.HasValue) _lastAgentCommandAt = Environment.TickCount64;
+                if (!shutdownProbe && client.HasValue && client.Value.Agent != ExtensionRefresh.InstallerAgent &&
+                    !BookkeepingActions.Contains(normalizedAction)) _lastAgentCommandAt = Environment.TickCount64;
             }
 
             try
@@ -1085,6 +1170,7 @@ public sealed class BridgeServer : IAsyncDisposable
                     _activeConnections.Remove(chosen);
                 }
                 if (shutdownProbe) throw new InvalidOperationException("An extension could not be verified; bridge kept.");
+                if (strictTarget) throw new InvalidOperationException(TargetGoneMessage);
                 target = null;
             }
         }

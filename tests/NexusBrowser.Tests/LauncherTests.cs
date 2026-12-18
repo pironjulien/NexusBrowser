@@ -156,7 +156,10 @@ public sealed class LauncherTests : IDisposable
         async Task Send(string line) { await input.WriteLineAsync(line.AsMemory(), ct); await input.FlushAsync(ct); }
 
         await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}""");
-        Assert.Equal(1, (int)(await Next(TimeSpan.FromSeconds(30)))["id"]!);
+        var initialized = await Next(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, (int)initialized["id"]!);
+        // Relayed: the engine says the tool list may change (the launcher's notice after a change is then expected).
+        Assert.True((bool)initialized["result"]!["capabilities"]!["tools"]!["listChanged"]!);
         await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
         int Engine(string folder)
         {
@@ -185,6 +188,37 @@ public sealed class LauncherTests : IDisposable
         var tools = await Next(TimeSpan.FromSeconds(30));
         Assert.Equal(2, (int)tools["id"]!);
         Assert.Equal(49, tools["result"]!["tools"]!.AsArray().Count);
+        // One line per attempt in the profile's relay.log (the launcher inherits the test profile).
+        string log = File.ReadAllText(Path.Join(TestEnvironment.Home, ".nexus", "nexus-browser", "relay.log"));
+        Assert.Contains($"launcher={launcher.Process.Id} ", log);
+        Assert.Contains(next[..16], log);
+        Assert.Contains("outcome=swapped", log);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ARelayedEngineAnnouncesListChangedAndASwappedOneReclaimsNothing(bool relayed, bool swapped)
+    {
+        using var bridge = new FakeBridge((_, _) => new JsonObject());
+        string agent = "Codex";
+        using var engine = new ChildProcess(NativeExe.Path, ["--mcp", "--agent", agent], new Dictionary<string, string?>
+        {
+            ["NEXUS_BROWSER_HTTP_PORT"] = bridge.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["NEXUS_BROWSER_TOKEN_FILE"] = bridge.TokenFile,
+            [McpRelay.RelayedVariable] = relayed ? "1" : null,
+            [McpRelay.SwappedVariable] = swapped ? "1" : null,
+        }, redirectStdin: true);
+        var ct = TestContext.Current.CancellationToken;
+        await engine.Process.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""".AsMemory(), ct);
+        await engine.Process.StandardInput.FlushAsync(ct);
+        string? line = await engine.Process.StandardOutput.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), ct);
+        Assert.NotNull(line);
+        Assert.Equal(relayed, (bool)JsonNode.Parse(line)!["result"]!["capabilities"]!["tools"]!["listChanged"]!);
+        // Its first heartbeat: a swapped engine has the session's identity already, nothing to take back.
+        var beat = await bridge.WaitForAsync(r => r.Action == "heartbeat", TimeSpan.FromSeconds(30));
+        Assert.Equal(!swapped, (bool)beat.Body["params"]!["reclaim"]!);
     }
 
     [Fact]

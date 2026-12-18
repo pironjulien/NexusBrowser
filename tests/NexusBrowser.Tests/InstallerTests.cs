@@ -338,6 +338,46 @@ public sealed class InstallerTests : IDisposable
     }
 
     [Fact]
+    public void AKeptBridgeKeepsItsExtensionVersion()
+    {
+        // 18/12/2026: the extension was reloaded to 2.42.3, 2.42.4 then 2.42.5 while the kept 2.42.2 bridge served it for 3 h.
+        string first = Package("2.42.2", "first");
+        Make().Switch(first, From(first, Options()), null, sandbox: false);
+        string oldExe = Current()["exe"]!.ToString();
+        File.WriteAllText(_layout.TokenFile, new string('b', 64));  // written by the running bridge
+        _host.Processes.Add(new EngineProcesses.Entry(101, oldExe, EngineProcesses.Bridge, "command_line"));
+        _host.RunningImages = new ProcessImages([oldExe], false);
+        _host.Calls.Clear();
+        _host.OnEngine = (_, args) => args switch
+        {
+            ["--shutdown-bridge", ..] => (3, "An agent is working in its Chrome tabs; bridge kept."),
+            ["--refresh-extension", "--check-only", ..] => (1, """{"connected":true,"verified":false,"stale":true,"version":"2.42.2"}"""),
+            ["--refresh-extension", ..] => throw new InvalidOperationException("the extension must not be reloaded under the kept bridge"),
+            _ => null,
+        };
+        string second = Package("2.42.3", "second");
+        Assert.Equal(0, Make().Switch(second, From(second, Options()), null, sandbox: false));
+        Assert.Contains(_host.Calls, c => string.Join(' ', c.Args).StartsWith("--refresh-extension --check-only --wait-ready", StringComparison.Ordinal));
+        Assert.Contains("until that bridge restarts", _output.ToString());
+        Assert.DoesNotContain("reload it in chrome://extensions", _output.ToString());
+    }
+
+    [Fact]
+    public void AFullInstallLeavesNoReceiptOfAnotherVersion()
+    {
+        // 18/12/2026: update-receipt.json still said 2.42.5 "deferred" on both PCs after later full installs.
+        string first = Package("2.42.5", "first");
+        Assert.Equal(0, Make().Switch(first, From(first, Options(register: false, updateOnly: true)), null, sandbox: false));
+        string receipt = Path.Join(_layout.LocalRoot, "update-receipt.json");
+        Assert.Equal("2.42.5", Files.ReadObject(receipt)!["installed"]!.ToString());
+        string second = Package("2.42.6", "second");
+        Assert.Equal(0, Make().Switch(second, From(second, Options()), null, sandbox: false));
+        var rewritten = Files.ReadObject(receipt)!;
+        Assert.Equal("2.42.6", rewritten["installed"]!.ToString());
+        Assert.Equal(Current()["fingerprint"]!.ToString(), rewritten["fingerprint"]!.ToString());
+    }
+
+    [Fact]
     public void AnUpdateWhileTheOldEngineRunsKeepsItsFolderUntilItExits()
     {
         string first = Package("2.36.0", "first");

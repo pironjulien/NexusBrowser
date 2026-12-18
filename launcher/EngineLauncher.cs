@@ -55,7 +55,7 @@ internal static partial class EngineLauncher
         string home = AppContext.BaseDirectory;
         string suffix = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6));
         var utf8 = new System.Text.UTF8Encoding(false);
-        Process Start(string engine)
+        IRelayEngine Start(string engine, bool swapped)
         {
             var start = new ProcessStartInfo(engine)
             {
@@ -66,12 +66,16 @@ internal static partial class EngineLauncher
             foreach (string arg in args) start.ArgumentList.Add(arg);
             start.Environment[McpRelay.SuffixVariable] = suffix;
             start.Environment[McpRelay.SessionPidVariable] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            // Relayed: the engine announces tools.listChanged. Swapped: it takes over this session's identity (nothing to reclaim).
+            start.Environment[McpRelay.RelayedVariable] = "1";
+            if (swapped) start.Environment[McpRelay.SwappedVariable] = "1";
+            else start.Environment.Remove(McpRelay.SwappedVariable);
             var child = Process.Start(start) ?? throw new Win32Exception("no process");
             if (job is not null) AssignProcessToJobObject(job, child.Handle);
-            return child;
+            return new ProcessEngine(child);
         }
         McpRelay relay;
-        try { relay = new McpRelay(() => Resolve(home), engine => Start(engine), new StreamReader(Console.OpenStandardInput(), utf8), Console.OpenStandardOutput(), TimeSpan.FromSeconds(5)); }
+        try { relay = new McpRelay(() => Resolve(home), Start, new StreamReader(Console.OpenStandardInput(), utf8), Console.OpenStandardOutput(), TimeSpan.FromSeconds(5), McpRelay.DefaultLog()); }
         catch (Win32Exception error)
         {
             Console.Error.WriteLine($"NexusBrowser: the engine {firstEngine} could not start ({error.Message}).");

@@ -51,6 +51,9 @@ public sealed partial class McpServer
             }
             return failure.ToJsonString(CompactJson);
         }
+        // An answer that states its own outcome (browser_batch whose until could not be read) knows better than a guess
+        // from its error text.
+        if (failure["outcome"] is not null) return failure.ToJsonString(CompactJson);
         if (idempotent)
         {
             failure["retry_safe"] = true;

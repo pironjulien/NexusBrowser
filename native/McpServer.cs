@@ -151,6 +151,7 @@ public sealed partial class McpServer : IDisposable
     private readonly ConcurrentDictionary<string, string> _statelessSessions = new(StringComparer.Ordinal);
     private CancellationTokenSource? _heartbeatCts;
     private Task? _heartbeatTask;
+    private readonly bool _relayed, _swapped;
 
     private Accords SessionAccords((string Agent, string Id) identity) =>
         _sessionAccords.GetOrAdd(identity.Id, _ => new Accords());
@@ -285,6 +286,10 @@ public sealed partial class McpServer : IDisposable
         _processPid = int.TryParse(Environment.GetEnvironmentVariable("NEXUS_BROWSER_SESSION_PID"), NumberStyles.None, CultureInfo.InvariantCulture, out int sessionPid)
             && sessionPid > 0 && sessionPid != Environment.ProcessId && BridgeSecurity.ProcessRunning(sessionPid) ? sessionPid : Environment.ProcessId;
         _tokenFile = tokenFile;
+        // Relayed (launcher\McpRelay.cs): the launcher may change the engine during the session and then tells the client
+        // the tool list may have changed. Swapped: started by such a change, with the session's identity: nothing to reclaim.
+        _relayed = Environment.GetEnvironmentVariable("NEXUS_BROWSER_RELAYED") == "1";
+        _swapped = Environment.GetEnvironmentVariable("NEXUS_BROWSER_SWAPPED") == "1";
 
         if (bridgeHttpPort.HasValue)
         {
@@ -333,7 +338,7 @@ public sealed partial class McpServer : IDisposable
         var ct = _heartbeatCts.Token;
         _heartbeatTask = Task.Run(async () =>
         {
-            bool reclaim = true;
+            bool reclaim = !_swapped;
             while (!ct.IsCancellationRequested)
             {
                 try
@@ -972,7 +977,7 @@ public sealed partial class McpServer : IDisposable
                 return StatelessMcp.Unsupported(idNode, modern);
             JsonObject result = method switch
             {
-                "initialize" => HandleInitialize(@params),
+                "initialize" => HandleInitialize(@params, _relayed),
                 "server/discover" => HandleDiscover(),
                 "ping" => new JsonObject(),
                 "tools/list" => HandleToolsList(),
@@ -1027,14 +1032,15 @@ public sealed partial class McpServer : IDisposable
             }),
     };
 
-    private static JsonObject HandleInitialize(JsonObject? @params)
+    private static JsonObject HandleInitialize(JsonObject? @params, bool relayed)
     {
         return new JsonObject
         {
             ["protocolVersion"] = NegotiateProtocolVersion(@params?["protocolVersion"]),
             ["capabilities"] = new JsonObject
             {
-                ["tools"] = new JsonObject { ["listChanged"] = false },
+                // Relayed by the stable launcher: it sends notifications/tools/list_changed after changing the engine.
+                ["tools"] = new JsonObject { ["listChanged"] = relayed },
             },
             ["serverInfo"] = BuildServerInfo(),
             ["instructions"] = Instructions,
@@ -1546,7 +1552,22 @@ public sealed partial class McpServer : IDisposable
                 int timeoutMs = GetInt(args, "timeout_ms", 30000);
                 p["timeoutMs"] = timeoutMs;
                 if (args["since_ms"] is not null) p["since"] = args["since_ms"]!.DeepClone();
-                return await CallBridgeFormattedAsync("wait-download", p, 20.0, identity, pid, waitMs: timeoutMs, ct: ct);
+                // An extension reloading for an update during the wait is back within seconds: the wait goes on until
+                // its deadline. Without since_ms the extension derives since from the tab's last action, which a reload
+                // loses (it would fall back to its own "now - 60 s"): the retries pin since to 5 s before this call started.
+                // Not 60 s: an earlier file of the same site, finished in that window, would be answered as this one.
+                long calledAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                double deadline = EmergencyStop.NowMonotonic() + timeoutMs / 1000.0;
+                while (true)
+                {
+                    string answer = await CallBridgeFormattedAsync("wait-download", p, 20.0, identity, pid, waitMs: (int)p["timeoutMs"]!, ct: ct);
+                    if (!BridgeServer.IsReloading(GetString(JsonNode.Parse(answer) as JsonObject ?? [], "error"))) return answer;
+                    double left = deadline - EmergencyStop.NowMonotonic() - ReloadPollSeconds;
+                    if (left < 0.1) return answer;  // under 0.1 s: (int) ms could be 0, which the extension reads as its 30 s default
+                    await Task.Delay(TimeSpan.FromSeconds(ReloadPollSeconds), ct);
+                    p["timeoutMs"] = (int)(left * 1000);
+                    if (p["since"] is null) p["since"] = calledAtMs - 5000;
+                }
             }
 
             case "browser_network_record":
@@ -2424,7 +2445,14 @@ public sealed partial class McpServer : IDisposable
                     // or by an IntersectionObserver never appeared in a background tab.
                     ["render"] = true,
                 };
-                var found = await CallBridgeRawAsync("find", findParams, Math.Min(20.0, Math.Max(5.0, left + 2.0)), identity, pid, ct) as JsonObject;
+                JsonObject? found;
+                try { found = await CallBridgeRawAsync("find", findParams, Math.Min(20.0, Math.Max(5.0, left + 2.0)), identity, pid, ct) as JsonObject; }
+                catch (InvalidOperationException ex) when (BridgeServer.IsReloading(ex.Message) && EmergencyStop.NowMonotonic() + ReloadPollSeconds < deadline)
+                {
+                    // The extension reloads for an update (seen 18/12/2026, 15:43): it is back within seconds, the wait goes on.
+                    await Task.Delay(TimeSpan.FromSeconds(ReloadPollSeconds), ct);
+                    continue;
+                }
                 // A dialog opened while waiting blocks the page: said as such (browser_handle_dialog), like every read.
                 if (found is not null && GetBool(found, "dialogOpened", false)) return PageEnvelope(found, identity, findParams);
                 if (found is null || TryGetInt(found, "count") is not { } count)
@@ -2481,6 +2509,9 @@ public sealed partial class McpServer : IDisposable
         JsonObject? untilLocator = until?["absent"] as JsonObject ?? until?["locator"] as JsonObject;
         bool untilAbsent = until?["absent"] is JsonObject;
         if (until is not null && untilLocator is null) return ErrorJson("until needs locator (stop once it is found) or absent (stop once it is gone)");
+        // The condition is read in a tab: without any, it could never be read (and "absent" would hold at once).
+        if (until is not null && TryGetInt(args, "tab_id") is null && !steps.Any(step => TryGetInt(step?["args"] as JsonObject, "tab_id") is not null))
+            return WithOutcome(ErrorJson("until needs a tab: give tab_id to the batch (or to its steps). Nothing was done."), false);
 
         int? defaultTab = TryGetInt(args, "tab_id");
         int? lastTab = defaultTab;
@@ -2489,22 +2520,51 @@ public sealed partial class McpServer : IDisposable
         var passes = new JsonArray();
         int pass = 0;
         bool met = false;
+        string? unreadable = null;
 
-        // The condition, read with browser_find on the batch's tab (or the last step's): true once it holds.
-        async Task<bool> UntilMetAsync()
+        // The condition, read with browser_find on the batch's tab (or the last step's): true once it holds, null when
+        // it cannot be read (find failed or gave no count): then nothing tells whether it holds (unreadable says why).
+        async Task<bool?> UntilMetAsync()
         {
-            if (untilLocator is null || lastTab is null) return false;
-            var find = new JsonObject { ["locator"] = untilLocator.DeepClone(), ["limit"] = 1 };
-            if (lastTab is int tab) find["tab_id"] = tab;
+            if (untilLocator is null || lastTab is not int tab) { unreadable = "no tab to read the condition in"; return null; }
+            var find = new JsonObject { ["locator"] = untilLocator.DeepClone(), ["limit"] = 1, ["tab_id"] = tab };
             string raw = await ExecuteToolAsync("browser_find", find, identity, pid, appel, ct);
-            var data = (JsonNode.Parse(raw) as JsonObject)?["data"] as JsonObject;
-            int count = data?["count"] is JsonValue c && c.TryGetValue<int>(out int n) ? n : 0;
+            var answer = JsonNode.Parse(raw) as JsonObject;
+            if (answer is null || GetString(answer, "status") == "error" || TryGetInt(answer["data"] as JsonObject, "count") is not int count)
+            {
+                unreadable = (answer is null ? null : GetString(answer, "error")) ?? "browser_find gave no count";
+                return null;
+            }
             return untilAbsent ? count == 0 : count > 0;
+        }
+
+        // The condition unknown: stop there, never run more steps blind nor report it as not met.
+        async Task<string> UntilUnknownAsync()
+        {
+            bool ran = pass > 0 || results.Count > 0;
+            var unknown = new JsonObject
+            {
+                ["status"] = "error",
+                ["error"] = $"until could not be read ({unreadable}) after {pass} pass(es) of the steps: whether it holds is unknown. Read the page before deciding what to do.",
+                ["until_met"] = null,
+                ["outcome"] = ran ? "unknown" : "not_done",
+                ["retry_safe"] = !ran,
+                ["passes_run"] = pass,
+                ["steps"] = results,
+            };
+            if (keepAll && passes.Count > 0) unknown["passes"] = passes;
+            return await BatchChangesAsync(unknown, ran);
         }
 
         for (pass = 0; pass < repeat; pass++)
         {
-            if (until is not null && (met = await UntilMetAsync())) break;
+            // Without a batch tab, the condition is first read in the tab of the steps, once they ran.
+            if (until is not null && lastTab is not null)
+            {
+                bool? holds = await UntilMetAsync();
+                if (holds is null) return await UntilUnknownAsync();
+                if (met = holds.Value) break;
+            }
             if (pass > 0)
             {
                 if (keepAll) passes.Add((JsonNode)results);
@@ -2560,7 +2620,12 @@ public sealed partial class McpServer : IDisposable
             }
         }
         }
-        if (until is not null && !met && pass == repeat) met = await UntilMetAsync();
+        if (until is not null && !met && pass == repeat)
+        {
+            bool? holds = await UntilMetAsync();
+            if (holds is null) return await UntilUnknownAsync();
+            met = holds.Value;
+        }
 
         var done = new JsonObject
         {
@@ -2859,6 +2924,9 @@ public sealed partial class McpServer : IDisposable
     // heavy page (x.com) about 70 ms a character, so a fixed 20 s cut a post in the middle (24/11, 27/11: outcome
     // unknown, text half typed). The budget follows the text, within the bridge limit.
     internal const double PerKeySeconds = 0.15, PerShortcutSeconds = 0.25;
+
+    // A wait that meets the extension reloading for an update polls again after this delay, until its own deadline.
+    private const double ReloadPollSeconds = 0.5;
 
     /// <summary>Transport budget of a key-by-key typing: the wait before it, each character and shortcut, the margin;
     /// never under the ordinary 20 s, at most <see cref="MaxTransportSeconds"/>.</summary>

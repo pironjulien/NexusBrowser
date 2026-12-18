@@ -379,7 +379,7 @@ internal static class FakeExtension
 
     /// <summary>Client side of the handshake; asserts the server proof and the signed auth_ok.</summary>
     public static async Task<(string ClientNonce, string ServerNonce, BridgeAuth.Channel Channel)> HandshakeAsync(
-        WebSocket ws, string key, string? authMode, string role, string extensionId = Id)
+        WebSocket ws, string key, string? authMode, string role, string extensionId = Id, string? version = null)
     {
         var ct = TestContext.Current.CancellationToken;
         string clientNonce = BridgeAuth.NewNonce();
@@ -390,6 +390,7 @@ internal static class FakeExtension
             ["client_nonce"] = clientNonce,
             ["role"] = role,
             ["extension_id"] = extensionId,
+            ["version"] = version ?? BridgeSecurity.Version.Split('+', '-')[0],
         };
         if (authMode is not null) hello["auth"] = authMode;
         await SendAsync(ws, hello, ct);

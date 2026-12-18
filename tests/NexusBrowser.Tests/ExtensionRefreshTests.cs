@@ -84,6 +84,58 @@ public sealed class ExtensionRefreshTests
         Assert.False((bool)report["verified"]!);
     }
 
+    /// <summary>Clock that moves only when the refresh waits.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public TimeSpan Now => TimeSpan.FromTicks(_ticks);
+        public Task Delay(TimeSpan span, CancellationToken ct) { _ticks += span.Ticks; return Task.CompletedTask; }
+    }
+
+    [Theory]
+    [InlineData(BridgeServer.ReloadingMessage)]  // the bridge, or the extension's RELOADING_MESSAGE (same text)
+    [InlineData("reload_extension is already in progress: nothing was done.")]  // the extension while it drains
+    public async Task AReloadAlreadyUnderWayIsVerifiedAcrossItsDrainInsteadOfFailing(string refusal)
+    {
+        // The bridge reloads an older extension by itself (2.43.2): the installer's own reload meets it. It is a
+        // reload under way, verified for its whole drain, never "reload it in chrome://extensions".
+        var clock = new ManualClock();
+        TimeSpan? refused = null;
+        var bridge = new Bridge((action, _) =>
+        {
+            if (action == "list-tabs") return AgentTab();
+            if (action == "reload_extension") { refused = clock.Now; throw new InvalidOperationException(refusal); }
+            // Back on this version once its drain (up to DrainSeconds) is over, past the usual 10 s of verification.
+            return refused is { } at && clock.Now - at >= TimeSpan.FromSeconds(ExtensionRefresh.DrainSeconds - 5) ? CurrentPing : DrainingPing();
+        });
+        var (code, report) = await ExtensionRefresh.RunAsync(bridge.Call, false, 0, Expected.Version, Expected.Features, clock.Delay,
+            TestContext.Current.CancellationToken, time: clock);
+        Assert.True(code == ExtensionRefresh.Current, report.ToJsonString());
+        Assert.True((bool)report["reloaded"]!);
+        Assert.Equal(1, (int)report["agent_tabs_kept"]!);
+        Assert.Single(bridge.Calls, "reload_extension");
+    }
+
+    [Fact]
+    public async Task AReloadUnderWayThatIsNotDoneInTimeIsBusyNeverTheWrongFolderHint()
+    {
+        // The bridge's own reload, deferred while an agent finishes a long command: the extension stays older for now.
+        var clock = new ManualClock();
+        var bridge = new Bridge((action, _) =>
+        {
+            if (action == "list-tabs") return AgentTab();
+            if (action == "reload_extension") throw new InvalidOperationException("reload_extension is already in progress: nothing was done.");
+            return DrainingPing();
+        });
+        var (code, report) = await ExtensionRefresh.RunAsync(bridge.Call, false, 0, Expected.Version, Expected.Features, clock.Delay,
+            TestContext.Current.CancellationToken, time: clock);
+        Assert.Equal(ExtensionRefresh.Busy, code);
+        Assert.Equal("reload-under-way-unconfirmed", (string?)report["reason"]);
+        Assert.Null(report["hint"]);
+    }
+
     [Fact]
     public async Task CheckOnlyStillReportsAgentTabsSoTheRunningBridgeIsKept()
     {
