@@ -13,7 +13,8 @@ A review of the day's releases, run against their code and the logs of 18/12/202
 - An agent's idle tabs really stop holding a bridge upgrade: each session's periodic heartbeat counted as work, so
   2.42.4's rule never applied (the 2.42.2 bridge served the 2.42.5 extension for 3 h). A kept bridge no longer gets its
   extension reloaded to the new version either: both stay on one version, and the bridge that replaces it reloads an
-  older extension itself (once, only the unpacked copy of this install, after running commands finish).
+  older extension itself (once, only the unpacked copy of this install, after running commands finish). A heartbeat
+  or ping in flight no longer counts as a running command when the installer asks the bridge to stop.
 - The session relay of 2.43.0: one engine change at a time; a build that failed to start is retried after 2 min, one
   that did not answer after 30 min; client requests are no longer held while the old engine ends; an engine that ends
   by itself ends the session; ids compared by value; no change while the engine holds a pending accord; the engine

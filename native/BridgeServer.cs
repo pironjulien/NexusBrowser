@@ -97,7 +97,7 @@ public sealed class BridgeServer : IAsyncDisposable
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _draining;
-    private int _httpCommands;
+    private int _httpCommands, _httpBookkeeping;
     // When an agent last sent a command (monotonic ms; the bridge's start counts as one). Agent tabs keep the bridge
     // only while their agent is working: an idle agent's tabs stay its own across a bridge upgrade (ownership lives in
     // the extension, and the agent's next command restarts the bridge if it is down), so they no longer hold an
@@ -1391,7 +1391,9 @@ public sealed class BridgeServer : IAsyncDisposable
                 bool busy;
                 lock (_stateLock)
                 {
-                    busy = _draining || _httpCommands != 0 || _pendingRequests.Count != 0;
+                    // A heartbeat or ping in flight is no agent work: the stopped bridge answers it with an error the
+                    // session ignores (refusing for it deferred an idle upgrade, CI of 2.43.2).
+                    busy = _draining || _httpCommands != _httpBookkeeping || _pendingRequests.Values.Any(p => !BookkeepingActions.Contains(p.Action));
                     if (!busy) _draining = true;
                 }
                 if (busy)
@@ -1612,11 +1614,12 @@ public sealed class BridgeServer : IAsyncDisposable
                 }
 
                 headers.TryGetValue(BridgeSecurity.PidHeader.ToLowerInvariant(), out var pidHdr);
+                bool bookkeeping = BookkeepingActions.Contains(normalized);
                 bool draining;
                 lock (_stateLock)
                 {
                     draining = _draining;
-                    if (!draining) _httpCommands++;
+                    if (!draining) { _httpCommands++; if (bookkeeping) _httpBookkeeping++; }
                 }
                 if (draining)
                 {
@@ -1665,7 +1668,7 @@ public sealed class BridgeServer : IAsyncDisposable
                         });
                     }
                 }
-                finally { lock (_stateLock) _httpCommands--; }
+                finally { lock (_stateLock) { _httpCommands--; if (bookkeeping) _httpBookkeeping--; } }
                 return;
             }
 
