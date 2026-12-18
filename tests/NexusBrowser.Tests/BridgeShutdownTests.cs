@@ -286,7 +286,7 @@ public sealed class BridgeShutdownTests : IDisposable
         await Task.Delay(300, TestContext.Current.CancellationToken);
         // A second extension connects: both are asked their version, the first one again since its answer was unreadable.
         var store = await ConnectExtension(bridge, token, "", _ => Ok(new JsonObject { ["version"] = "2.0.0" }), StoreId);
-        await Until(() => ActionsOf(unpacked).Count(a => a == "ping") >= 2);
+        await Until(() => ActionsOf(unpacked).Count(a => a == "ping") >= 2 && ActionsOf(store).Contains("ping"));  // two probes, in any order
         Assert.Equal(2, ActionsOf(unpacked).Count(a => a == "ping"));
         Assert.Contains("ping", ActionsOf(store));
     }
