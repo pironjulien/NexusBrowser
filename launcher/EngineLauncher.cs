@@ -28,9 +28,11 @@ internal static partial class EngineLauncher
             Console.Error.WriteLine("NexusBrowser: " + error.Message + " Run the NexusBrowser installer again.");
             return Unavailable;
         }
+        using var job = KillOnCloseJob();
+        // MCP over stdio: relayed, so that a later build replaces the engine during the session (McpRelay.cs).
+        if (args.Contains("--mcp") && !args.Contains("--http")) return RunRelayed(args, engine, job);
         var start = new ProcessStartInfo(engine) { UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory };
         foreach (string arg in args) start.ArgumentList.Add(arg);
-        using var job = KillOnCloseJob();
         Process child;
         try { child = Process.Start(start) ?? throw new Win32Exception("no process"); }
         catch (Win32Exception error)
@@ -46,6 +48,36 @@ internal static partial class EngineLauncher
             child.WaitForExit();
             return child.ExitCode;
         }
+    }
+
+    private static int RunRelayed(string[] args, string firstEngine, SafeJobHandle? job)
+    {
+        string home = AppContext.BaseDirectory;
+        string suffix = Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6));
+        var utf8 = new System.Text.UTF8Encoding(false);
+        Process Start(string engine)
+        {
+            var start = new ProcessStartInfo(engine)
+            {
+                UseShellExecute = false, WorkingDirectory = Environment.CurrentDirectory,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                StandardInputEncoding = utf8, StandardOutputEncoding = utf8,
+            };
+            foreach (string arg in args) start.ArgumentList.Add(arg);
+            start.Environment[McpRelay.SuffixVariable] = suffix;
+            start.Environment[McpRelay.SessionPidVariable] = Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var child = Process.Start(start) ?? throw new Win32Exception("no process");
+            if (job is not null) AssignProcessToJobObject(job, child.Handle);
+            return child;
+        }
+        McpRelay relay;
+        try { relay = new McpRelay(() => Resolve(home), engine => Start(engine), new StreamReader(Console.OpenStandardInput(), utf8), Console.OpenStandardOutput(), TimeSpan.FromSeconds(5)); }
+        catch (Win32Exception error)
+        {
+            Console.Error.WriteLine($"NexusBrowser: the engine {firstEngine} could not start ({error.Message}).");
+            return Unavailable;
+        }
+        using (relay) return relay.Run(TimeSpan.FromSeconds(10));
     }
 
     /// <summary>The engine current.json (next to the launcher) names. The installers replace that file atomically; a

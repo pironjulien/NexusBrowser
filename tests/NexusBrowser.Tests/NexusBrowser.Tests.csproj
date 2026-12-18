@@ -24,5 +24,6 @@
     <!-- The stable launcher's logic (its entry point stays in launcher\Program.cs): a project reference would bring a
          second NexusBrowser.dll next to the engine's. LauncherTests also publishes and runs the real launcher. -->
     <Compile Include="..\..\launcher\EngineLauncher.cs" Link="Launcher\EngineLauncher.cs" />
+    <Compile Include="..\..\launcher\McpRelay.cs" Link="Launcher\McpRelay.cs" />
   </ItemGroup>
 </Project>

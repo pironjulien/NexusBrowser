@@ -396,6 +396,42 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task BatchLoopsUntilTheElementShowsInOneCall()
+    {
+        // 18/12/2026: a virtualized list cost 25 round trips (scroll, find, scroll...) on the bench.
+        int scrolls = 0;
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "scroll" => new JsonObject { ["success"] = true, ["position"] = ++scrolls * 400 },
+            "find" => new JsonObject { ["count"] = scrolls >= 3 ? 1 : 0, ["candidates"] = new JsonArray() },
+            _ => new JsonObject { ["success"] = true },
+        });
+        var found = await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":10,"until":{"locator":{"role":"option","name":"Contact 120"}},"steps":[{"tool":"browser_scroll","args":{"direction":"down"}}]}"""));
+        Assert.False((bool)found["isError"]!, Payload(found).ToJsonString());
+        Assert.Equal(3, scrolls);
+        Assert.Equal(3, (int)Payload(found)["passes_run"]!);
+        Assert.True((bool)Payload(found)["until_met"]!);
+        Assert.Single(Payload(found)["steps"]!.AsArray());  // the last pass only
+
+        // Already there: nothing runs. Never there: an error that says so, after the passes allowed.
+        var none = await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":10,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{}}]}"""));
+        Assert.Equal(0, (int)Payload(none)["passes_run"]!);
+        Assert.Equal(3, scrolls);
+        var gone = await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":4,"keep_all":true,"until":{"absent":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{}}]}"""));
+        Assert.True((bool)gone["isError"]!);
+        Assert.False((bool)Payload(gone)["until_met"]!);
+        Assert.Equal("partial", (string)Payload(gone)["outcome"]!);
+        Assert.Equal(4, (int)Payload(gone)["passes_run"]!);
+        Assert.Equal(3, Payload(gone)["passes"]!.AsArray().Count);
+        var refused = await session.CallAsync("browser_batch", Args("""{"repeat":51,"steps":[{"tool":"browser_list_tabs","args":{}}]}"""));
+        Assert.True((bool)refused["isError"]!);
+        Assert.Contains("repeat", (string)Payload(refused)["error"]!);
+    }
+
+    [Fact]
     public async Task WebMcpUsesAnIsolatedProbeChecksTheSchemaAndRequiresAccord()
     {
         bool called = false;

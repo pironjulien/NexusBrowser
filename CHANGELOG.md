@@ -5,6 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.43.0] - 2026-12-18
+
+### Added
+- A running AI session moves to a new NexusBrowser build by itself. An AI app keeps its MCP server for days: on
+  18/12/2026 a Claude conversation opened on 16/12 still ran the 2.40.18 engine, six releases later. The stable
+  launcher now relays the session's messages to the engine; once an update has installed a new build and the session
+  is idle (no request awaiting its answer, nothing received for 5 s), it starts the new engine, replays the session's
+  handshake to it, ends the old one and tells the client that the tool list may have changed. The session keeps its
+  identity, so its tabs stay its own. Sessions started before this version keep their engine until they end.
+- `browser_batch` loops: `repeat` (up to 50 passes) with `until={"locator": ...}` (stop once the element is on the page)
+  or `until={"absent": ...}` (once it is gone), and `keep_all` to return every pass. Scrolling a virtualized list
+  until a row shows, or clicking "Next" until a result appears, is one call instead of one per step (25 round trips
+  for one row on the bench).
+
 ## [2.42.6] - 2026-12-18
 
 ### Fixed
@@ -2671,7 +2685,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...HEAD
+[2.43.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...v2.43.0
 [2.42.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...v2.42.6
 [2.42.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...v2.42.5
 [2.42.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...v2.42.4

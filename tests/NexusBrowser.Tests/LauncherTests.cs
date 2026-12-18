@@ -136,6 +136,58 @@ public sealed class LauncherTests : IDisposable
     }
 
     [Fact]
+    public async Task AnIdleSessionMovesToTheNewBuildAndKeepsItsIdentity()
+    {
+        // 18/12/2026: a Claude conversation opened on 16/12 still ran the 2.40.18 engine six releases later.
+        string stable = await InstalledAsync();
+        string agent = "relay-" + Guid.NewGuid().ToString("N")[..12];
+        using var launcher = new ChildProcess(stable, ["--mcp", "--agent", agent], redirectStdin: true);
+        var input = launcher.Process.StandardInput;
+        var output = launcher.Process.StandardOutput;
+        var ct = TestContext.Current.CancellationToken;
+        async Task<JsonNode> Next(TimeSpan within)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(within);
+            string? line = await output.ReadLineAsync(limit.Token);
+            Assert.NotNull(line);
+            return JsonNode.Parse(line)!;
+        }
+        async Task Send(string line) { await input.WriteLineAsync(line.AsMemory(), ct); await input.FlushAsync(ct); }
+
+        await Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}""");
+        Assert.Equal(1, (int)(await Next(TimeSpan.FromSeconds(30)))["id"]!);
+        await Send("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
+        int Engine(string folder)
+        {
+            foreach (var process in Process.GetProcessesByName("NexusBrowser"))
+                using (process)
+                    if (process.Id != launcher.Process.Id && EngineProcesses.Read(process.Id).CommandLine is { } line && line.Contains(agent, StringComparison.Ordinal)
+                        && line.Contains(folder, StringComparison.OrdinalIgnoreCase)) return process.Id;
+            return 0;
+        }
+        Assert.NotEqual(0, Engine(Fingerprint[..16]));
+
+        // An update: a new build and a new current.json (the same engine in another versions folder, as a release makes).
+        string next = new string('a', 64);
+        string build = Path.Join(Home, "versions", next[..16]);
+        using (var mklink = Process.Start(new ProcessStartInfo("cmd.exe", ["/d", "/c", "mklink", "/J", build, Path.GetDirectoryName(NativeExe.Path)!])
+               { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!)
+            mklink.WaitForExit();
+        File.WriteAllBytes(Path.Join(Home, "current.json"), Current(Path.Join(build, "NexusBrowser.exe"), next));
+
+        // Idle: the launcher changes engines, answers nothing for the replayed handshake, and says the tools may have changed.
+        var notice = await Next(TimeSpan.FromSeconds(45));
+        Assert.Equal("notifications/tools/list_changed", notice["method"]!.ToString());
+        Assert.NotEqual(0, Engine(next[..16]));
+        Assert.Equal(0, Engine(Fingerprint[..16]));
+        await Send("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+        var tools = await Next(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, (int)tools["id"]!);
+        Assert.Equal(49, tools["result"]!["tools"]!.AsArray().Count);
+    }
+
+    [Fact]
     public async Task KillingTheLauncherEndsItsEngine()
     {
         string stable = await InstalledAsync();

@@ -276,10 +276,14 @@ public sealed partial class McpServer : IDisposable
         if (string.IsNullOrEmpty(rawAgent))
             rawAgent = "Nexus";
         _processAgent = KnownAgents.TryGetValue(rawAgent, out var mapped) ? mapped : rawAgent;
-        string suffix = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
+        // Started by the stable launcher's relay (launcher\McpRelay.cs): the session's suffix and the launcher's process id,
+        // the same for every engine of the session, so a newer build taking over keeps its tabs (not orphans).
+        string suffix = Environment.GetEnvironmentVariable("NEXUS_BROWSER_CLIENT_SUFFIX") is { Length: 12 } given && given.All(Uri.IsHexDigit)
+            ? given.ToLowerInvariant() : Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
         string clientId = $"{_processAgent.ToLowerInvariant().Replace(' ', '-')}-{suffix}";
         _processIdentity = BridgeSecurity.CheckIdentity(_processAgent, clientId) ?? ("Nexus", $"nexus-{suffix}");
-        _processPid = Environment.ProcessId;
+        _processPid = int.TryParse(Environment.GetEnvironmentVariable("NEXUS_BROWSER_SESSION_PID"), NumberStyles.None, CultureInfo.InvariantCulture, out int sessionPid)
+            && sessionPid > 0 && sessionPid != Environment.ProcessId && BridgeSecurity.ProcessRunning(sessionPid) ? sessionPid : Environment.ProcessId;
         _tokenFile = tokenFile;
 
         if (bridgeHttpPort.HasValue)
@@ -2467,11 +2471,45 @@ public sealed partial class McpServer : IDisposable
             return ErrorJson("steps must be a non-empty list");
         if (steps.Count > 30)
             return ErrorJson($"At most 30 steps per batch ({steps.Count} given)");
+        // repeat / until (18/12/2026): the loop an agent otherwise runs call by call ("scroll, look for it, scroll
+        // again..."), here in one call: a virtualized list cost 25 round trips and as many answers on the bench.
+        int repeat = GetInt(args, "repeat", 1);
+        if (repeat is < 1 or > 50) return ErrorJson("repeat must be between 1 and 50");
+        if (steps.Count * repeat > 300) return ErrorJson($"At most 300 steps run per batch (steps x repeat = {steps.Count * repeat})");
+        var until = args["until"] as JsonObject;
+        if (args["until"] is not null && until is null) return ErrorJson("until must be an object: {locator} (found) or {absent: locator}");
+        JsonObject? untilLocator = until?["absent"] as JsonObject ?? until?["locator"] as JsonObject;
+        bool untilAbsent = until?["absent"] is JsonObject;
+        if (until is not null && untilLocator is null) return ErrorJson("until needs locator (stop once it is found) or absent (stop once it is gone)");
 
         int? defaultTab = TryGetInt(args, "tab_id");
         int? lastTab = defaultTab;
+        bool keepAll = GetBool(args, "keep_all", false);
         var results = new JsonArray();
+        var passes = new JsonArray();
+        int pass = 0;
+        bool met = false;
 
+        // The condition, read with browser_find on the batch's tab (or the last step's): true once it holds.
+        async Task<bool> UntilMetAsync()
+        {
+            if (untilLocator is null || lastTab is null) return false;
+            var find = new JsonObject { ["locator"] = untilLocator.DeepClone(), ["limit"] = 1 };
+            if (lastTab is int tab) find["tab_id"] = tab;
+            string raw = await ExecuteToolAsync("browser_find", find, identity, pid, appel, ct);
+            var data = (JsonNode.Parse(raw) as JsonObject)?["data"] as JsonObject;
+            int count = data?["count"] is JsonValue c && c.TryGetValue<int>(out int n) ? n : 0;
+            return untilAbsent ? count == 0 : count > 0;
+        }
+
+        for (pass = 0; pass < repeat; pass++)
+        {
+            if (until is not null && (met = await UntilMetAsync())) break;
+            if (pass > 0)
+            {
+                if (keepAll) passes.Add((JsonNode)results);
+                results = new JsonArray();
+            }
         for (int index = 0; index < steps.Count; index++)
         {
             var stepObj = steps[index] as JsonObject;
@@ -2511,20 +2549,41 @@ public sealed partial class McpServer : IDisposable
             lastTab = TryGetInt(stepArgs, "tab_id") ?? lastTab;
             if (status == "error")
             {
-                return await BatchChangesAsync(new JsonObject
+                var stopped = new JsonObject
                 {
                     ["status"] = "error",
                     ["stopped_at"] = index,
                     ["steps"] = results,
-                }, index > 0);
+                };
+                if (repeat > 1) { stopped["pass"] = pass + 1; if (keepAll) stopped["passes"] = passes; }
+                return await BatchChangesAsync(stopped, index > 0 || pass > 0);
             }
         }
+        }
+        if (until is not null && !met && pass == repeat) met = await UntilMetAsync();
 
-        return await BatchChangesAsync(new JsonObject
+        var done = new JsonObject
         {
             ["status"] = "success",
             ["steps"] = results,
-        }, true);
+        };
+        if (repeat > 1 || until is not null)
+        {
+            // steps: the last pass run; passes (keep_all): the earlier ones, oldest first.
+            done["passes_run"] = pass;
+            if (keepAll && passes.Count > 0) done["passes"] = passes;
+        }
+        if (until is not null)
+        {
+            done["until_met"] = met;
+            if (!met)
+            {
+                done["status"] = "error";
+                done["error"] = $"until not met after {pass} pass(es) of the steps: {(untilAbsent ? "still present" : "not found")}. Read the page before deciding what to do.";
+                done["outcome"] = "partial";
+            }
+        }
+        return await BatchChangesAsync(done, pass > 0);
 
         // include_changes: one diff of the page after the last step run (none if no step reached it).
         async Task<string> BatchChangesAsync(JsonObject answer, bool ran)
