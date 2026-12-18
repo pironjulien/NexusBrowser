@@ -56,6 +56,24 @@ internal sealed class Cdp : IAsyncDisposable
         {
             // A timed-out call aborts the socket (a cancelled receive does): the bench reconnects instead of losing its
             // view of the browser for the rest of the run. Sessions of the old connection are gone; callers attach anew.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return await SendOnceAsync(method, parameters, sessionId, timeoutSeconds); }
+                // Chrome can drop the DevTools connection under it (seen at the end of a 432-trial run, which then lost
+                // every result): a browser-level call is sent again once on a new connection. A session-level call is
+                // not, its session died with the old connection.
+                catch (Exception error) when (error is IOException or WebSocketException && attempt == 0 && sessionId is null)
+                {
+                    socket.Abort();
+                }
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    async Task<JsonNode?> SendOnceAsync(string method, JsonObject? parameters, string? sessionId, double timeoutSeconds)
+    {
+        {
             if (socket.State != WebSocketState.Open)
             {
                 socket.Dispose();
@@ -83,7 +101,6 @@ internal sealed class Cdp : IAsyncDisposable
                 return reply["result"];
             }
         }
-        finally { gate.Release(); }
     }
 
     public async Task<JsonArray> PageTargetsAsync()

@@ -79,8 +79,9 @@ internal static class Bench
             }
             finally
             {
-                foreach (var rig in rigs.Values) await rig.DisposeAsync();
+                // Results first: a rig that fails to close must not lose the trials already run.
                 Save(options.Out, versions, results);
+                foreach (var rig in rigs.Values) await rig.DisposeAsync();
             }
         }
         Report.Write(options.Out);
