@@ -431,6 +431,25 @@ public sealed class ClientRegistrationTests : IDisposable
     }
 
     [Fact]
+    public void ClaudeDesktopWithTheClaudeCodePluginGetsNoSecondServerAndNoEntryBack()
+    {
+        // 18/12/2026: the Claude app loaded the plugin and this entry (two servers per session); the entry the user
+        // removed came back at the next update.
+        string data = Path.Join(Local, "Claude-Data", "anthropicpbc.claude_abc");
+        Directory.CreateDirectory(data);
+        string config = Path.Join(data, "claude_desktop_config.json");
+        File.WriteAllText(config, new JsonObject { ["preferences"] = new JsonObject(), ["mcpServers"] = new JsonObject { ["nexus-browser"] = Entry("Claude") } }.ToJsonString());
+        Directory.CreateDirectory(Path.Join(Home, ".claude"));
+        File.WriteAllText(Path.Join(Home, ".claude", "settings.json"), "{\"enabledPlugins\": {\"nexus-browser@nexus-plugins\": true}}");
+        string result = ClientRegistration.ClaudeDesktop(Context())[0];
+        Assert.Equal(ClientRegistration.CodePlugin + " (the installer's own entry removed)", result);
+        Assert.Equal("plugin", ClientRegistration.Short(result));
+        Assert.False((ReadJson(config)!["mcpServers"] as JsonObject)!.ContainsKey("nexus-browser"));
+        Assert.Equal([ClientRegistration.CodePlugin], ClientRegistration.ClaudeDesktop(Context()));
+        Assert.False((ReadJson(config)!["mcpServers"] as JsonObject)!.ContainsKey("nexus-browser"));
+    }
+
+    [Fact]
     public void ClaudeDesktopWithTheMcpbExtensionGetsNoSecondServer()
     {
         string desktop = Path.Join(Roaming, "Claude");

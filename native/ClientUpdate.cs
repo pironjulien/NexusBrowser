@@ -86,7 +86,9 @@ public static partial class ClientRegistration
     }
 
     private static List<string> UpdateExistingDesktops(Context c) =>
-        [.. DesktopFolders(c).Select(p => McpbInstalled(p) ? Mcpb : UpdateJsonExisting(c, Path.Join(p, "claude_desktop_config.json"), "Claude"))];
+        [.. DesktopFolders(c).Select(p => McpbInstalled(p) ? Mcpb
+            : ClaudePluginEnabled(c.Home) ? CodePlugin + (RemoveJsonServer(Path.Join(p, "claude_desktop_config.json"), c.Backups) ? " (the installer's own entry removed)" : "")
+            : UpdateJsonExisting(c, Path.Join(p, "claude_desktop_config.json"), "Claude"))];
 
     /// <summary>
     /// Update-only, for an AI app outside NEXUS_PACK_TARGETS. NexusSystem maintenance lists only the apps it maintains

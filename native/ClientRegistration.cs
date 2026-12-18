@@ -33,6 +33,7 @@ public static partial class ClientRegistration
     public const string Plugin = "provided by the nexus-browser plugin";
     public const string Removed = Plugin + " (the installer's own entry removed)";
     public const string Mcpb = "provided by the nexus-browser extension of Claude Desktop (.mcpb)";
+    public const string CodePlugin = "provided by the nexus-browser plugin of Claude Code, which the Claude app loads (its chat: the .mcpb extension)";
     public const string Skipped = "skipped (not in the Nexus pack's list)";
 
     public static readonly IReadOnlyDictionary<string, string> PackAis = new Dictionary<string, string>
@@ -203,6 +204,11 @@ public static partial class ClientRegistration
             string config = Path.Join(folder, "claude_desktop_config.json");
             if (McpbInstalled(folder))
                 results.Add(Mcpb + (RemoveJsonServer(config, c.Backups) ? " (the installer's own entry removed)" : ""));
+            // The Claude app's Code tab loads this file AND the Claude Code plugins: an entry here beside the plugin gave
+            // every session two NexusBrowser servers (18/12/2026), and an entry removed by the user came back at the
+            // next update. With the plugin on, the installer's own entry is removed and none is written.
+            else if (ClaudePluginEnabled(c.Home))
+                results.Add(CodePlugin + (RemoveJsonServer(config, c.Backups) ? " (the installer's own entry removed)" : ""));
             else
                 results.Add(SetJsonServer(config, Entry(c.Exe, "Claude"), c.Backups));
         }

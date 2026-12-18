@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.43.1] - 2026-12-18
+
+### Fixed
+- With the nexus-browser plugin of Claude Code on, the installer no longer declares the server in Claude Desktop's
+  `claude_desktop_config.json`, and removes its own entry there. The Claude app's Code tab loads that file and the
+  Claude Code plugins: every session had two NexusBrowser servers, and an entry the user removed came back at the
+  next update (18/12/2026). An entry written by the user is kept; the Claude app's chat gets NexusBrowser from the
+  `.mcpb` extension.
+
 ## [2.43.0] - 2026-12-18
 
 ### Added
@@ -2685,7 +2694,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...HEAD
+[2.43.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...v2.43.1
 [2.43.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...v2.43.0
 [2.42.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...v2.42.6
 [2.42.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...v2.42.5
