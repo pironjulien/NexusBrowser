@@ -4861,7 +4861,20 @@ async function navigateTab(params) {
     const loader = target ? () => mainDocumentLoader(target) : null;
     const loaderBefore = loader ? await loader() : null;
     const updatedTab = await chrome.tabs.update(tabId, { url });
-    return await withHandoff(tabId, await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore }));
+    return await withHandoff(tabId, slimTabAnswer(await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore })));
+}
+
+// Champs de l'objet Tab de Chrome que la réponse d'une navigation ne rend pas (audible, frozen, mutedInfo, lastAccessed,
+// splitViewId...) : une centaine de tokens à chaque navigation (18/12/2026), comme newTabFields pour browser_new_tab.
+const CHROME_TAB_KEYS = new Set(["active", "audible", "autoDiscardable", "discarded", "favIconUrl", "frozen", "groupId", "height",
+    "highlighted", "id", "incognito", "index", "lastAccessed", "mutedInfo", "openerTabId", "pendingUrl", "pinned", "selected",
+    "sessionId", "splitViewId", "status", "title", "url", "width", "windowId"]);
+
+function slimTabAnswer(result) {
+    const data = result?.data;
+    if (!data || typeof data !== "object" || Array.isArray(data) || !Number.isInteger(data.id)) return result;
+    const extra = Object.fromEntries(Object.entries(data).filter(([key]) => !CHROME_TAB_KEYS.has(key)));
+    return { ...result, data: { ...newTabFields(data), ...extra } };
 }
 
 /** Document du cadre principal (loaderId) : un nouveau document chargé en change, une navigation refusée non. */

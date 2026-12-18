@@ -6902,6 +6902,18 @@ test('onglet où Julien travaille (affiché dans la fenêtre Chrome qui a le foc
     assert.equal((await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/#all', group: false}, AGENT_A)).data.id, 7);
 });
 
+// 18/12/2026 : browser_navigate rendait l'objet Tab entier de Chrome (mutedInfo, lastAccessed, splitViewId...) : une
+// centaine de tokens à chaque navigation. Mêmes champs que browser_new_tab, plus ce que la navigation ajoute.
+test('navigation : réponse réduite aux champs utiles de l\'onglet', async () => {
+    const h = harness({}, {tabs: {update: async (id, p) => ({id, url: p.url, status: 'complete', windowId: 10, index: 0, active: false,
+        groupId: -1, title: 'Page', audible: false, mutedInfo: {muted: false}, lastAccessed: 1797590000000, splitViewId: -1,
+        autoDiscardable: true, discarded: false, frozen: false, highlighted: false, incognito: false, pinned: false, selected: false,
+        width: 2048, height: 983, favIconUrl: 'https://example.com/favicon.ico'})}});
+    const res = await h.run('navigate', {tabId: 1, url: 'https://example.com/page'});
+    assert.equal(res.error, undefined);
+    assert.deepEqual(Object.keys(res.data).sort(), ['active', 'groupId', 'id', 'index', 'status', 'title', 'url', 'windowId']);
+});
+
 // 2.41.0 a changé background.js sans relever extension/manifest.json : Chrome gardait l'extension 2.40.16, sans le
 // relevé des changements non enregistrés ni la reprise de l'onglet de Julien. La version de l'extension est celle du
 // produit qui l'a changée en dernier (v2.40.16) : l'extension doit être identique à ce qu'elle était à cette version.

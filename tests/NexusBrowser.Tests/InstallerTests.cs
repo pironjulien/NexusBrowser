@@ -432,9 +432,18 @@ public sealed class InstallerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnExtensionConnectedBeforeTheUpdateIsWaitedForAndNeverGuidedAgain(bool reconnects)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AnExtensionConnectedBeforeTheUpdateIsWaitedForAndNeverGuidedAgain(bool reconnects, bool pack)
+    {
+        // pack: the automatic update (NEXUS_PACK). 18/12/2026: it did not wait, the extension was still reconnecting
+        // to the restarted bridge, and Chrome kept the previous extension until its next start.
+        ConnectedExtensionWaited(reconnects, pack);
+    }
+
+    void ConnectedExtensionWaited(bool reconnects, bool pack)
     {
         string first = Package("2.36.0", "first");
         Make().Switch(first, From(first, Options()), null, sandbox: false);
@@ -452,7 +461,7 @@ public sealed class InstallerTests : IDisposable
             _ => null,
         };
         string second = Package("2.36.1", "second");
-        Assert.Equal(0, Make().Switch(second, From(second, Options()), null, sandbox: false));
+        Assert.Equal(0, Make().Switch(second, From(second, Options(updateOnly: pack)), null, sandbox: false));
         Assert.Empty(_host.Scripts);  // never the "add the extension" guide: it is in Chrome already
         Assert.Equal(1 + Installer.ExtensionReconnectWaits, waits);
         Assert.Equal(!reconnects, _output.ToString().Contains("has not reconnected yet: it reconnects by itself", StringComparison.Ordinal));

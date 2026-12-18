@@ -594,11 +594,14 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             else if (running.Unknown.Where(p => p.Role == EngineProcesses.Unknown).Select(p => p.Pid).ToList() is { Count: > 0 } unreadable)
                 Warn($"Bridge task not started: NexusBrowser.exe {string.Join(", ", unreadable)} runs with a role that cannot be read (another account or SYSTEM).");
             if (bridgeDeferred) Warn("Bridge upgrade deferred: running instance kept until its next natural exit; the extension refresh has its own ownership check.");
-            var refresh = host.RunEngine(controlExe, ["--refresh-extension", "--wait-ready", o.Pack ? "0" : "30", "--source-root", sourceRoot], 90);
+            // An extension connected before the update is waited for in an automatic update too (NEXUS_PACK, 18/12/2026:
+            // not waited for, the restarted bridge found it still reconnecting and Chrome kept the previous extension
+            // until its next start). Without it (no Chrome, never installed), the automatic update does not wait.
+            var refresh = host.RunEngine(controlExe, ["--refresh-extension", "--wait-ready", o.Pack && !extensionLinked ? "0" : "30", "--source-root", sourceRoot], 90);
             // A restarted bridge waits for the extension's next attempt: its backoff reaches 30 s, then its keep-alive
             // alarm runs every minute. An extension connected before the update gets that long, never the "add the
             // extension" guide (it opened chrome://extensions in the user's Chrome on 08/11/2026 for nothing).
-            for (int wait = 0; refresh.Code == 2 && extensionLinked && !o.Pack && wait < ExtensionReconnectWaits; wait++)
+            for (int wait = 0; refresh.Code == 2 && extensionLinked && wait < ExtensionReconnectWaits; wait++)
                 refresh = host.RunEngine(controlExe, ["--refresh-extension", "--wait-ready", "30", "--source-root", sourceRoot], 90);
             Say($"Extension: {refresh.Output}");
             if (refresh.Code == 2 && extensionLinked)

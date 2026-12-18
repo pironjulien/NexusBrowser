@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.3] - 2026-12-18
+
+### Fixed
+- The automatic update now reloads the Chrome extension when the extension was connected before the update. It did
+  not wait for the extension to reconnect to the restarted bridge (`NEXUS_PACK`), so Chrome kept the previous
+  extension until its next start (seen on 18/12/2026 with 2.42.2). It now waits as a manual update does.
+- `browser_navigate` answers with the useful tab fields only, like `browser_new_tab`: Chrome's whole Tab object
+  (`mutedInfo`, `lastAccessed`, `splitViewId`...) cost about a hundred tokens per navigation.
+
 ## [2.42.2] - 2026-12-18
 
 ### Fixed
@@ -2628,7 +2637,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...HEAD
+[2.42.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...v2.42.3
 [2.42.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...v2.42.2
 [2.42.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...v2.42.1
 [2.42.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...v2.42.0
