@@ -59,7 +59,7 @@ internal static class Bench
                 if (mode == "shared")
                     foreach (var (key, rig) in rigs)
                     {
-                        var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t=user-{key}" });
+                        var created = await OpenUserTab(rig, fixture.OtherOrigin + $"/p/user?t=user-{key}");
                         userTabs[key] = created!["targetId"]!.ToString();
                         await Task.Delay(500);
                     }
@@ -92,6 +92,14 @@ internal static class Bench
         }
         Report.Write(options.Out);
         return 0;
+    }
+
+    /// <summary>The person's tab, opened again: when Chrome refuses a new tab (its last window closed by the tool,
+    /// "Failed to open a new tab", 18/12/2026, which ended a 6-tool run), in a new window.</summary>
+    static async Task<JsonNode?> OpenUserTab(Rig rig, string url)
+    {
+        try { return await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = url }); }
+        catch (InvalidOperationException) { return await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = url, ["newWindow"] = true }); }
     }
 
     static async Task<string?> UserTabAlive(Rig rig, string id)
@@ -149,7 +157,7 @@ internal static class Bench
         {
             // The tool closed the person's tab: the worst disturbance; a new one is opened for the next trials.
             closed = true;
-            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t={userT}" });
+            var created = await OpenUserTab(rig, fixture.OtherOrigin + $"/p/user?t={userT}");
             userTabs![key] = created!["targetId"]!.ToString();
         }
         if (userTab is not null)
@@ -168,7 +176,7 @@ internal static class Bench
         if (userTabs is not null && await UserTabAlive(rig, userTabs[key]) is null)
         {
             Worker.Log($"warning: the user tab of {rig.Name} disappeared during the bench's housekeeping; reopened");
-            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t={userT}" });
+            var created = await OpenUserTab(rig, fixture.OtherOrigin + $"/p/user?t={userT}");
             userTabs[key] = created!["targetId"]!.ToString();
         }
         double ms = agent.Calls.Count > 0 ? (end - start).TotalMilliseconds : 0;
