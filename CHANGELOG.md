@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.0] - 2026-12-18
+
+### Changed
+- `browser_new_tab` no longer takes over the user's tab on a site while they are working in it: touched (click, key,
+  wheel, mouse) in the last 2 minutes, even in a window side by side without the focus. The agent gets a new
+  background tab instead, with a note saying why. An idle tab is taken over as in 2.41.0. The extension only notes
+  the time of the user's last real gesture in each tab, at most every 5 seconds, never what was typed or clicked;
+  the page cannot see it. The agent's own gestures in a tab it holds do not count.
+
 ## [2.41.1] - 2026-12-17
 
 ### Fixed
@@ -2600,7 +2609,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...HEAD
+[2.42.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...v2.42.0
 [2.41.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...v2.41.1
 [2.41.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...v2.41.0
 [2.40.18]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.17...v2.40.18

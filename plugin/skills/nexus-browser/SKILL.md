@@ -18,7 +18,8 @@ Do not create a question card just to report progress.
 - Commands on any other tab are refused (the user's tabs, other agents' tabs), with one exception: when the user
   already has the site open (same origin and account, for instance after you asked them to sign in and they said it
   is done), `browser_new_tab(url)` takes over that tab as it is (`reused_user_tab: true`: their session, the page they
-  left it on, left in place), and `browser_close_tab` hands it back without closing it. `reuse=False` always opens a
+  left it on, left in place), and `browser_close_tab` hands it back without closing it. A tab the user is working in
+  (used in the last 2 minutes) is left to them: a new tab opens, with a note. `reuse=False` always opens a
   new tab. To act on any other tab of the user's, only when they asked: `browser_adopt_tab(tab_id, user_asked=True)`,
   then `browser_release_tab(tab_id)` at the end.
 - Tabs your tab opens (`target=_blank` links, popups, sign-in windows) are yours too and stay in the background

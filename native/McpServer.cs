@@ -52,7 +52,7 @@ public sealed partial class McpServer : IDisposable
         "with browser_list_tabs. The " +
         "extension only accepts tabs opened by THIS agent session: the user's tabs and other agents' tabs are refused. " +
         "Exception: when the user already has the site open (for instance after you asked them to sign in), " +
-        "browser_new_tab takes over their tab on it as it is (reused_user_tab), and browser_close_tab hands it back " +
+        "browser_new_tab takes over their tab on it as it is (reused_user_tab; not while they are working in it), and browser_close_tab hands it back " +
         "without closing it. Any other user tab: browser_adopt_tab(tab_id, user_asked=True), only when the user " +
         "explicitly asked, then browser_release_tab at the end. After this server restarts, the old (dead) session's tabs are orphaned: " +
         "taken back by a single-session server, else with browser_adopt_tab(tab_id) (state \"orphan\" in browser_list_tabs). Close your " +
