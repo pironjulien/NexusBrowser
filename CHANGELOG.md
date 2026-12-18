@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.4] - 2026-12-18
+
+### Fixed
+- An agent's idle tabs no longer hold a bridge upgrade for hours. The bridge refused to stop as soon as any agent
+  owned a tab, so one tab left open by an Antigravity conversation kept the 2.42.2 bridge serving the 2.42.3
+  extension from 13:16 onward on 18/12/2026 (3 h 20 on 14/12 with 2.40.15). Tabs now keep it only while their agent is
+  working (a command in the last 2 minutes). An idle agent's tabs stay its own across the upgrade: their ownership
+  lives in the extension, and the agent's next command starts the bridge again if needed.
+- The installer's log now says why a bridge was kept (a command running, which agent's tabs are in use and since
+  when), and the bridge logs each deferred upgrade too: until now the installer showed only "Bridge busy or identity
+  changed".
+
 ## [2.42.3] - 2026-12-18
 
 ### Fixed
@@ -2637,7 +2649,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...HEAD
+[2.42.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...v2.42.4
 [2.42.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...v2.42.3
 [2.42.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...v2.42.2
 [2.42.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...v2.42.1

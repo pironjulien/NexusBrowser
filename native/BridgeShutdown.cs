@@ -31,7 +31,14 @@ public static class BridgeShutdown
             };
             shutdown.Headers.Add(BridgeSecurity.TokenHeader, BridgeSecurity.ReadToken(tokenFile));
             using var result = await http.SendAsync(shutdown, ct);
-            if (!result.IsSuccessStatusCode) return (3, Report("Bridge busy or identity changed; kept without interrupting any call or tab."));
+            if (!result.IsSuccessStatusCode)
+            {
+                // The bridge says why (a command running, an agent working in its tabs...): the installer's log keeps it.
+                string? why = null;
+                try { why = (JsonNode.Parse(await result.Content.ReadAsStringAsync(ct)) as JsonObject)?["error"]?.GetValue<string>(); }
+                catch (System.Text.Json.JsonException) { /* no reason given: the generic message below */ }
+                return (3, Report(why is { Length: > 0 } ? $"Bridge kept without interrupting any call or tab: {why}" : "Bridge busy or identity changed; kept without interrupting any call or tab."));
+            }
             var acknowledged = JsonNode.Parse(await result.Content.ReadAsStringAsync(ct));
             if (acknowledged?["shutdown"]?.GetValue<bool>() != true || acknowledged["pid"]?.GetValue<int>() != expectedPid || acknowledged["instance_id"]?.GetValue<string>() != instance)
                 return (3, Report("Bridge did not acknowledge the exact shutdown identity; no process was terminated."));

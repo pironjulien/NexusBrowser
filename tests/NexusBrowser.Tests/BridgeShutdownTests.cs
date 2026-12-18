@@ -66,6 +66,35 @@ public sealed class BridgeShutdownTests : IDisposable
     }
 
     [Fact]
+    public async Task AnIdleAgentsTabsNoLongerHoldTheUpgradeAndTheInstallerSaysWhyItWaits()
+    {
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]);
+        bridge.Start();
+        using var ws = await FakeExtension.ConnectAsync(bridge.WsPort);
+        var (_, _, channel) = await FakeExtension.HandshakeAsync(ws, token, "native", "service_worker");
+        var received = new List<JsonObject>();
+        using var stop = new CancellationTokenSource();
+        var responder = FakeExtension.RespondAsync(ws, channel, received,
+            _ => new JsonArray(new JsonObject { ["id"] = 23, ["owner"] = "Antigravity", ["state"] = "other" }), stop.Token);
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        // An agent that has just worked keeps the bridge, and the installer's report names why.
+        var (code, report) = await BridgeShutdown.RunAsync(http, bridge.HttpPort, tokenFile, Environment.ProcessId, 2, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(3, code);
+        Assert.Contains("An agent is working in its Chrome tabs (23 (Antigravity)", report["message"]!.ToString());
+        Assert.False(bridge.ShutdownRequested.IsCompleted);
+        // Idle past the threshold: its tab stays its own (nothing is closed) and the upgrade goes ahead.
+        bridge.AgentIdleBeforeUpgrade = TimeSpan.Zero;
+        var (accepted, _) = await BridgeShutdown.RunAsync(http, bridge.HttpPort, tokenFile, Environment.ProcessId, 0.2,
+            processRunning: _ => !bridge.ShutdownRequested.IsCompleted, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(0, accepted);
+        Assert.All(received, command => Assert.Equal("list_tabs", command["action"]!.ToString()));
+        stop.Cancel();
+        await responder;
+    }
+
+    [Fact]
     public async Task RunningCommandFinishesBeforeShutdownCanBeAccepted()
     {
         string tokenFile = _dir["token"];

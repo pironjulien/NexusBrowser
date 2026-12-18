@@ -98,6 +98,12 @@ public sealed class BridgeServer : IAsyncDisposable
     private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _draining;
     private int _httpCommands;
+    // When an agent last sent a command (monotonic ms; the bridge's start counts as one). Agent tabs keep the bridge
+    // only while their agent is working: an idle agent's tabs stay its own across a bridge upgrade (ownership lives in
+    // the extension, and the agent's next command restarts the bridge if it is down), so they no longer hold an
+    // upgrade for hours.
+    private long _lastAgentCommandAt = Environment.TickCount64;
+    internal TimeSpan AgentIdleBeforeUpgrade { get; set; } = TimeSpan.FromMinutes(2);
     // Answer to a command that meets an extension reloading for an update: it never ran (retry_safe, "not_done").
     // Scheduled task the installer registers for a public install (InstallSupport.cs, TaskNames).
     internal const string UpdateTaskName = "NexusBrowser Update";
@@ -1043,6 +1049,7 @@ public sealed class BridgeServer : IAsyncDisposable
             {
                 if (_draining && !shutdownProbe) throw new InvalidOperationException("Bridge update in progress: no command was sent; retry after reconnecting.");
                 _pendingRequests[reqId] = new PendingCommand(chosen, tcs, normalizedAction, Environment.TickCount64);
+                if (!shutdownProbe && client.HasValue) _lastAgentCommandAt = Environment.TickCount64;
             }
 
             try
@@ -1303,6 +1310,7 @@ public sealed class BridgeServer : IAsyncDisposable
                 }
                 if (busy)
                 {
+                    Log("INFO", "cooperative shutdown deferred: a command is running");
                     await SendJsonResponseAsync(stream, 409, new JsonObject { ["success"] = false, ["deferred"] = true, ["error"] = "A command is running; bridge kept." });
                     return;
                 }
@@ -1318,6 +1326,9 @@ public sealed class BridgeServer : IAsyncDisposable
                     else
                     {
                         var identity = (Agent: "Installer", Id: "installer-shutdown-" + _instanceId);
+                        long idleMs;
+                        lock (_stateLock) idleMs = Environment.TickCount64 - _lastAgentCommandAt;
+                        var agentTabs = new List<string>();
                         // More than one Chrome profile can connect. Check every authenticated connection within
                         // one bounded probe interval, not just the currently preferred service worker.
                         var reports = await Task.WhenAll(targets.Select(target => SendCommandToChromeAsync("list-tabs", new JsonObject(), 3, identity, target, shutdownProbe: true)));
@@ -1328,8 +1339,12 @@ public sealed class BridgeServer : IAsyncDisposable
                                 !value.TryGetPropertyValue("owner", out JsonNode? owner) || value["state"] is not JsonValue state || !state.TryGetValue<string>(out string? tabState))
                                 throw new InvalidOperationException("Invalid tab ownership report; bridge kept.");
                             if (owner is not null || tabState != "user")
-                                throw new InvalidOperationException("An agent owns Chrome tabs; bridge kept.");
+                                agentTabs.Add($"{id} ({(owner is JsonValue name && name.TryGetValue<string>(out string? agent) ? agent : tabState)})");
                         }
+                        if (agentTabs.Count > 0 && idleMs < AgentIdleBeforeUpgrade.TotalMilliseconds)
+                            throw new InvalidOperationException(
+                                $"An agent is working in its Chrome tabs ({string.Join(", ", agentTabs)}; last command {idleMs / 1000} s ago); bridge kept.");
+                        if (agentTabs.Count > 0) Log("INFO", $"agent tabs kept across the upgrade, their agents idle for {idleMs / 1000} s: {string.Join(", ", agentTabs)}");
                     }
                     await SendJsonResponseAsync(stream, 200, new JsonObject { ["success"] = true, ["shutdown"] = true, ["pid"] = Environment.ProcessId, ["instance_id"] = _instanceId });
                     accepted = true;
@@ -1340,6 +1355,7 @@ public sealed class BridgeServer : IAsyncDisposable
                 // also keeps the bridge, and says so: unanswered, the installer only saw a dropped connection.
                 catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or IOException or CommandCancelledException)
                 {
+                    Log("INFO", $"cooperative shutdown deferred: {ex.Message}");
                     await SendJsonResponseAsync(stream, 409, new JsonObject { ["success"] = false, ["deferred"] = true, ["error"] = ex.Message });
                 }
                 finally { if (!accepted) { lock (_stateLock) _draining = false; } }
