@@ -84,7 +84,9 @@ Do not create a question card just to report progress.
 - A change that must reach the site's server (Gmail: delete, archive, star; any web app): a click or key after which
   the page still holds it unsaved answers `unsaved` (the page's own warning). Gmail holds such a change from 3 s to
   over a minute in a background tab, and a reload or close loses it. Wait with `browser_wait_for(saved=True)` before
-  saying it is done, reloading or closing the tab, then check the result after a reload.
+  saying it is done, reloading or closing the tab, then check the result after a reload. Gmail can stop reporting
+  the change without sending it (until the next action): `saved=True` then ends in an error; an action in the page
+  (its refresh button) sends it. For bulk mail work, a mail connector or API writes at once and is the better tool.
 - Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
   pause; `browser_wait_load` and `browser_wait_network_idle` also exist.
 

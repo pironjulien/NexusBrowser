@@ -6780,14 +6780,42 @@ test('clic après lequel la page garde un changement non enregistré : unsaved e
     const res = await h.run('click', {tabId: 1, selector: 'button'});
     assert.equal(res.data.unsaved, 'Des demandes au serveur sont en instance de traitement.');
     assert.match(res.data.unsaved_note, /browser_wait_for\(saved=True\)/);
-    // Envoyée : l'attente rend la main dès que la page n'a plus rien en attente.
-    setTimeout(() => { pending = null; }, 300);
+    // Envoyée : l'attente rend la main dès que la page n'a plus rien en attente et a écrit à son serveur.
+    setTimeout(() => {
+        pending = null;
+        h.emit(1, 'Network.requestWillBeSent', {requestId: 'w1', type: 'XHR', wallTime: Date.now() / 1000,
+            request: {url: 'https://example.invalid/sync/i/s', method: 'POST'}});
+    }, 300);
     const saved = await h.run('wait_saved', {tabId: 1, timeoutMs: 5000});
     assert.equal(saved.data.saved, true);
     // Toujours en attente à l'échéance : erreur qui dit de ne pas recharger.
     pending = '';
     const stuck = await h.run('wait_saved', {tabId: 1, timeoutMs: 600});
     assert.match(stuck.error, /still reports changes not saved.*Do not reload or close/);
+});
+
+// Gmail, compte personnel (18/12/2026) : « demandes en instance » quelques secondes, puis plus rien, sans aucun envoi ;
+// l'étoile n'est partie au serveur qu'au geste suivant, 2 min 30 plus tard. « Enregistré » serait faux.
+test('page qui cesse de signaler son changement sans l\'avoir envoyé : jamais « enregistré »', async () => {
+    let pending = null;
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: pending}};
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') pending = 'Des demandes au serveur sont en instance de traitement.';
+        return undefined;
+    }});
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.ok(res.data.unsaved);
+    // Plus rien de signalé ; seules une lecture, une balise de statistiques et l'écriture d'un autre site partent.
+    pending = null;
+    const at = Date.now() / 1000;
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g1', type: 'XHR', wallTime: at, request: {url: 'https://example.invalid/data', method: 'GET'}});
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g2', type: 'Ping', wallTime: at, request: {url: 'https://example.invalid/log', method: 'POST'}});
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g3', type: 'Fetch', wallTime: at, request: {url: 'https://play.example/log', method: 'POST'}});
+    const held = await h.run('wait_saved', {tabId: 1, timeoutMs: 600});
+    assert.match(held.error, /sent nothing to its server since the gesture.*Do not reload or close/);
+    // Le geste suivant l'envoie : enregistré.
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g4', type: 'XHR', wallTime: Date.now() / 1000, request: {url: 'https://example.invalid/sync/i/s', method: 'POST'}});
+    assert.equal((await h.run('wait_saved', {tabId: 1, timeoutMs: 600})).data.saved, true);
 });
 
 test('page déjà non enregistrée avant le geste (formulaire en cours) : rien d\'ajouté au clic', async () => {

@@ -941,6 +941,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
         snapshotStates.delete(tabId);
         tabInFlightRequests.delete(tabId);
         tabNetwork.delete(tabId);
+        unsavedGestures.delete(tabId);
         lastActionAt.delete(tabId);
         networkRecording.delete(tabId);
         forgetTabFrames(tabId);
@@ -1205,6 +1206,7 @@ async function handleCommand(req) {
     // page déjà « non enregistrée » avant lui, un formulaire en cours, ne dit rien de plus).
     const saveWatch = tabId !== null && SAVE_WATCHED_ACTIONS.has(action);
     const unsavedBefore = saveWatch ? await unsavedChanges(tabId) : null;
+    const gestureAt = Date.now();
     let result;
     try {
         result = await routeCommand({ action, params }, client);
@@ -1234,7 +1236,7 @@ async function handleCommand(req) {
         await flushPageEvents(visible);
         result = annotatePageErrors(result, pageErrorsSince(visible, errorMark));
     }
-    if (saveWatch && visible !== null && !unsavedBefore) result = await annotateUnsaved(result, visible);
+    if (saveWatch && visible !== null && !unsavedBefore) result = await annotateUnsaved(result, visible, gestureAt);
     return annotatePendingDialogs(result, visible);
 }
 
@@ -1276,16 +1278,38 @@ async function unsavedChanges(tabId) {
 }
 
 /** Réponse d'un geste après lequel la page dit avoir des changements non enregistrés : champ unsaved et la conduite à tenir. */
-async function annotateUnsaved(result, tabId) {
+/**
+ * Geste après lequel la page a dit garder un changement : son heure, pour que wait_saved exige aussi que la page ait
+ * écrit à son serveur depuis. Gmail (compte personnel, 18/12/2026) cesse de signaler la modification au bout de
+ * quelques secondes sans rien avoir envoyé : il la garde jusqu'au geste suivant (2 min 30 mesurées).
+ */
+const unsavedGestures = new Map();
+
+async function annotateUnsaved(result, tabId, gestureAt = Date.now()) {
     if (!result?.data || typeof result.data !== "object" || Array.isArray(result.data) || result.data.dialogOpened) return result;
     const pending = await unsavedChanges(tabId);
     if (pending === null) return result;
+    unsavedGestures.set(tabId, gestureAt);
     return { ...result, data: { ...result.data, unsaved: pending || true, unsaved_note:
         "The page reports a change not saved on its server yet: it may exist only on screen. Before saying it is done, " +
         "closing or reloading the tab, wait for it with browser_wait_for(saved=True)." } };
 }
 
 /** Attend que la page n'ait plus de changement non enregistré (browser_wait_for saved=True). */
+/**
+ * La page a-t-elle écrit à son serveur depuis le geste : requête de même origine qui n'est pas une lecture (POST,
+ * PUT, PATCH, DELETE...), ni une balise de statistiques, ni un échec.
+ */
+async function pageWroteSince(tabId, since) {
+    let origin = null;
+    try { origin = new URL((await chrome.tabs.get(tabId))?.url || "").origin; } catch (_) { origin = null; }
+    return networkLog(tabId).records.some(rec => {
+        if (rec.startedAt < since - 50 || rec.failed || rec.type === "Ping" || rec.type === "Preflight") return false;
+        if (/^(GET|HEAD|OPTIONS)$/i.test(rec.method || "GET")) return false;
+        try { return !origin || origin === "null" || new URL(rec.url).origin === origin; } catch (_) { return false; }
+    });
+}
+
 async function waitSaved(params = {}) {
     const tabId = await resolveTargetTab(params);
     const target = await ensureDebugger(tabId);
@@ -1293,14 +1317,29 @@ async function waitSaved(params = {}) {
     await ensureFocusEmulation(target);
     const timeoutMs = Math.max(0, Math.min(50000, parseInt(params.timeoutMs, 10) || 10000));
     const start = Date.now();
+    const since = unsavedGestures.get(tabId);
+    // Enregistré : la page ne signale plus rien ET, après un geste qui avait laissé un changement, elle a écrit à son
+    // serveur depuis (sinon la modification peut être gardée en silence, comme Gmail le fait).
+    const done = async (pending) => pending === null && (since === undefined || await pageWroteSince(tabId, since));
     let pending = await unsavedChanges(tabId);
-    while (pending !== null && Date.now() - start + SAVED_POLL_MS <= timeoutMs) {
+    let saved = await done(pending);
+    while (!saved && Date.now() - start + SAVED_POLL_MS <= timeoutMs) {
         if (pendingDialogs.has(tabId)) break;
         await sleepMs(SAVED_POLL_MS);
         pending = await unsavedChanges(tabId);
+        saved = await done(pending);
     }
     const elapsedMs = Date.now() - start;
-    if (pending === null) return { data: { saved: true, elapsed_ms: elapsedMs } };
+    if (saved) {
+        unsavedGestures.delete(tabId);
+        return { data: { saved: true, elapsed_ms: elapsedMs } };
+    }
+    if (pending === null) {
+        return { error: `Timeout after ${timeoutMs} ms: the page no longer reports a pending change, but it has sent ` +
+            "nothing to its server since the gesture: the change may be held on screen only (Gmail does this). Do not " +
+            "reload or close the tab. Another action in the page often sends it (its refresh button, for example); then " +
+            "check the result on the server (the site's API or connector, or the page reloaded after browser_wait_for(saved=True))." };
+    }
     return { error: `Timeout after ${timeoutMs} ms: the page still reports changes not saved on its server` +
         `${pending ? ` ("${pending}")` : ""}. Do not reload or close the tab: they would be lost.` };
 }

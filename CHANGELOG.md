@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.2] - 2026-12-18
+
+### Fixed
+- `browser_wait_for(saved=True)` no longer answers `saved` when the page has only stopped reporting its change. On
+  one Gmail account, measured on 18/12/2026, Gmail said "requests pending" for a few seconds after a star, then
+  nothing, without sending anything: the star reached the server only at the next action, 2 min 30 later. After a
+  gesture that left a change unsaved, `saved` now also needs a write from the page to its own server since that
+  gesture (a POST, PUT, PATCH or DELETE of the same origin; reads, statistics beacons and other sites do not count).
+  Otherwise the wait ends in an error that says the change may be held on screen only, and how to send it.
+
 ## [2.42.1] - 2026-12-18
 
 ### Fixed
@@ -2618,7 +2628,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...HEAD
+[2.42.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...v2.42.2
 [2.42.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...v2.42.1
 [2.42.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...v2.42.0
 [2.41.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...v2.41.1
