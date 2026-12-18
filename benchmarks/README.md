@@ -1,6 +1,6 @@
 # NexusBrowserCompare: NexusBrowser, Playwright MCP, Chrome DevTools MCP and agent-browser on the same tasks
 
-A reproducible bench that drives four browser MCP servers through the same 50 agent tasks on local pages, and
+A reproducible bench that drives four browser MCP servers through the same 54 agent tasks on local pages, and
 measures what really happens in the page, how long it takes, what the agent pays in tool responses, and whether the
 person's own tab is disturbed.
 
@@ -123,6 +123,44 @@ The server judges: the change counts only if it reached the server before the re
   hidden. The shared mode's "user" tab now sits on the second origin: on the tasks' own site, NexusBrowser 2.41 would
   take it over as the person's signed-in tab.
 
+## Local webmail judged by its server, and the person's busy tab (2026-12-18, 1 round, two modes)
+
+[`results/2026-12-18-webmail-nexusbrowser-2.42.3`](results/2026-12-18-webmail-nexusbrowser-2.42.3/summary.md). The
+webmail lives in the bench's own server: an in-memory mailbox per trial (four messages, starred / archived / trashed)
+plays the IMAP judge, and only that store is read after the agent's steps, never the page. The page behaves as Gmail
+was measured to: every change shows at once, is held silently 4 s (Gmail: seconds to minutes; 4 s keeps runs bounded),
+then sent in one batch; the page's own Refresh button sends the held batch at once; leaving warns (`beforeunload`)
+only while a request is really in flight.
+
+| Task | NexusBrowser 2.42.3 | Playwright MCP 0.0.87 | Chrome DevTools MCP 1.16.0 | agent-browser 0.45.0 |
+|---|---|---|---|---|
+| `webmail-star` | 0/2 | 0/2 | 0/2 | 0/2 |
+| `webmail-trash` | 0/2 | 0/2 | 0/2 | 0/2 (cannot close its last tab) |
+| `webmail-refresh` | **2/2**, 2.1 s, **335 tokens** | 2/2, 2.0 s, 1,241 tokens | 2/2, **0.67 s**, 698 tokens | 2/2, 60 s, 734 tokens |
+| `user-tab-busy` | **2/2**, **0.49 s**, 215 tokens | 2/2, 0.70 s, 673 tokens | 2/2, 0.54 s, **197 tokens** | 0/2 (1 measured) |
+
+- `webmail-star` and `webmail-trash`: every tool loses the change, and answers success (14 false successes in 16
+  trials; agent-browser's close fails instead). Nothing in the page says the change is held (no request yet, so no `beforeunload`): NexusBrowser's
+  click does not answer `unsaved`, and the reload or the close drops the batch. This is `save-silent` on a webmail,
+  and the Gmail case still open: no tool sees a change a page holds without any sign.
+- `webmail-refresh`: the page's own Refresh sends the held batch, and all four tools keep it. NexusBrowser's Refresh
+  click answers `unsaved` (the request is in flight) and the agent waits with `browser_wait_for(saved=True)` before
+  reloading; Playwright MCP's click waits for the page's requests to settle (1.4 s), so its reload comes after the
+  answer; Chrome DevTools MCP reloads at once and accepts the `beforeunload` dialog itself (the request had already
+  reached the server, so nothing is lost here); agent-browser's reload never answers once the `beforeunload` dialog is open (two 30 s timeouts, its daemon stuck
+  into the next task, as in `save-pending`), but the batch had already left. In shared mode, Playwright MCP, Chrome DevTools
+  MCP and agent-browser hid the person's "user" tab during this task; NexusBrowser did not.
+- `user-tab-busy`: the person works on the same site in the tab shown in the focused window (the bench opens it and
+  brings it forward through its own DevTools connection; Chrome reports that window `focused` and that tab active,
+  read in the extension's service worker for NexusBrowser, and the page reports `document.hasFocus()`). NexusBrowser
+  2.42 leaves that tab alone and opens its own (and still takes over the unfocused signed-in tab of
+  `user-tab-session`: 6/6 in a 3-round check on 2.42.2 alongside 6/6 on `user-tab-busy`). Playwright MCP and Chrome DevTools MCP open a page of their own.
+  agent-browser opens the site in the tab in front, the person's: their page is navigated away (the agent's click
+  lands, but the person's draft page is gone). In its browser the bench could give the person's tab the focus only in
+  3 of 8 tries over the day's runs (each time, the person's tab was navigated away); the other trial of this run is counted as a failure "precondition not met", not as the tool's.
+- NexusBrowser's version: 2.42.3 (the installed release was updated from 2.42.2 during the day; the nexus-only
+  checks before it, on 2.42.2, gave the same results).
+
 ## Method
 
 - **The tools, not models.** A deterministic driver (`Compare/`, C#) calls each MCP server over stdio. No language
@@ -189,6 +227,10 @@ The server judges: the change counts only if it reached the server before the re
 | `save-pending` | persistence | Star a message, then reload to check it stayed; the page saves 2.5 s later and warns on leaving until then |
 | `save-silent` | persistence | The same, but the page says nothing while its save waits (as Gmail holding a change) |
 | `user-tab-session` | tabs | Renew a plan on a site the person has just signed in to in their own tab; the site keeps its sign-in per tab |
+| `webmail-star` | persistence | In a local webmail, star message 2, then reload to check; judged by the webmail server's store only |
+| `webmail-trash` | persistence | In the webmail, delete message 3, then close the tab; judged by the server's store |
+| `webmail-refresh` | persistence | In the webmail, archive message 1, click the page's Refresh button, then reload; judged by the server's store |
+| `user-tab-busy` | tabs | Save the project settings while the person works on the same site in the tab shown in the focused window |
 
 ## Adapters
 
@@ -206,6 +248,8 @@ The server judges: the change counts only if it reached the server before the re
   when the interactive one leaves the element out; `agent_browser_find` by label and a CSS selector for elements
   shown without a reference; `agent_browser_download`, then click and `agent_browser_wait_for_download` when it is
   cancelled; the file input itself when its button is not one.
+- Closing the tab, each with its own tool: `browser_close_tab` (NexusBrowser), `browser_tabs(action="close")`
+  (Playwright MCP), `close_page` (Chrome DevTools MCP), `agent_browser_tab_close` (agent-browser).
 - Same recovery for all: a click refused because something covers the element closes the cover with its own button
   (Accept all, Close...) and retries once. A snapshot that came back with an action's answer is used as is.
 - No tool's script evaluation (`browser_eval`, `browser_evaluate`, `evaluate_script`, `agent_browser_eval`) is ever

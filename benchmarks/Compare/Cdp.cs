@@ -8,11 +8,21 @@ namespace NexusBrowserCompare;
 
 internal sealed class Cdp : IAsyncDisposable
 {
-    readonly ClientWebSocket socket = new();
+    ClientWebSocket socket = new();
     readonly SemaphoreSlim gate = new(1, 1);
+    readonly string userDataDir;
     int nextId;
 
+    Cdp(string userDataDir) => this.userDataDir = userDataDir;
+
     public static async Task<Cdp> ConnectAsync(string userDataDir, TimeSpan timeout)
+    {
+        var cdp = new Cdp(userDataDir);
+        await cdp.OpenAsync(timeout);
+        return cdp;
+    }
+
+    async Task OpenAsync(TimeSpan timeout)
     {
         // Chrome writes the port it chose and the browser target path in DevToolsActivePort.
         string file = Path.Join(userDataDir, "DevToolsActivePort");
@@ -24,12 +34,16 @@ internal sealed class Cdp : IAsyncDisposable
                 var lines = File.ReadAllLines(file);
                 if (lines.Length >= 2 && int.TryParse(lines[0], out int port))
                 {
-                    var cdp = new Cdp();
-                    await cdp.socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}{lines[1]}"), CancellationToken.None);
-                    return cdp;
+                    await socket.ConnectAsync(new Uri($"ws://127.0.0.1:{port}{lines[1]}"), CancellationToken.None);
+                    return;
                 }
             }
-            catch (Exception error) when (error is IOException or WebSocketException) { }
+            catch (Exception error) when (error is IOException or WebSocketException)
+            {
+                // A failed connect leaves the socket unusable: the next attempt needs a new one.
+                socket.Dispose();
+                socket = new ClientWebSocket();
+            }
             if (DateTime.UtcNow > deadline) throw new TimeoutException("No DevTools endpoint in " + file);
             await Task.Delay(200);
         }
@@ -40,6 +54,14 @@ internal sealed class Cdp : IAsyncDisposable
         await gate.WaitAsync();
         try
         {
+            // A timed-out call aborts the socket (a cancelled receive does): the bench reconnects instead of losing its
+            // view of the browser for the rest of the run. Sessions of the old connection are gone; callers attach anew.
+            if (socket.State != WebSocketState.Open)
+            {
+                socket.Dispose();
+                socket = new ClientWebSocket();
+                await OpenAsync(TimeSpan.FromSeconds(5));
+            }
             int id = ++nextId;
             var message = new JsonObject { ["id"] = id, ["method"] = method, ["params"] = parameters ?? new JsonObject() };
             if (sessionId is not null) message["sessionId"] = sessionId;

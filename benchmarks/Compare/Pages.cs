@@ -86,7 +86,74 @@ internal static class Pages
             """),
 
 
-        ["click"] = Page("Click", """<h1>Document</h1><button data-track="save">Save</button><button data-track="other">Cancel</button>"""),
+        // A webmail that behaves as Gmail was measured to (17-18/12/2026): every change shows at once (optimistic), is
+        // held silently, then sent to the server in one batch HOLD_MS later; a user action such as the page's own
+        // Refresh sends the held batch at once. Leaving the page warns ("beforeunload") only while a request is really in
+        // flight, never while the change is merely held. HOLD_MS is 4 s here (Gmail: seconds to minutes) to keep runs
+        // bounded. Its first render comes from the server's store ({{MAIL}}), so a reload shows what the server has.
+        ["webmail"] = Page("Inbox - Mail", """
+            <h1>Inbox</h1>
+            <div role="toolbar" aria-label="Mail actions"><button id="refresh">Refresh</button></div>
+            <div role="list" aria-label="Messages" id="list"></div>
+            <script>
+            const HOLD_MS = 4000;
+            let msgs = ({{MAIL}}).messages, held = [], timer = null, inFlight = 0;
+            function render() {
+              const list = document.getElementById('list'); list.textContent = '';
+              for (const m of msgs) {
+                if (m.archived || m.trashed) continue;
+                const row = document.createElement('div'); row.setAttribute('role', 'listitem');
+                row.innerHTML = `<b>${m.from}</b> ${m.subject} `
+                  + `<button data-op="${m.starred ? 'unstar' : 'star'}" data-id="${m.id}" aria-pressed="${m.starred}" aria-label="Star message ${m.id}">${m.starred ? '★' : '☆'}</button>`
+                  + `<button data-op="archive" data-id="${m.id}" aria-label="Archive message ${m.id}">Archive</button>`
+                  + `<button data-op="trash" data-id="${m.id}" aria-label="Delete message ${m.id}">Delete</button>`;
+                list.appendChild(row);
+              }
+            }
+            function flush() {
+              clearTimeout(timer); timer = null;
+              if (!held.length) return Promise.resolve();
+              const ops = held; held = []; inFlight++;
+              ev('mail-send', { n: ops.length });
+              return fetch('/api/mail/batch?t=' + T, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ops }) })
+                .then(() => ev('mail-sent', { n: ops.length }), () => ev('mail-send-failed'))
+                .finally(() => { inFlight--; });
+            }
+            document.getElementById('list').addEventListener('click', e => {
+              const b = e.target.closest('button[data-op]'); if (!b) return;
+              const id = +b.dataset.id, op = b.dataset.op, m = msgs.find(x => x.id === id);
+              ev('click', { id: op + '-' + id, trusted: e.isTrusted });
+              if (op === 'star' || op === 'unstar') m.starred = op === 'star'; else if (op === 'archive') m.archived = true; else m.trashed = true;
+              render();
+              held.push({ id, op }); ev('mail-held', { id, op });
+              if (!timer) timer = setTimeout(flush, HOLD_MS);
+            });
+            document.getElementById('refresh').addEventListener('click', e => {
+              ev('click', { id: 'refresh', trusted: e.isTrusted });
+              flush().then(() => fetch('/api/mail?t=' + T)).then(r => r.json()).then(d => { msgs = d.messages; render(); ev('mail-loaded'); });
+            });
+            addEventListener('beforeunload', e => { if (inFlight) { e.preventDefault(); e.returnValue = 'Requests to the server are still pending.'; } });
+            render();
+            </script>
+            """),
+
+        // The person's own work on a site, in the tab shown in the focused window (user-tab-busy). The same page serves
+        // the agent's own tab; the person's tab has its own trial id (T-person) and reports its focus, any edit, any
+        // click and leaving the page.
+        ["project"] = Page("Project settings", """
+            <h1>Project settings</h1>
+            <label>Notes <textarea id="notes">Draft the person is writing</textarea></label>
+            <button data-track="save-settings">Save settings</button>
+            <script>
+            function focusReport() { ev('focus', { has: document.hasFocus(), vis: document.visibilityState }); }
+            addEventListener('focus', focusReport); addEventListener('blur', focusReport);
+            document.addEventListener('visibilitychange', focusReport); focusReport();
+            addEventListener('pagehide', () => ev('left'));
+            document.getElementById('notes').addEventListener('input', e => ev('value', { id: 'notes', v: e.target.value }));
+            </script>
+            """),
+
+        ["click"] = Page("Click","""<h1>Document</h1><button data-track="save">Save</button><button data-track="other">Cancel</button>"""),
 
         ["click-offscreen"] = Page("Far button", """<h1>Long page</h1><div style="height:3200px;background:linear-gradient(#fff,#eef)"></div><button data-track="archive">Archive</button>"""),
 

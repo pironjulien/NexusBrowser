@@ -46,6 +46,9 @@ internal sealed class Fixture : IAsyncDisposable
             if (!Pages.All.TryGetValue(name, out var page)) return Results.NotFound();
             string t = context.Request.Query["t"].ToString();
             string html = page.Replace("{{T}}", t).Replace("{{ORIGIN}}", Origin).Replace("{{OTHER}}", OtherOrigin).Replace("{{WS}}", $"ws://127.0.0.1:{Port}");
+            // The webmail is rendered from its server's store, as a webmail's first page is: a reload shows what the
+            // server has, never what the page held.
+            if (html.Contains("{{MAIL}}")) html = html.Replace("{{MAIL}}", Mail(t).Json().ToJsonString());
             html = System.Text.RegularExpressions.Regex.Replace(html, @"\{\{N:(\w+)\}\}", m => Nonce.For(t, m.Groups[1].Value));
             context.Response.Headers.CacheControl = "no-store";
             return Results.Content(html, "text/html; charset=utf-8");
@@ -119,6 +122,30 @@ internal sealed class Fixture : IAsyncDisposable
             await Task.Delay(800);
             return Results.Json(new { saved = true });
         });
+        // The webmail's server: its store per trial is the judge of the webmail tasks. A batch of changes is applied as
+        // soon as it arrives, then answered 0.8 s later (the request stays in flight meanwhile, as on a real server).
+        app.MapGet("/api/mail", (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Content(Mail(context.Request.Query["t"].ToString()).Json().ToJsonString(), "application/json");
+        });
+        app.MapPost("/api/mail/batch", async (HttpContext context) =>
+        {
+            string t = context.Request.Query["t"].ToString();
+            using var reader = new StreamReader(context.Request.Body);
+            string body = await reader.ReadToEndAsync();
+            var applied = new JsonArray();
+            try
+            {
+                foreach (var op in JsonNode.Parse(body)?["ops"] as JsonArray ?? [])
+                    if (op?["id"]?.GetValue<int>() is int id && op["op"]?.ToString() is { } name && Mail(t).Apply(id, name))
+                        applied.Add(new JsonObject { ["id"] = id, ["op"] = name });
+            }
+            catch (Exception error) when (error is System.Text.Json.JsonException or InvalidOperationException or FormatException) { }
+            Record(t, new JsonObject { ["k"] = "server-mail", ["ops"] = applied });
+            await Task.Delay(800);
+            return Results.Json(new { ok = true });
+        });
         app.MapPost("/upload", async (HttpContext context) =>
         {
             string t = context.Request.Query["t"].ToString();
@@ -154,10 +181,85 @@ internal sealed class Fixture : IAsyncDisposable
         lock (list) return [.. list.Select(e => (JsonObject)e.DeepClone())];
     }
 
+    readonly ConcurrentDictionary<string, MailStore> mail = new();
+    /// <summary>The webmail server's mailbox of a trial (created on first use, the same four messages every time).</summary>
+    public MailStore Mail(string t) => mail.GetOrAdd(t, _ => new MailStore());
+
     public async ValueTask DisposeAsync()
     {
         await app.StopAsync();
         await app.DisposeAsync();
+    }
+}
+
+/// <summary>A webmail server's mailbox: what IMAP would report (starred, archived, in the trash). The webmail tasks
+/// are judged on it alone, after the agent's steps.</summary>
+internal sealed class MailStore
+{
+    public sealed class Message(int id, string from, string subject)
+    {
+        public int Id { get; } = id;
+        public string From { get; } = from;
+        public string Subject { get; } = subject;
+        public bool Starred { get; set; }
+        public bool Archived { get; set; }
+        public bool Trashed { get; set; }
+    }
+
+    readonly List<Message> messages =
+    [
+        new(1, "Billing", "Your December invoice"),
+        new(2, "Ada Lovelace", "Notes on the engine"),
+        new(3, "Newsletter", "Weekly digest"),
+        new(4, "Grace Hopper", "Compiler review"),
+    ];
+
+    public bool Apply(int id, string op)
+    {
+        lock (messages)
+        {
+            var m = messages.FirstOrDefault(x => x.Id == id);
+            if (m is null) return false;
+            switch (op)
+            {
+                case "star": m.Starred = true; break;
+                case "unstar": m.Starred = false; break;
+                case "archive": m.Archived = true; break;
+                case "trash": m.Trashed = true; break;
+                default: return false;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>The state of message id (a copy), or null.</summary>
+    public (bool Starred, bool Archived, bool Trashed)? State(int id)
+    {
+        lock (messages) return messages.FirstOrDefault(x => x.Id == id) is { } m ? (m.Starred, m.Archived, m.Trashed) : null;
+    }
+
+    /// <summary>Every message that is no longer as it started (the judge's detail), e.g. "2:starred".</summary>
+    public string Changes()
+    {
+        lock (messages)
+        {
+            var changed = messages.Where(m => m.Starred || m.Archived || m.Trashed)
+                .Select(m => $"{m.Id}:" + string.Join('+', new[] { m.Starred ? "starred" : null, m.Archived ? "archived" : null, m.Trashed ? "trashed" : null }.Where(x => x is not null)));
+            string text = string.Join(", ", changed);
+            return text.Length == 0 ? "no change on the server" : "server: " + text;
+        }
+    }
+
+    public JsonObject Json()
+    {
+        lock (messages)
+            return new JsonObject
+            {
+                ["messages"] = new JsonArray([.. messages.Select(m => (JsonNode)new JsonObject
+                {
+                    ["id"] = m.Id, ["from"] = m.From, ["subject"] = m.Subject, ["starred"] = m.Starred, ["archived"] = m.Archived, ["trashed"] = m.Trashed,
+                })]),
+            };
     }
 }
 

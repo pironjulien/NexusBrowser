@@ -61,6 +61,8 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
         await Call("browser_wait_load", Args([]));
     }
 
+    public override async Task CloseAsync() => await Call("browser_close_tab", Args([]));
+
     public override async Task ClickAsync(El t)
     {
         try { await Saved(await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) })); }
@@ -227,6 +229,8 @@ internal sealed class PlaywrightAgent(Rig rig) : RefAgent("playwright", rig)
         }
         throw new ToolError("the page kept refusing to be left");
     }
+    // Its tab tool closes the current tab when no index is given.
+    public override async Task CloseAsync() { await Call("browser_tabs", new JsonObject { ["action"] = "close" }); Invalidate(); }
     protected override async Task ClickRef(El e, string r) => Keep(await Call("browser_click", new JsonObject { ["element"] = e.ToString(), ["target"] = r }));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("browser_click", new JsonObject { ["element"] = t.ToString(), ["target"] = await RefAsync(t), ["button"] = "right" }));
@@ -342,6 +346,7 @@ internal sealed class DevToolsAgent(Rig rig) : RefAgent("devtools", rig)
     }
 
     public override async Task ReloadAsync() { await Call("navigate_page", P(new JsonObject { ["type"] = "reload" })); Invalidate(); }
+    public override async Task CloseAsync() { await Call("close_page", new JsonObject { ["pageId"] = page }); Invalidate(); }
 
     protected override async Task ClickRef(El e, string r) => Keep(await Call("click", P(new JsonObject { ["uid"] = r })));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
@@ -439,6 +444,8 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
             Keep(await Call("agent_browser_reload", []));
         }
     }
+    // Its tab tool closes the current tab when no tab is given.
+    public override async Task CloseAsync() { await Call("agent_browser_tab_close", []); Invalidate(); }
     protected override async Task ClickRef(El e, string r) => Keep(await Call("agent_browser_click", new JsonObject { ["selector"] = r }));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("agent_browser_click", new JsonObject { ["selector"] = await RefAsync(t), ["button"] = "right" }));

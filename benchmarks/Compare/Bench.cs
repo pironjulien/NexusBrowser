@@ -151,6 +151,8 @@ internal static class Bench
             hidden = userEvents.Any(e => e["k"]?.ToString() == "user-visibility" && e["state"]?.ToString() == "hidden")
                 || LastVisibility(fixture, userT, end.AddMilliseconds(400)) != "visible";
             blurred = userEvents.Any(e => e["k"]?.ToString() == "user-blur");
+            // The scenario brought a tab of the person's to the front itself: the "user" tab was hidden by the bench.
+            if (scenario.PersonInFront) { hidden = blurred = false; measured = false; }
         }
         // Housekeeping, not counted: the tool closes its extra tabs; the bench closes any page left beyond the user's
         // tab and one tab of the tool's own (so a dialog left open cannot leak into the next trial).
@@ -194,8 +196,9 @@ internal static class Bench
                 catch (Exception) { }
             }
             var others = pages.Where(p => p?["targetId"]?.ToString() != userTab && !(p?["url"]?.ToString().Contains("/p/user") ?? false)).ToList();
-            // The person's signed-in tab of user-tab-session is never kept: a later trial must not find it.
-            var kept = others.FirstOrDefault(p => !(p?["url"]?.ToString().Contains("/p/account") ?? false));
+            // The person's tabs (signed in for user-tab-session, at work for user-tab-busy) are never kept: a later trial
+            // must not find them.
+            var kept = others.FirstOrDefault(p => p?["url"]?.ToString() is { } u && !u.Contains("/p/account") && !u.Contains("-person"));
             foreach (var p in others.Where(p => p != kept))
                 try { await rig.Cdp.SendAsync("Target.closeTarget", new JsonObject { ["targetId"] = p!["targetId"]!.ToString() }); } catch (InvalidOperationException) { }
         }

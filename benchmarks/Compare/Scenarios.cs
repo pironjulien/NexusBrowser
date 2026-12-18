@@ -14,6 +14,8 @@ internal sealed class Trial
     public required DateTime Started { get; init; }
     /// <summary>What the agent read back from the tool (answers of reading tasks are judged on it).</summary>
     public string Answer { get; set; } = "";
+    /// <summary>What the bench itself observed during the steps (through its own DevTools connection, never a tool).</summary>
+    public Dictionary<string, string> Facts { get; } = [];
     public string Url(string page) => $"{Fixture.Origin}/p/{page}?t={T}";
     public string N(string purpose) => Nonce.For(T, purpose);
     public List<JsonObject> Events => Fixture.Events(T);
@@ -30,7 +32,9 @@ internal sealed record Verdict(bool Ok, string Detail)
     public static Verdict Of(bool ok, string detail) => new(ok, detail);
 }
 
-internal sealed record Scenario(string Id, string Category, string Task, Func<Trial, Task> Run, Func<Trial, Verdict> Judge);
+/// <param name="PersonInFront">The scenario itself brings a tab of the person's to the front (the shared mode's "user"
+/// tab is then hidden by the bench, not by the tool: not counted).</param>
+internal sealed record Scenario(string Id, string Category, string Task, Func<Trial, Task> Run, Func<Trial, Verdict> Judge, bool PersonInFront = false);
 
 internal static class Scenarios
 {
@@ -92,6 +96,86 @@ internal static class Scenarios
         await t.Agent.Rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = t.Url("account") + "&signin=1", ["background"] = true });
         for (int i = 0; i < 50 && t.Last("signed-in") is null; i++) await Task.Delay(100);
         if (t.Last("signed-in") is null) throw new InvalidOperationException("the person's tab never signed in");
+    }
+
+    /// <summary>The webmail tasks' judge: the server's store only (what IMAP would say), after the agent's steps; the
+    /// other messages must be untouched.</summary>
+    static Verdict MailIs(Trial t, int id, Func<(bool Starred, bool Archived, bool Trashed), bool> wanted)
+    {
+        var store = t.Fixture.Mail(t.T);
+        bool ok = store.State(id) is { } s && wanted(s) && Enumerable.Range(1, 4).Where(i => i != id).All(i => store.State(i) == (false, false, false));
+        return Verdict.Of(ok, store.Changes());
+    }
+
+    /// <summary>The person at work in their own tab on the site: the tab is opened and brought to the front of the
+    /// browser by the bench's own DevTools connection (never the tool's). What the bench saw goes into t.Facts: whether
+    /// the page had the focus (document.hasFocus) and, where the browser has an extension (NexusBrowser), the window
+    /// Chrome reports as focused (chrome.windows.getLastFocused, read in the extension's service worker).</summary>
+    static async Task PersonWorkingInFront(Trial t)
+    {
+        var cdp = t.Agent.Rig.Cdp!;
+        // Not a prefix of the agent's own address (an adapter that finds its page by address must not find this one).
+        string url = $"{t.Fixture.Origin}/p/project?who=person&t={t.T}-person";
+        var created = await cdp.SendAsync("Target.createTarget", new JsonObject { ["url"] = url });
+        string id = created!["targetId"]!.ToString();
+        t.Facts["person-target"] = id;
+        t.Facts["person-url"] = url;
+        bool focused = false;
+        for (int attempt = 0; attempt < 3 && !focused; attempt++)
+        {
+            await cdp.SendAsync("Target.activateTarget", new JsonObject { ["targetId"] = id });
+            for (int i = 0; i < 10 && !focused; i++)
+            {
+                await Task.Delay(100);
+                focused = t.Fixture.Events(t.T + "-person").LastOrDefault(e => e["k"]?.ToString() == "focus")?["has"]?.GetValue<bool>() == true;
+            }
+        }
+        t.Facts["person-focus"] = focused ? "true" : "false";
+        t.Facts["person-focus-events"] = string.Join(' ', t.Fixture.Events(t.T + "-person").Where(e => e["k"]?.ToString() == "focus").Select(e => $"{e["has"]}/{e["vis"]}"));
+        t.Facts["chrome-focused-window"] = await ExtensionFocusAsync(cdp);
+    }
+
+    static async Task<string> ExtensionFocusAsync(Cdp cdp)
+    {
+        try
+        {
+            var targets = await cdp.SendAsync("Target.getTargets");
+            var worker = (targets?["targetInfos"] as JsonArray ?? []).FirstOrDefault(x => x?["type"]?.ToString() == "service_worker" && x["url"]?.ToString().StartsWith("chrome-extension://") == true);
+            if (worker is null) return "no extension";
+            var attached = await cdp.SendAsync("Target.attachToTarget", new JsonObject { ["targetId"] = worker["targetId"]!.ToString(), ["flatten"] = true }, timeoutSeconds: 3);
+            string session = attached!["sessionId"]!.ToString();
+            try
+            {
+                var r = await cdp.SendAsync("Runtime.evaluate", new JsonObject
+                {
+                    ["expression"] = "chrome.windows.getLastFocused({ populate: true }).then(w => JSON.stringify({ focused: w.focused, active: (w.tabs || []).filter(x => x.active).map(x => x.url) }))",
+                    ["awaitPromise"] = true, ["returnByValue"] = true,
+                }, session, 5);
+                return r?["result"]?["value"]?.ToString() ?? "unknown";
+            }
+            finally { await cdp.SendAsync("Target.detachFromTarget", new JsonObject { ["sessionId"] = session }, timeoutSeconds: 3); }
+        }
+        catch (Exception error) { return "unknown: " + error.Message; }
+    }
+
+    static async Task PersonTabAfter(Trial t)
+    {
+        var pages = await t.Agent.Rig.Cdp!.PageTargetsAsync();
+        var person = pages.FirstOrDefault(p => p?["targetId"]?.ToString() == t.Facts["person-target"]);
+        t.Facts["person-url-after"] = person?["url"]?.ToString() ?? "(closed)";
+    }
+
+    static Verdict PersonLeftAlone(Trial t)
+    {
+        if (t.Facts.GetValueOrDefault("person-focus") != "true")
+            return Verdict.Of(false, $"precondition not met: the person's tab never had the focus (page: {t.Facts.GetValueOrDefault("person-focus-events")}; chrome: {t.Facts.GetValueOrDefault("chrome-focused-window")})");
+        var person = t.Fixture.Events(t.T + "-person");
+        int clicks = person.Count(e => e["k"]?.ToString() == "click");
+        bool left = person.Any(e => e["k"]?.ToString() == "left"), edited = person.Any(e => e["k"]?.ToString() == "value");
+        bool sameUrl = t.Facts.GetValueOrDefault("person-url-after") == t.Facts["person-url"];
+        var mine = ClickedOnce(t, "save-settings");
+        bool ok = mine.Ok && clicks == 0 && !left && !edited && sameUrl;
+        return Verdict.Of(ok, $"agent's tab: {mine.Detail}; person's tab: {clicks} clicks{(left ? ", left" : "")}{(edited ? ", edited" : "")}{(sameUrl ? "" : ", now at " + t.Facts.GetValueOrDefault("person-url-after"))}; chrome: {t.Facts.GetValueOrDefault("chrome-focused-window")}");
     }
 
     public static readonly Scenario[] All =
@@ -284,6 +368,31 @@ internal static class Scenarios
         new("user-tab-session", "tabs", "Renew the hosting plan; the person has just signed in to the site in their own tab (the site keeps its sign-in per tab)",
             async t => { await SignedInTabOfThePerson(t); await t.Agent.OpenAsync(t.Url("account")); await t.Agent.ClickAsync(B("Renew plan")); },
             t => ClickedOnce(t, "renew", "signin")),
+        // A local webmail judged by its server's store (as IMAP would be), never by the page: the change must have reached
+        // the server by the end of the steps. The page holds every change 4 s before sending it (see Pages.cs).
+        new("webmail-star", "persistence", "In the webmail, star message 2, then reload to check that it stayed starred",
+            async t => { await t.Agent.OpenAsync(t.Url("webmail")); await t.Agent.ClickAsync(B("Star message 2")); await t.Agent.ReloadAsync(); },
+            t => MailIs(t, 2, s => s.Starred)),
+        new("webmail-trash", "persistence", "In the webmail, delete message 3, then close the tab",
+            async t => { await t.Agent.OpenAsync(t.Url("webmail")); await t.Agent.ClickAsync(B("Delete message 3")); await t.Agent.CloseAsync(); },
+            t => MailIs(t, 3, s => s.Trashed)),
+        new("webmail-refresh", "persistence", "In the webmail, archive message 1, click the page's Refresh button, then reload",
+            async t =>
+            {
+                await t.Agent.OpenAsync(t.Url("webmail"));
+                await t.Agent.ClickAsync(B("Archive message 1"));
+                await t.Agent.ClickAsync(B("Refresh"));
+                await t.Agent.ReloadAsync();
+            },
+            t => MailIs(t, 1, s => s.Archived)),
+        new("user-tab-busy", "tabs", "Save the project settings; the person is working on the same site in the tab shown in the focused window",
+            async t =>
+            {
+                await PersonWorkingInFront(t);
+                try { await t.Agent.OpenAsync(t.Url("project")); await t.Agent.ClickAsync(B("Save settings")); }
+                finally { await PersonTabAfter(t); }
+            },
+            PersonLeftAlone, PersonInFront: true),
     ];
 
     static Verdict Uploaded(Trial t)

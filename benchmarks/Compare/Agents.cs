@@ -68,6 +68,8 @@ internal abstract partial class Agent
     public abstract Task OpenAsync(string url);
     /// <summary>Reloads the current page, as an agent does to check that its change stayed.</summary>
     public abstract Task ReloadAsync();
+    /// <summary>Closes the current tab with the tool's own close tool, as an agent does once its task is done.</summary>
+    public abstract Task CloseAsync();
     public abstract Task ClickAsync(El target);
     public abstract Task RightClickAsync(El target);
     public abstract Task DoubleClickAsync(El target);
