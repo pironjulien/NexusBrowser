@@ -106,7 +106,7 @@ internal sealed class NexusRig : Rig
         }
         http.DefaultRequestHeaders.Add("X-Nexus-Browser-Token", token);
         JsonNode? offer = null;
-        for (int i = 0; i < 50 && offer is null; i++)
+        for (int i = 0; i < 150 && offer is null; i++)
         {
             try { offer = JsonNode.Parse(await (await http.PostAsync($"http://127.0.0.1:{HttpPort}/api/pair", JsonContent.Create(new { }))).Content.ReadAsStringAsync()); }
             catch (HttpRequestException) { await Task.Delay(200); }

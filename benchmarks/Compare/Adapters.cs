@@ -230,7 +230,16 @@ internal sealed class PlaywrightAgent(Rig rig) : RefAgent("playwright", rig)
         throw new ToolError("the page kept refusing to be left");
     }
     // Its tab tool closes the current tab when no index is given.
-    public override async Task CloseAsync() { await Call("browser_tabs", new JsonObject { ["action"] = "close" }); Invalidate(); }
+    public override async Task CloseAsync()
+    {
+        // Its own page by index: "close" alone closes Playwright's current page, which in shared mode can be the
+        // person's tab brought to the front by the bench (closing it then ended the shared Chrome mid-run).
+        var list = await Call("browser_tabs", new JsonObject { ["action"] = "list" }, counted: false);
+        var mine = Regex.Matches(list.Text, @"(?m)^\s*-\s*(\d+):.*$").Where(m => url is not null && m.Value.Contains(url) && !m.Value.Contains("/p/user"))
+            .Select(m => int.Parse(m.Groups[1].Value)).ToList();
+        await Call("browser_tabs", mine.Count > 0 ? new JsonObject { ["action"] = "close", ["index"] = mine.Max() } : new JsonObject { ["action"] = "close" });
+        Invalidate();
+    }
     protected override async Task ClickRef(El e, string r) => Keep(await Call("browser_click", new JsonObject { ["element"] = e.ToString(), ["target"] = r }));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("browser_click", new JsonObject { ["element"] = t.ToString(), ["target"] = await RefAsync(t), ["button"] = "right" }));
