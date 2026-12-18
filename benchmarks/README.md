@@ -16,7 +16,12 @@ person's own tab is disturbed.
 All six drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
 profile of its own, never the person's Chrome profile.
 
-Latest run: [`results/2026-12-14-nexusbrowser-2.40.14/summary.md`](results/2026-12-14-nexusbrowser-2.40.14/summary.md)
+Latest run: [`results/2026-12-18-six-tools-nexusbrowser-2.43.2/summary.md`](results/2026-12-18-six-tools-nexusbrowser-2.43.2/summary.md),
+the six tools on the 54 tasks, 1 round, 633 of 648 trials (the shared Chrome of Playwright MCP ended during
+`webmail-trash`, so 15 shared trials of the last 3 tasks are missing). Real effect: NexusBrowser 2.43.2 100/106,
+Playwright MCP 94/105, Chrome DevTools MCP 92/105, agent-browser 91/105, Playwriter 86/106, browser-use 82/106;
+NexusBrowser's 6 misses are the silent-hold cases every tool loses, and it never hid the person's tab (0/52).
+Before it: [`results/2026-12-14-nexusbrowser-2.40.14/summary.md`](results/2026-12-14-nexusbrowser-2.40.14/summary.md)
 (every trial with each tool's answers in `results.json`; `host.json` for the person's desktop). Earlier runs are kept:
 [2.40.10](results/2026-12-13-baseline-nexusbrowser-2.40.10/summary.md) (its failures led to 2.40.11; the adapters of
 the other tools were made fairer after it, so compare them on later runs only),
