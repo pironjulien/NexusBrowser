@@ -1,6 +1,6 @@
-# NexusBrowserCompare: NexusBrowser, Playwright MCP, Chrome DevTools MCP and agent-browser on the same tasks
+# NexusBrowserCompare: NexusBrowser, Playwright MCP, Chrome DevTools MCP, agent-browser, Playwriter and browser-use on the same tasks
 
-A reproducible bench that drives four browser MCP servers through the same 54 agent tasks on local pages, and
+A reproducible bench that drives six browser MCP servers through the same 54 agent tasks on local pages, and
 measures what really happens in the page, how long it takes, what the agent pays in tool responses, and whether the
 person's own tab is disturbed.
 
@@ -10,8 +10,10 @@ person's own tab is disturbed.
 | [Playwright MCP](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp` 0.0.87 (server 1.66.0-alpha-2026-12-10) | `node cli.js --config <bench config> --output-dir <run> --caps pdf` |
 | [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `chrome-devtools-mcp` 1.16.0 | `node chrome-devtools-mcp.js --executablePath <chrome> --userDataDir <run> --usageStatistics=false` |
 | [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs) | `agent-browser` 0.45.0 | `agent-browser.exe mcp --tools all` |
+| [Playwriter](https://github.com/remorses/playwriter) | `playwriter` 0.16.0 (extension 0.0.181) | `node bin.js` (its MCP server; it starts its relay), with its extension in the bench's Chrome, relay on port 19998 |
+| [browser-use](https://github.com/browser-use/browser-use) | `browser-use` 1.0.12 (browser-harness 0.1.16) | `browser-use --cli-mcp` with `BU_CDP_WS` = the bench's Chrome |
 
-All four drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
+All six drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
 profile of its own, never the person's Chrome profile.
 
 Latest run: [`results/2026-12-14-nexusbrowser-2.40.14/summary.md`](results/2026-12-14-nexusbrowser-2.40.14/summary.md)
@@ -248,18 +250,41 @@ only while a request is really in flight.
   when the interactive one leaves the element out; `agent_browser_find` by label and a CSS selector for elements
   shown without a reference; `agent_browser_download`, then click and `agent_browser_wait_for_download` when it is
   cancelled; the file input itself when its button is not one.
+- **Playwriter**: its one `execute` tool, with the minimal Playwright code per step its own prompt describes: its own
+  tab (`state.page = await context.newPage(...)`), role locators (`getByRole`, `getByLabel` for a date), looked for in
+  each frame (Playwright locators do not cross frames), locator actions (`click`, `fill` after a click as its
+  extension-mode rule says, `selectOption`, `check`, `dragTo`, `setInputFiles` on the file input); a dialog's answer
+  registered with `page.once('dialog')` before the click; text with `innerText` (read again in parts when it cuts an
+  answer over 10,000 characters); network with `page.on('response')` kept in `state`; console with
+  `getLatestLogs`; the new tab from `context.pages()`; a timed-out click is followed by `snapshot({ search })` to find
+  the cover. Its extension (from the npm package) is loaded in the bench's Chrome and pointed at a relay port of the
+  bench's own, so a Playwriter in the person's Chrome never reaches it.
+- **browser-use**: its 1.0 MCP server runs no model: `browser_exec` runs Python with the browser-harness helpers
+  (`new_tab`, `click_at_xy`, `press_key`, `scroll`, `upload_file`, `cdp`, `drain_events`, `page_info`...). The flow
+  its skill prescribes: the accessibility tree (`Accessibility.getFullAXTree`, out-of-process frames attached) for
+  role and name, the box center for `click_at_xy`, raw CDP for the rest (`Page.handleJavaScriptDialog`,
+  `Network.getResponseBody` from its event buffer, `Page.printToPDF`, `Page.captureScreenshot` with a clip); a native
+  select by focus and its type-ahead. Those few lines are defined once at warm-up, as its skill tells an agent to keep
+  them in `agent_helpers.py`. Every gesture runs inside `Emulation.setFocusEmulationEnabled` (its skill's advice for a
+  focus-gated page): on the bench's invisible desktop its mouse and key events into a background tab are otherwise
+  dropped, and it never brings a tab to the front. A reload that meets `beforeunload` accepts it, as its dialog skill
+  says.
 - Closing the tab, each with its own tool: `browser_close_tab` (NexusBrowser), `browser_tabs(action="close")`
-  (Playwright MCP), `close_page` (Chrome DevTools MCP), `agent_browser_tab_close` (agent-browser).
+  (Playwright MCP), `close_page` (Chrome DevTools MCP), `agent_browser_tab_close` (agent-browser),
+  `state.page.close()` (Playwriter), `close_tab()` (browser-use).
 - Same recovery for all: a click refused because something covers the element closes the cover with its own button
   (Accept all, Close...) and retries once. A snapshot that came back with an action's answer is used as is.
-- No tool's script evaluation (`browser_eval`, `browser_evaluate`, `evaluate_script`, `agent_browser_eval`) is ever
-  used: an agent can do anything with a script, which would compare nothing.
+- No tool's script evaluation (`browser_eval`, `browser_evaluate`, `evaluate_script`, `agent_browser_eval`,
+  Playwriter's `page.evaluate`, browser-use's `js()`) is ever used: an agent can do anything with a script, which would
+  compare nothing. Playwriter and browser-use take code; only their Playwright and CDP calls are written, never the
+  page's script.
 
 ## Not measured
 
 - **Claude in Chrome**: it cannot be driven from an ordinary MCP client.
-- **browser-use** and **Stagehand**: they need a language model (a paid API) inside the tool to act; the bench calls
-  no model. **Browserbase MCP** needs Browserbase's cloud browsers.
+- **Stagehand**: it needs a language model (a paid API) inside the tool to act; the bench calls no model.
+  **Browserbase MCP** needs Browserbase's cloud browsers. (browser-use's 0.x MCP server needed a model too; its 1.0
+  server runs code and is measured.)
 
 ## Run it
 
@@ -268,12 +293,18 @@ run used Chromium 151.0.7922.34, Playwright's `chromium-1234` download; another 
 competitors pinned:
 
 ```powershell
-npm install --prefix "$env:LOCALAPPDATA\NexusBench\compare" --ignore-scripts @playwright/mcp@0.0.87 chrome-devtools-mcp@1.16.0 agent-browser@0.45.0
+npm install --prefix "$env:LOCALAPPDATA\NexusBench\compare" --ignore-scripts @playwright/mcp@0.0.87 chrome-devtools-mcp@1.16.0 agent-browser@0.45.0 playwriter@0.16.0
+uv venv --python 3.12 --managed-python "$HOME\.nexus\bench-tools\browser-use-venv"
+uv pip install --python "$HOME\.nexus\bench-tools\browser-use-venv\Scripts\python.exe" browser-use==1.0.12
 dotnet build benchmarks\Compare -c Release
 & "$HOME\.nexus\build\nexus-browser\Compare\bin\Release\net11.0-windows\NexusBrowserCompare.exe" run --rounds 3
 ```
 
-Options: `--tools nexus,playwright,devtools,agent`, `--chrome <exe>`, `--scenarios a,b`, `--out <folder>` (default
+Inside a packaged app (the Claude desktop app is one), installs into `%LOCALAPPDATA%` from its shell land in a private
+copy the rest of Windows does not see: run them from an ordinary shell. browser-use lives outside AppData for the same
+reason (`NEXUS_BENCH_BROWSER_USE=<browser-use.exe>` points elsewhere).
+
+Options: `--tools nexus,playwright,devtools,agent,playwriter,browseruse` (the default is the first four), `--chrome <exe>`, `--scenarios a,b`, `--out <folder>` (default
 `~\.nexus-bench\browser-compare\<date>`), `--nexus-engine <exe>` (a development engine, with this checkout's
 extension). `NEXUS_BENCH_MODES=own` runs one mode. `NexusBrowserCompare report <folder>` rebuilds `summary.md`;
 `NexusBrowserCompare export <folder> <to>` copies a run's results here (the profile path replaced).

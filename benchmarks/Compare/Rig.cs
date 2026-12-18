@@ -6,7 +6,7 @@ using System.Text.Json.Nodes;
 
 namespace NexusBrowserCompare;
 
-internal sealed record RigPaths(string Root, string Chrome, string NodeModules, string NexusEngine, string NexusExtension);
+internal sealed record RigPaths(string Root, string Chrome, string NodeModules, string NexusEngine, string NexusExtension, string BrowserUse = "");
 
 internal abstract class Rig : IAsyncDisposable
 {
@@ -242,5 +242,163 @@ internal sealed class AgentBrowserRig : Rig
             ["AGENT_BROWSER_DOWNLOAD_PATH"] = Downloads,
         }, root: Paths.Root);
         Version = Mcp.ServerVersion;
+    }
+}
+
+/// <summary>Chrome for Testing started by the bench itself, for the tools that attach to a running Chrome (Playwriter
+/// through its extension, browser-use over the DevTools endpoint): the same binary, flags and fresh profile as the
+/// others.</summary>
+internal static class BenchChrome
+{
+    public static Process Start(string chrome, string profile, params string[] extra)
+    {
+        var start = new ProcessStartInfo(chrome) { UseShellExecute = false };
+        foreach (var a in Rig.CommonChromeArgs) start.ArgumentList.Add(a);
+        start.ArgumentList.Add($"--user-data-dir={profile}");
+        foreach (var a in extra) start.ArgumentList.Add(a);
+        start.ArgumentList.Add("about:blank");
+        return Process.Start(start)!;
+    }
+
+    /// <summary>The browser's DevTools WebSocket, from the DevToolsActivePort file Chrome writes in its profile.</summary>
+    public static async Task<string> WebSocketAsync(string profile, TimeSpan timeout)
+    {
+        string file = Path.Join(profile, "DevToolsActivePort");
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
+        {
+            try
+            {
+                var lines = File.ReadAllLines(file);
+                if (lines.Length >= 2 && int.TryParse(lines[0], out int port)) return $"ws://127.0.0.1:{port}{lines[1]}";
+            }
+            catch (IOException) { }
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("No DevTools endpoint in " + file);
+            await Task.Delay(200);
+        }
+    }
+
+    public static void Kill(Process? p)
+    {
+        try { if (p is { HasExited: false }) p.Kill(true); } catch (InvalidOperationException) { }
+        p?.Dispose();
+    }
+
+    public static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.GetFiles(from)) File.Copy(file, Path.Join(to, Path.GetFileName(file)), true);
+        foreach (var dir in Directory.GetDirectories(from)) CopyDirectory(dir, Path.Join(to, Path.GetFileName(dir)));
+    }
+}
+
+internal sealed class PlaywriterRig : Rig
+{
+    public override string Name => "Playwriter";
+    /// <summary>Not its default 19988: a Playwriter extension in the person's own Chrome must never reach this relay.</summary>
+    public const int RelayPort = 19998;
+    Process? chrome;
+
+    protected override async Task LaunchAsync()
+    {
+        string package = Path.Join(Paths.NodeModules, "playwriter");
+        // 1. Its extension (shipped in the npm package), told to reach this bench's relay port instead of 19988.
+        string extension = Path.Join(Dir, "extension");
+        BenchChrome.CopyDirectory(Path.Join(package, "dist", "extension"), extension);
+        string background = Path.Join(extension, "background.js");
+        string text = File.ReadAllText(background);
+        string patched = text.Replace("Number(\"19988\") || 19988", $"Number(\"{RelayPort}\") || {RelayPort}");
+        if (patched == text) throw new InvalidOperationException("Playwriter's extension no longer names its relay port as expected: " + background);
+        File.WriteAllText(background, patched);
+        // 2. Chrome for Testing with the extension, its own profile.
+        chrome = BenchChrome.Start(Paths.Chrome, Profile, $"--load-extension={extension}");
+        // 3. The MCP server as an AI app starts it (`playwriter` with no command); it starts its relay itself. Its home
+        // (logs, recordings, the relay's working folder) is this rig's folder, never the person's ~/.playwriter.
+        var environment = new Dictionary<string, string>
+        {
+            ["PLAYWRITER_PORT"] = RelayPort.ToString(),
+            ["PLAYWRITER_TELEMETRY"] = "0",
+            ["DO_NOT_TRACK"] = "1",
+            ["PLAYWRITER_LOG_FILE_PATH"] = Path.Join(Dir, "relay.log"),
+            ["PLAYWRITER_RECORDINGS_DIR"] = Path.Join(Dir, "recordings"),
+            ["USERPROFILE"] = Dir,
+            ["HOME"] = Dir,
+        };
+        Mcp = await McpClient.StartAsync(Node, [Path.Join(package, "bin.js")], environment, root: Paths.Root);
+        Version = Mcp.ServerVersion;
+        // 4. Its extension connects to the relay by itself once the relay runs.
+        using var http = new HttpClient();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
+        {
+            try
+            {
+                var status = JsonNode.Parse(await http.GetStringAsync($"http://127.0.0.1:{RelayPort}/extensions/status"));
+                if ((status?["extensions"] as JsonArray)?.Count > 0) break;
+            }
+            catch (HttpRequestException) { }
+            if (DateTime.UtcNow > deadline) throw new TimeoutException("The Playwriter extension did not connect to its relay; see " + Path.Join(Dir, "relay.log"));
+            await Task.Delay(300);
+        }
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        // Its relay runs detached from the MCP server: stopped by the pid it reports.
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            var info = JsonNode.Parse(await http.GetStringAsync($"http://127.0.0.1:{RelayPort}/version"));
+            if (info?["pid"]?.GetValue<int>() is int pid) BenchChrome.Kill(Process.GetProcessById(pid));
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or ArgumentException or InvalidOperationException) { }
+        BenchChrome.Kill(chrome);
+    }
+}
+
+internal sealed class BrowserUseRig : Rig
+{
+    public override string Name => "browser-use";
+    Process? chrome;
+
+    protected override async Task LaunchAsync()
+    {
+        chrome = BenchChrome.Start(Paths.Chrome, Profile);
+        string ws = await BenchChrome.WebSocketAsync(Profile, TimeSpan.FromSeconds(30));
+        // Its MCP server (`browser-use --cli-mcp`) on the Chrome at BU_CDP_WS: no language model, no cloud, no API key.
+        // Its harness files (daemon socket, config, temp, workspace) in this rig's folder; telemetry and update checks off.
+        Mcp = await McpClient.StartAsync(Paths.BrowserUse, ["--cli-mcp"], new Dictionary<string, string>
+        {
+            ["BU_CDP_WS"] = ws,
+            ["BU_NAME"] = "nexusbench",
+            // The agent's own owner name (its tabs): never an id inherited from the AI app that started the bench.
+            ["BH_OWNER"] = "nexusbench",
+            ["BH_HOME"] = Path.Join(Dir, "bh"),
+            ["BH_CONFIG_DIR"] = Path.Join(Dir, "bh", "config"),
+            ["BH_RUNTIME_DIR"] = Path.Join(Dir, "bh", "run"),
+            ["BH_TMP_DIR"] = Path.Join(Dir, "bh", "tmp"),
+            ["BH_AGENT_WORKSPACE"] = Path.Join(Dir, "bh", "workspace"),
+            ["BROWSER_USE_CONFIG_DIR"] = Path.Join(Dir, "bu-config"),
+            ["ANONYMIZED_TELEMETRY"] = "false",
+            ["BH_TELEMETRY"] = "0",
+            ["BH_UPDATE_CHECK"] = "0",
+            ["PYTHONUTF8"] = "1",
+        }, root: Paths.Root);
+        Version = Mcp.ServerVersion;
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        // Its harness daemon outlives the MCP server: every Python process of its install is the bench's own.
+        string install = Path.GetFullPath(Path.Join(Path.GetDirectoryName(Paths.BrowserUse)!, "..", ".."));
+        foreach (var p in Process.GetProcessesByName("python").Concat(Process.GetProcessesByName("pythonw")))
+        {
+            try { if (p.MainModule?.FileName?.StartsWith(install, StringComparison.OrdinalIgnoreCase) == true) p.Kill(true); }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            p.Dispose();
+        }
+        BenchChrome.Kill(chrome);
     }
 }

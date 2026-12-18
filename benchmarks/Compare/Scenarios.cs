@@ -409,6 +409,7 @@ internal static class Dialogs
     /// returns while the dialog is open (all are allowed to report it).</summary>
     public static async Task ClickThenAnswer(Agent agent, El button, bool accept, string? text)
     {
+        agent.ExpectDialog(accept, text);
         try { await agent.ClickAsync(button); }
         catch (ToolError error) when (error.Message.Contains("dialog", StringComparison.OrdinalIgnoreCase)) { }
         await agent.DialogAsync(accept, text);

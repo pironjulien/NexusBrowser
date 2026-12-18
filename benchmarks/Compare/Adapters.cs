@@ -1,4 +1,4 @@
-// The four adapters. Each uses only its own tool's documented tools; no tool's script evaluation is ever used to act
+// The adapters. Each uses only its own tool's documented tools; no tool's script evaluation is ever used to act
 // or to read (an agent could do anything with a script, which would compare nothing).
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -557,4 +557,351 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
         catch (ToolError) { }
         Invalidate();
     }
+}
+
+// ==== Playwriter: one `execute` tool running Playwright code in its relay session ========================================
+// The minimal Playwright code per verb, as its own prompt tells an agent to write it: its own tab in `state.page`
+// (context.newPage), role/label locators, locator actions; never page.evaluate (the page's script).
+internal sealed class PlaywriterAgent(Rig rig) : Agent("playwriter", rig)
+{
+    static string J(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+
+    /// <summary>The element as Playwright code: by role and name, or by label for a date input (it has no role). In the
+    /// page, or in the frame that holds it (Playwright locators do not cross frames: the agent looks in each frame).</summary>
+    static string L(El e)
+    {
+        string exact = e.Exact ? "true" : "false";
+        string by = e.Role.Contains("Date") ? $"getByLabel({J(e.Name)}, {{ exact: {exact} }})" : $"getByRole({J(e.AriaRole)}, {{ name: {J(e.Name)}, exact: {exact} }})";
+        return $"(await (async () => {{ for (const f of state.page.frames()) {{ const l = f.{by}; if (await l.count()) return l.first() }} return state.page.{by} }})())";
+    }
+
+    protected override bool LooksLikeError(ToolResult r) => r.Text.StartsWith("Error") || r.Text.Contains("Error executing code");
+
+    Task<ToolResult> Exec(string code, int timeout = 0, bool counted = true)
+    {
+        var a = new JsonObject { ["code"] = code };
+        if (timeout > 0) a["timeout"] = timeout;
+        return Call("execute", a, counted, timeout > 0 ? timeout / 1000.0 + 30 : 60);
+    }
+
+    (bool Accept, string? Text)? dialog;
+    public override void ExpectDialog(bool accept, string? text) => dialog = (accept, text);
+
+    public override async Task WarmUpAsync(string url)
+    {
+        await Exec($"state.page = await context.newPage(); await state.page.goto({J(url)}, {{ waitUntil: 'domcontentloaded' }}); await state.page.close()", counted: false);
+    }
+
+    public override async Task OpenAsync(string url) =>
+        await Exec($"state.page = await context.newPage({{ idleTimeoutMs: 10 * 60_000 }}); await state.page.goto({J(url)}, {{ waitUntil: 'domcontentloaded' }})");
+
+    public override async Task ReloadAsync() => await Exec("await state.page.reload({ waitUntil: 'domcontentloaded' })");
+    public override async Task CloseAsync() => await Exec("await state.page.close()");
+
+    public override async Task ClickAsync(El t)
+    {
+        string prefix = "";
+        if (dialog is { } d)
+        {
+            // Its documented flow: the dialog's answer is registered, then the click.
+            prefix = d.Accept ? $"state.page.once('dialog', d => d.accept({(d.Text is null ? "" : J(d.Text))})); " : "state.page.once('dialog', d => d.dismiss()); ";
+        }
+        try { await Exec(prefix + $"await {L(t)}.click()"); }
+        catch (ToolError error) when (Regex.IsMatch(error.Message, "intercepts pointer events|timed out|Timeout", RegexOptions.IgnoreCase))
+        {
+            // Its own advice: a click that times out is blocked by something; snapshot to find it, dismiss it, click again.
+            var snap = (await Exec("console.log(await snapshot({ page: state.page, search: /dialog|cookie|accept|close|dismiss|got it/i }))")).Text;
+            foreach (var name in new[] { "Accept all", "Accept", "Close", "Got it", "Dismiss" })
+                if (Regex.IsMatch(snap, $@"button ""{Regex.Escape(name)}"""))
+                {
+                    await Exec($"await state.page.getByRole('button', {{ name: {J(name)}, exact: true }}).click()");
+                    await Exec(prefix + $"await {L(t)}.click()");
+                    return;
+                }
+            throw;
+        }
+    }
+
+    public override async Task RightClickAsync(El t) => await Exec($"await {L(t)}.click({{ button: 'right' }})");
+    public override async Task DoubleClickAsync(El t) => await Exec($"await {L(t)}.dblclick()");
+    // Its rule in extension mode: click the field immediately before typing into it.
+    public override async Task FillAsync(El t, string v) => await Exec($"const l = {L(t)}; await l.click(); await l.fill({J(v)})");
+    public override async Task SelectAsync(El t, string o) => await Exec($"await {L(t)}.selectOption({{ label: {J(o)} }})");
+    public override async Task CheckAsync(El t) => await Exec($"await {L(t)}.check()");
+    public override async Task HoverAsync(El t) => await Exec($"await {L(t)}.hover()");
+    public override async Task PressAsync(string key) => await Exec($"await state.page.keyboard.press({J(key)})");
+    // Its advice for uploads: the file input itself.
+    public override async Task UploadAsync(El t, string file) => await Exec($"await state.page.locator('input[type=\"file\"]').first().setInputFiles({J(file)})");
+    public override async Task DragAsync(El from, El to) => await Exec($"await {L(from)}.dragTo({L(to)})");
+
+    public override async Task DialogAsync(bool accept, string? text = null)
+    {
+        // Answered by the handler registered with the click; nothing is left to answer.
+        if (dialog is not null) { dialog = null; return; }
+        throw new ToolError("no dialog handler was registered before the click");
+    }
+
+    public override async Task WaitTextAsync(string text) => await Exec($"await state.page.getByText({J(text)}).first().waitFor({{ timeout: 10000 }})", 15000);
+    // It cuts an answer over 10,000 characters in the middle ("[N characters of logs omitted]"): the agent reads the
+    // text it kept in `state` again, part by part.
+    public override async Task<string> ReadTextAsync()
+    {
+        string text = (await Exec("state.text = await state.page.locator('body').innerText(); console.log(state.text)")).Text;
+        if (!text.Contains("characters of logs omitted")) return text;
+        var parts = new System.Text.StringBuilder();
+        for (int from = 0, i = 0; i < 20; i++, from += 9000)
+        {
+            string part = (await Exec($"console.log(state.text.length > {from} ? state.text.slice({from}, {from + 9000}) : '(end)')")).Text;
+            if (part.Contains("(end)")) break;
+            parts.Append(part);
+        }
+        return parts.ToString();
+    }
+
+    // Its network advice: collect the responses in `state` with page.on('response'), read the body afterwards.
+    public override async Task StartNetworkAsync() => await Exec("state.responses = []; state.page.on('response', r => state.responses.push(r))");
+    public override async Task<string> ResponseBodyAsync(string urlPart) =>
+        (await Exec($"const r = state.responses.filter(r => r.url().includes({J(urlPart)})).at(-1); console.log(r ? await r.text() : 'no response')")).Text;
+
+    public override async Task<string> ConsoleAsync() => (await Exec("console.log(await getLatestLogs({ page: state.page }))")).Text;
+    public override async Task<string> PdfAsync(string path) => (await Exec($"await state.page.pdf({{ path: {J(path)} }}); console.log('saved')")).Text;
+    public override async Task<string> ScreenshotAsync(El t, string path) => (await Exec($"await {L(t)}.screenshot({{ path: {J(path)}, scale: 'css' }}); console.log('saved')")).Text;
+
+    // Its popups and target=_blank tabs land in context.pages() (its next answer says which index): the agent takes the
+    // page that is not its own, waiting for it to be there.
+    public override async Task SwitchToNewTabAsync() => await Exec(
+        "const old = state.page; for (let i = 0; i < 50 && !context.pages().some(p => p !== old); i++) await new Promise(r => setTimeout(r, 100)); " +
+        "state.page = context.pages().filter(p => p !== old).at(-1) ?? old; await state.page.waitForLoadState('domcontentloaded'); console.log(state.page.url())");
+
+    public override async Task<string> DownloadAsync(El link, string folder) =>
+        (await Exec($"const [d] = await Promise.all([state.page.waitForEvent('download'), {L(link)}.click()]); const p = {J(folder + Path.DirectorySeparatorChar)} + d.suggestedFilename(); await d.saveAs(p); console.log(p)", 20000)).Text;
+
+    // Its scroll advice for a container: the mouse over it, then the wheel (less than the panel's height: no row skipped).
+    public override async Task ScrollAsync(El container) => await Exec($"await {L(container)}.hover(); await state.page.mouse.wheel(0, 250)");
+
+    public override async Task<bool> SeesAsync(El t) =>
+        Regex.Match((await Exec($"console.log(await {L(t)}.count())")).Text, @"\d+") is { Success: true } m && int.Parse(m.Value) > 0;
+    public override async Task<string> ValueAsync(El t) => (await Exec($"console.log(await {L(t)}.inputValue())")).Text;
+
+    public override async Task CleanupAsync()
+    {
+        dialog = null;
+        // Only the session's own tabs (context.pages() holds no other), never the browser's last one.
+        try { await Exec("for (const p of context.pages()) if (!p.url().includes('/p/user')) await p.close().catch(() => {})", counted: false); }
+        catch (ToolError) { }
+    }
+
+    protected override Task<string> TakeSnapshotAsync() => throw new NotSupportedException();
+    protected override string? RefIn(string line) => null;
+}
+
+// ==== browser-use: one `browser_exec` tool running Python with the browser-harness helpers (no language model) ==========
+// Its documented page workflow: the accessibility tree (cdp("Accessibility.getFullAXTree")) for role and name, the box
+// center (DOM.getContentQuads) for click_at_xy, raw CDP for the rest; never js() (the page's script) to act or to read.
+// The few lines an agent writes once for that workflow (its skill puts them in agent_helpers.py) are defined at warm-up.
+// Every gesture runs inside focus emulation (its skill's advice for a focus-gated page): on the bench's invisible desktop
+// its mouse and key events into a background tab are dropped without it, and it never brings a tab to the front.
+internal sealed class BrowserUseAgent(Rig rig) : Agent("browseruse", rig)
+{
+    static string J(string s) => System.Text.Json.JsonSerializer.Serialize(s);
+    static string E(El e) => $"{J(e.Role)}, {J(e.Name)}, {(e.Exact ? "True" : "False")}";
+
+    const string Helpers = """
+        import base64 as _b64, time as _time
+        from contextlib import contextmanager as _contextmanager
+        _bench_sessions = []
+        @_contextmanager
+        def _bench_focused():
+            # its advice for a focus-gated page: focus emulation around the step, never the tab brought to the front
+            cdp('Emulation.setFocusEmulationEnabled', enabled=True)
+            try: yield
+            finally: cdp('Emulation.setFocusEmulationEnabled', enabled=False)
+        def _bench_norm(s): return ' '.join(str(s or '').split()).lower()
+        def _bench_frames():
+            # every frame of the current tab: (session, frameId, x and y offset of its viewport); out-of-process ones attached
+            for s in _bench_sessions:
+                try: cdp('Target.detachFromTarget', sessionId=s)
+                except Exception: pass
+            _bench_sessions.clear()
+            iframes = [t['targetId'] for t in cdp('Target.getTargets')['targetInfos'] if t['type'] == 'iframe']
+            out, seen = [], set()
+            def visit(sid, ox, oy):
+                tree = cdp('Page.getFrameTree', session_id=sid)['frameTree']
+                root, stack = tree['frame']['id'], [tree]
+                while stack:
+                    n = stack.pop(); stack.extend(n.get('childFrames', []))
+                    if n['frame']['id'] == root or n['frame']['id'] not in iframes: out.append((sid, n['frame']['id'], ox, oy))
+                for tid in iframes:
+                    if tid in seen: continue
+                    try: owner = cdp('DOM.getFrameOwner', session_id=sid, frameId=tid)['backendNodeId']
+                    except Exception: continue
+                    seen.add(tid)
+                    q = cdp('DOM.getBoxModel', session_id=sid, backendNodeId=owner)['model']['content']
+                    child = cdp('Target.attachToTarget', targetId=tid, flatten=True)['sessionId']
+                    _bench_sessions.append(child)
+                    visit(child, ox + q[0], oy + q[1])
+            visit(None, 0, 0)
+            return out
+        def _bench_nodes():
+            for sid, fid, ox, oy in _bench_frames():
+                try: nodes = cdp('Accessibility.getFullAXTree', session_id=sid, frameId=fid)['nodes']
+                except Exception: continue
+                for n in nodes:
+                    if not n.get('ignored'): yield sid, ox, oy, n
+        def _bench_find(role, name, exact=True):
+            roles, want, exacts, looses = [r.lower() for r in role.split('|')], _bench_norm(name), [], []
+            for sid, ox, oy, n in _bench_nodes():
+                if not n.get('backendDOMNodeId') or str((n.get('role') or {}).get('value', '')).lower() not in roles: continue
+                got = _bench_norm((n.get('name') or {}).get('value', ''))
+                disabled = any(p.get('name') == 'disabled' and (p.get('value') or {}).get('value') for p in n.get('properties', []))
+                hit = (sid, n['backendDOMNodeId'], ox, oy, disabled)
+                if got == want: exacts.append(hit)
+                elif not exact and want in got: looses.append(hit)
+            return exacts or looses
+        def _bench_el(role, name, exact=True, timeout=10.0):
+            end = _time.time() + timeout
+            while True:
+                hits = _bench_find(role, name, exact)
+                ready = [h for h in hits if not h[4]]
+                if ready: return ready[0]
+                if _time.time() > end: raise RuntimeError(f'{role} {name!r} ' + ('stays disabled' if hits else 'is not in the accessibility tree'))
+                _time.sleep(0.25)
+        def _bench_xy(h):
+            sid, b, ox, oy = h[:4]
+            try: cdp('DOM.scrollIntoViewIfNeeded', session_id=sid, backendNodeId=b)
+            except Exception: pass
+            q = cdp('DOM.getContentQuads', session_id=sid, backendNodeId=b)['quads'][0]
+            return ox + sum(q[0::2]) / 4, oy + sum(q[1::2]) / 4
+        def _bench_text():
+            return '\n'.join(str(n['name']['value']) for sid, ox, oy, n in _bench_nodes() if (n.get('role') or {}).get('value') == 'StaticText' and (n.get('name') or {}).get('value'))
+        def _bench_type(text):
+            sa = {'key': 'a', 'code': 'KeyA', 'modifiers': 2, 'windowsVirtualKeyCode': 65, 'nativeVirtualKeyCode': 65}
+            cdp('Input.dispatchKeyEvent', type='rawKeyDown', commands=['SelectAll'], **sa)
+            cdp('Input.dispatchKeyEvent', type='keyUp', **sa)
+            press_key('Backspace')
+            for ch in text: press_key(ch)
+        """;
+
+    protected override bool LooksLikeError(ToolResult r) => r.Text.StartsWith("Traceback") || r.Text.Contains("\nTraceback");
+
+    Task<ToolResult> Exec(string code, bool counted = true) => Call("browser_exec", new JsonObject { ["code"] = code }, counted, 70);
+
+    (bool Accept, string? Text)? dialog;
+    public override void ExpectDialog(bool accept, string? text) => dialog = (accept, text);
+
+    public override async Task WarmUpAsync(string url)
+    {
+        await Exec(Helpers.Replace("\r\n", "\n"), counted: false);
+        await Exec($"new_tab({J(url)}); wait_for_load(); close_tab()", counted: false);
+    }
+
+    public override async Task OpenAsync(string url) => await Exec($"new_tab({J(url)}); wait_for_load()");
+
+    // Its advice for beforeunload: after the navigation, a dialog page_info() reports is answered (accept = leave).
+    public override async Task ReloadAsync() =>
+        await Exec("cdp('Page.reload')\ninfo = page_info()\nif 'dialog' in info:\n    print(info)\n    cdp('Page.handleJavaScriptDialog', accept=True)\nwait_for_load()");
+
+    public override async Task CloseAsync() => await Exec("close_tab()");
+
+    public override async Task ClickAsync(El t)
+    {
+        if (dialog is not null)
+        {
+            // A dialog is expected: page_info() says it is there. Focus emulation is turned off once it is answered (a
+            // CDP call to the page waits while the dialog is open).
+            await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\ncdp('Emulation.setFocusEmulationEnabled', enabled=True)\ntry:\n    click_at_xy(x, y)\nexcept Exception as e:\n    print(e)\nprint(page_info())");
+            return;
+        }
+        await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\nwith _bench_focused(): click_at_xy(x, y)");
+    }
+
+    public override async Task RightClickAsync(El t) => await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\nwith _bench_focused(): click_at_xy(x, y, button='right')");
+    public override async Task DoubleClickAsync(El t) => await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\nwith _bench_focused(): click_at_xy(x, y, clicks=2)");
+    public override async Task FillAsync(El t, string v) => await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\nwith _bench_focused(): click_at_xy(x, y); _bench_type({J(v)})");
+    // A native select opens a popup CDP cannot reach: focus it and type the option's label (the select's type-ahead).
+    public override async Task SelectAsync(El t, string o) =>
+        await Exec($"h = _bench_el({E(t)})\nwith _bench_focused():\n    cdp('DOM.focus', session_id=h[0], backendNodeId=h[1])\n    for ch in {J(o)}: press_key(ch)");
+    public override Task CheckAsync(El t) => ClickAsync(t);
+    public override async Task HoverAsync(El t) => await Exec($"x, y = _bench_xy(_bench_el({E(t)}))\nwith _bench_focused(): cdp('Input.dispatchMouseEvent', type='mouseMoved', x=x, y=y)");
+
+    public override async Task PressAsync(string key)
+    {
+        var parts = key.Split('+');
+        int modifiers = parts[..^1].Sum(m => m switch { "Alt" => 1, "Control" => 2, "Meta" => 4, "Shift" => 8, _ => 0 });
+        await Exec($"with _bench_focused(): press_key({J(parts[^1])}, modifiers={modifiers})");
+    }
+
+    // Its upload helper takes the AX tree's node; a hidden input is not in the tree: the file input by CSS selector.
+    public override async Task UploadAsync(El t, string file) =>
+        await Exec($"try:\n    upload_file(_bench_el({E(t)}, timeout=2)[1], {J(file)})\nexcept Exception as e:\n    print(e)\n    upload_file('input[type=file]', {J(file)})");
+
+    public override async Task DragAsync(El from, El to) => await Exec(
+        $"ax, ay = _bench_xy(_bench_el({E(from)})); bx, by = _bench_xy(_bench_el({E(to)}))\n" +
+        "with _bench_focused():\n" +
+        "    cdp('Input.dispatchMouseEvent', type='mouseMoved', x=ax, y=ay)\n" +
+        "    cdp('Input.dispatchMouseEvent', type='mousePressed', x=ax, y=ay, button='left', clickCount=1)\n" +
+        "    for i in range(1, 11): cdp('Input.dispatchMouseEvent', type='mouseMoved', x=ax + (bx - ax) * i / 10, y=ay + (by - ay) * i / 10, button='left', buttons=1)\n" +
+        "    cdp('Input.dispatchMouseEvent', type='mouseReleased', x=bx, y=by, button='left', clickCount=1)");
+
+    public override async Task DialogAsync(bool accept, string? text = null)
+    {
+        dialog = null;
+        await Exec($"cdp('Page.handleJavaScriptDialog', accept={(accept ? "True" : "False")}{(text is null ? "" : ", promptText=" + J(text))}); cdp('Emulation.setFocusEmulationEnabled', enabled=False)");
+    }
+
+    public override async Task WaitTextAsync(string text) =>
+        await Exec($"end = _time.time() + 10\nwhile {J(text)} not in _bench_text():\n    if _time.time() > end: raise TimeoutError('text never appeared')\n    _time.sleep(0.25)");
+
+    public override async Task<string> ReadTextAsync() => (await Exec("print(_bench_text())")).Text;
+
+    // The daemon enables Network on its tabs: the responses are in its event buffer (drain_events()), the body by CDP.
+    public override async Task<string> ResponseBodyAsync(string urlPart) => (await Exec(
+        $"hits = [e for e in drain_events() if e['method'] == 'Network.responseReceived' and {J(urlPart)} in e['params']['response']['url']]\n" +
+        "print(cdp('Network.getResponseBody', session_id=hits[-1].get('session_id'), requestId=hits[-1]['params']['requestId'])['body'] if hits else 'no response')")).Text;
+
+    public override async Task<string> ConsoleAsync() => (await Exec(
+        "for e in drain_events():\n" +
+        "    if e['method'] == 'Runtime.consoleAPICalled': print(e['params']['type'], ' '.join(str(a.get('value', a.get('description', ''))) for a in e['params']['args']))\n" +
+        "    elif e['method'] == 'Runtime.exceptionThrown': print('exception', e['params']['exceptionDetails'].get('text'))")).Text;
+
+    public override async Task<string> PdfAsync(string path) =>
+        (await Exec($"open({J(path)}, 'wb').write(_b64.b64decode(cdp('Page.printToPDF', _response_timeout=30)['data'])); print('saved')")).Text;
+
+    public override async Task<string> ScreenshotAsync(El t, string path) => (await Exec(
+        $"h = _bench_el({E(t)}); _bench_xy(h); q = cdp('DOM.getBoxModel', session_id=h[0], backendNodeId=h[1])['model']['border']\n" +
+        "clip = {'x': h[2] + min(q[0::2]), 'y': h[3] + min(q[1::2]), 'width': max(q[0::2]) - min(q[0::2]), 'height': max(q[1::2]) - min(q[1::2]), 'scale': 1}\n" +
+        $"open({J(path)}, 'wb').write(_b64.b64decode(cdp('Page.captureScreenshot', format='png', clip=clip)['data'])); print('saved')")).Text;
+
+    // Its tab list says whose each tab is: the agent takes the new one its page opened.
+    public override async Task SwitchToNewTabAsync() => await Exec(
+        "cur = current_tab()['targetId']\n" +
+        "tabs = [t for t in list_tabs(include_chrome=False) if t['targetId'] != cur and t['owner'] != 'taken' and '/p/user' not in t['url'] and t['url'] not in ('', 'about:blank')]\n" +
+        "mine = [t for t in tabs if t['owner'] == 'you'] or tabs\n" +
+        "switch_tab(mine[-1]); wait_for_load(); print(current_tab()['url'])");
+
+    // The click starts Chrome's own download into the profile's folder; the agent waits for its progress event.
+    public override async Task<string> DownloadAsync(El link, string folder) => (await Exec(
+        $"x, y = _bench_xy(_bench_el({E(link)}))\nwith _bench_focused(): click_at_xy(x, y)\n" +
+        "end, done = _time.time() + 10, None\n" +
+        "while done is None and _time.time() < end:\n" +
+        "    done = next((e for e in drain_events() if e['method'].endswith('downloadProgress') and e['params'].get('state') == 'completed'), None)\n" +
+        "    _time.sleep(0.2)\n" +
+        "print('download completed' if done else 'no download event')")).Text;
+
+    // Its scroll helper over the container (inside focus emulation, as every gesture here).
+    public override async Task ScrollAsync(El container) => await Exec(
+        $"x, y = _bench_xy(_bench_el({E(container)}))\n" +
+        "with _bench_focused(): scroll(x, y, dy=250)");
+
+    public override async Task<bool> SeesAsync(El t) => (await Exec($"print(bool(_bench_find({E(t)})))")).Text.StartsWith("True");
+    public override async Task<string> ValueAsync(El t) => (await Exec("print(_bench_text())")).Text;
+
+    public override async Task CleanupAsync()
+    {
+        dialog = null;
+        try { await Exec("release_tabs()", counted: false); } catch (ToolError) { }
+    }
+
+    protected override Task<string> TakeSnapshotAsync() => throw new NotSupportedException();
+    protected override string? RefIn(string line) => null;
 }

@@ -35,6 +35,8 @@ internal abstract partial class Agent
         "playwright" => new PlaywrightAgent(rig),
         "devtools" => new DevToolsAgent(rig),
         "agent" => new AgentBrowserAgent(rig),
+        "playwriter" => new PlaywriterAgent(rig),
+        "browseruse" => new BrowserUseAgent(rig),
         _ => throw new ArgumentException(key),
     };
 
@@ -81,6 +83,9 @@ internal abstract partial class Agent
     public abstract Task UploadAsync(El target, string file);
     public abstract Task DragAsync(El from, El to);
     public abstract Task DialogAsync(bool accept, string? text = null);
+    /// <summary>The task says a dialog will open and how to answer it: a tool whose documented flow registers the answer
+    /// before the gesture (Playwriter's page.on('dialog')) prepares it here; the others answer after (no-op).</summary>
+    public virtual void ExpectDialog(bool accept, string? text) { }
     public abstract Task WaitTextAsync(string text);
     /// <summary>The page's text as the tool reads it for an agent (the answer is searched for the nonce).</summary>
     public abstract Task<string> ReadTextAsync();

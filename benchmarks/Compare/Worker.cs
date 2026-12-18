@@ -41,7 +41,12 @@ internal static class Worker
         // The installed release is measured with its own extension; a development engine with this checkout's.
         string extension = options.NexusEngine is { Length: > 0 } ? Path.Join(repo, "extension")
             : Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NexusBrowser", "app", "extension");
-        return new RigPaths(options.Out, chrome, Path.Join(bench, "node_modules"), engine, extension);
+        // browser-use (a Python tool, measured only) in a virtual environment outside AppData (a packaged parent app
+        // virtualizes AppData for its children, and the workstation sync removes what it finds there): its install
+        // commands are in benchmarks/README.md.
+        string browserUse = Environment.GetEnvironmentVariable("NEXUS_BENCH_BROWSER_USE") is { Length: > 0 } b ? b
+            : Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "bench-tools", "browser-use-venv", "Scripts", "browser-use.exe");
+        return new RigPaths(options.Out, chrome, Path.Join(bench, "node_modules"), engine, extension, browserUse);
     }
 
     public static string FindRepo()
@@ -59,6 +64,8 @@ internal static class Worker
         "playwright" => new PlaywrightRig(),
         "devtools" => new DevToolsRig(),
         "agent" => new AgentBrowserRig(),
+        "playwriter" => new PlaywriterRig(),
+        "browseruse" => new BrowserUseRig(),
         _ => throw new ArgumentException("unknown tool " + key),
     };
 

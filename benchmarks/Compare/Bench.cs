@@ -42,7 +42,13 @@ internal static class Bench
                     rigs[key] = rig;
                     await rig.StartAsync(paths);
                     var agent = Agent.For(key, rig);
-                    await agent.WarmUpAsync(fixture.Origin + "/p/home?t=warmup");
+                    // A browser just started can abort its first navigation (net::ERR_ABORTED, Chrome DevTools MCP on
+                    // 18/12/2026, which ended a 6-tool run): the warm-up is not a measure, it is tried again.
+                    for (int attempt = 1; ; attempt++)
+                    {
+                        try { await agent.WarmUpAsync(fixture.Origin + "/p/home?t=warmup"); break; }
+                        catch (ToolError error) when (attempt < 3) { Worker.Log($"{mode}: {key} warm-up retried ({error.Message})"); await Task.Delay(2000); }
+                    }
                     rig.Cdp ??= await Cdp.ConnectAsync(rig.Profile, TimeSpan.FromSeconds(30));
                     agents[key] = agent;
                     versions[rig.Name] = rig.Version;
