@@ -314,6 +314,30 @@ public sealed class InstallerTests : IDisposable
     }
 
     [Fact]
+    public void AgentTabsLeaveTheBridgeToDecideAndKeepTheDaemon()
+    {
+        string first = Package("2.42.3", "first");
+        Make().Switch(first, From(first, Options()), null, sandbox: false);
+        string oldExe = Current()["exe"]!.ToString();
+        File.WriteAllText(_layout.TokenFile, new string('b', 64));  // written by the running bridge
+        _host.Processes.Add(new EngineProcesses.Entry(101, oldExe, EngineProcesses.Bridge, "command_line"));
+        _host.Processes.Add(new EngineProcesses.Entry(102, oldExe, EngineProcesses.Daemon, "command_line"));
+        _host.RunningImages = new ProcessImages([oldExe], false);
+        _host.Calls.Clear();
+        // An agent owns a tab: the installer no longer skips the bridge for it (an Antigravity tab held the 2.42.2 bridge
+        // for hours on 18/12/2026); the bridge itself keeps running while that agent works, and stops once it is idle.
+        _host.OnEngine = (_, args) => args switch
+        {
+            ["--refresh-extension", "--check-only", ..] => (3, """{"connected":true,"verified":true,"agent_tabs":1}"""),
+            _ => null,
+        };
+        string second = Package("2.42.4", "second");
+        Make().Switch(second, From(second, Options()), null, sandbox: false);
+        Assert.Contains(_host.Calls, c => string.Join(' ', c.Args).StartsWith("--shutdown-bridge --expected-pid 101", StringComparison.Ordinal));
+        Assert.DoesNotContain(_host.Calls, c => c.Args[0] == "--restart-daemon");
+    }
+
+    [Fact]
     public void AnUpdateWhileTheOldEngineRunsKeepsItsFolderUntilItExits()
     {
         string first = Package("2.36.0", "first");

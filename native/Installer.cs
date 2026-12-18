@@ -420,7 +420,8 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         // Where the plugin, skill and update state are read from (public update, client registration).
         Files.WriteIfChanged(Path.Join(build.Directory, "installation.json"), new JsonObject { ["repository_root"] = sourceRoot }.ToJsonString(Files.Indented));
 
-        // --- 2. Agents driving tabs: the running bridge and daemon are left alone (their new build waits for the next start).
+        // --- 2. Agents owning tabs: the running daemon is left alone (its new build waits for the next start). The bridge
+        //     decides itself: it stays while an agent is working, and stops once their agents are idle (2.42.4).
         bool busy = false, extensionLinked = false;
         if (!o.SkipLaunch && File.Exists(layout.TokenFile))
         {
@@ -428,7 +429,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
             busy = linked == 3;
             // Connected before the update (up to date, behind or busy): the extension is in Chrome, whatever happens next.
             extensionLinked = linked is 0 or 1 or 3;
-            if (busy) Warn("Agents are driving Chrome tabs: the running bridge and daemon keep their build until their next start.");
+            if (busy) Warn("Agents own Chrome tabs: the running daemon keeps its build until its next start; the bridge stops only if their agents are idle.");
         }
         Files.WriteAtomic(layout.CurrentFile, new JsonObject { ["exe"] = exe, ["version"] = version, ["fingerprint"] = build.Fingerprint }.ToJsonString(Files.Indented));
         string clientExe = InstallStableLauncher(candidate, version, exe);
@@ -462,7 +463,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         var bridges = EngineSplit.Of(host.EngineProcesses(), EngineProcesses.Bridge, exe);
         bool bridgeDeferred = bridges.Unknown.Count > 0;
         foreach (var unread in bridges.Unknown) Journal(EngineSplit.Unread(unread, EngineProcesses.Bridge));
-        if (bridges.Others.Count > 0 && !busy && !o.SkipLaunch && !keepBridgeDisabled)
+        if (bridges.Others.Count > 0 && !o.SkipLaunch && !keepBridgeDisabled)
         {
             foreach (var old in bridges.Others)
             {

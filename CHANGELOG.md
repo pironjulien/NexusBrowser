@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.5] - 2026-12-18
+
+### Fixed
+- The installer now asks the bridge to stop even when an agent owns tabs, so 2.42.4's rule applies: the bridge stops
+  once their agents are idle. Until now the installer itself skipped the bridge as soon as an agent owned a tab
+  (seen right after installing 2.42.4: an Antigravity tab kept the 2.42.2 bridge). The shared MCP daemon is still
+  left alone while agents own tabs.
+
 ## [2.42.4] - 2026-12-18
 
 ### Fixed
@@ -2649,7 +2657,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...HEAD
+[2.42.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...v2.42.5
 [2.42.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...v2.42.4
 [2.42.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...v2.42.3
 [2.42.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...v2.42.2
