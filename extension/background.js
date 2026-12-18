@@ -152,10 +152,7 @@ const INSTALLER_AGENT = "Installer";
 const DOWNLOAD_OWNERS_MAX = 200;  // téléchargements attribués gardés en mémoire (les plus anciens oubliés)
 // Silence au-delà duquel une session est morte : 1,618 x 60 s (battement des serveurs MCP : 60 / 1,618 s).
 const SESSION_DEAD_MS = Math.round(1.618 * 60000);
-const SEEN_SAVE_MS = 15000;
-// Onglet de Julien en cours d'utilisation : touché (clic, frappe, molette, souris) depuis moins de 2 min. L'agent qui
-// ouvre ce site n'y entre pas (Julien y travaille, même fenêtre côte à côte sans le focus) : il prend un onglet à lui.
-const USER_BUSY_MS = 120000;  // date de vie écrite au plus toutes les 15 s par session (pas une écriture par commande)
+const SEEN_SAVE_MS = 15000;  // date de vie écrite au plus toutes les 15 s par session (pas une écriture par commande)
 const tabOwners = new Map();  // tabId -> { agent, client, adopted, since }
 const clientSeen = new Map();  // clientKey -> dernier signe de vie (ms) ; 0 : session morte (processus disparu)
 const seenSaved = new Map();  // clientKey -> date de vie déjà écrite dans chrome.storage.local
@@ -727,13 +724,6 @@ if (typeof chrome !== "undefined") {
     if (chrome.runtime?.onMessage) {
         chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             if (!message || message.target !== "background") return;
-            if (message.userInput) {
-                // Script de contenu : Julien vient de toucher cet onglet (date seule, rien de la page). Les gestes d'un
-                // agent dans un onglet qu'il tient ne comptent pas.
-                const tabId = sender?.tab?.id;
-                if (sender?.id === chrome.runtime?.id && Number.isInteger(tabId) && !tabOwners.has(tabId)) noteUserInput(tabId);
-                return;
-            }
             if (message.ping) {
                 // Seul message permis aux scripts de contenu : réveille le service worker et sa liaison.
                 connectBridgeWS();
@@ -951,7 +941,6 @@ if (chrome.tabs?.onRemoved?.addListener) {
         snapshotStates.delete(tabId);
         tabInFlightRequests.delete(tabId);
         tabNetwork.delete(tabId);
-        userInputAt.delete(tabId);
         lastActionAt.delete(tabId);
         networkRecording.delete(tabId);
         forgetTabFrames(tabId);
@@ -4550,25 +4539,17 @@ function accountSelector(parsed) {
  * Onglet de l'utilisateur déjà ouvert sur le site demandé (même origine, même compte), libre de tout agent : celui où
  * il vient de se connecter quand l'agent le lui a demandé. Le plus récemment utilisé ; null s'il n'y en a pas.
  */
-const userInputAt = new Map();
-
-function noteUserInput(tabId) {
-    userInputAt.set(tabId, Date.now());
-    // Gardé en session : un service worker endormi puis réveillé sait encore que Julien travaillait dans l'onglet.
-    try {
-        chrome.storage?.session?.set?.({ userInputAt: Object.fromEntries(userInputAt) })?.catch?.(() => {});
-    } catch (error) { swallowed("user input save", error); }
-}
-
+/**
+ * Onglet dans lequel Julien travaille en ce moment : l'onglet affiché de la fenêtre Chrome qui a le focus clavier. Il
+ * le garde ; s'il écrit à l'IA (Chrome sans le focus, même côte à côte), son onglet est libre et repris.
+ */
 async function userBusyTabs() {
     try {
-        const saved = (await chrome.storage?.session?.get?.("userInputAt"))?.userInputAt || {};
-        for (const [id, at] of Object.entries(saved)) {
-            if (Number(at) > (userInputAt.get(Number(id)) || 0)) userInputAt.set(Number(id), Number(at));
-        }
-    } catch (error) { swallowed("user input read", error); }
-    const now = Date.now();
-    return new Set([...userInputAt].filter(([, at]) => now - at < USER_BUSY_MS).map(([id]) => id));
+        const win = await chrome.windows?.getLastFocused?.();
+        if (!win?.focused) return new Set();
+        const shown = await chrome.tabs.query({ active: true, windowId: win.id });
+        return new Set(shown.map(tab => tab.id));
+    } catch (error) { swallowed("focused tab", error); return new Set(); }
 }
 
 async function userTabForSite(url) {
@@ -4657,8 +4638,8 @@ async function createTab(params, client = null) {
         }
     }
 
-    const busyNote = userBusy ? { note: "The user is working in their own tab on this site (used in the last 2 minutes): it " +
-        "was left to them and this new tab opened instead. If the site asks to sign in here, ask the user." } : {};
+    const busyNote = userBusy ? { note: "The user is working in their own tab on this site (the tab shown in the Chrome window " +
+        "they are using): it was left to them and this new tab opened instead. If the site asks to sign in here, ask the user." } : {};
     return { data: { ...newTabFields(tab), groupId: assignedGroupId, owner: client?.agent || null, ...busyNote } };
 }
 

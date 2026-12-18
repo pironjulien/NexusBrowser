@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.1] - 2026-12-18
+
+### Fixed
+- The user's tab is judged by focus, not by a 2-minute timer. 2.42.0 left a tab touched in the last 2 minutes to the
+  user, so the page they had just opened to ask the AI about it was not taken over (Chrome on the left, the AI on
+  the right). Now the only tab left to the user is the one shown in the Chrome window that has the keyboard focus:
+  they are working in it. While they write to the AI, Chrome has no focus and their tab is taken over. The extension
+  no longer notes the time of the user's gestures: its content script listens to nothing in the page again.
+
 ## [2.42.0] - 2026-12-18
 
 ### Changed
@@ -2609,7 +2618,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.1...HEAD
+[2.42.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.0...v2.42.1
 [2.42.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.1...v2.42.0
 [2.41.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.41.0...v2.41.1
 [2.41.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.40.18...v2.41.0

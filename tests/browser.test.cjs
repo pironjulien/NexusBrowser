@@ -3388,7 +3388,7 @@ test("arrêt d'urgence posé par le pont : plus aucune action, même signée, le
     } finally { stop(); }
 });
 
-test("un script de contenu ne peut ni agir ni obtenir de preuve : seuls le ping et « touché » lui sont permis", async () => {
+test("un script de contenu ne peut ni agir ni obtenir de preuve : seul le ping lui est permis", async () => {
     const {h, host, evaluations, stop} = bridgeHarness();
     try {
         const fromPage = {id: EXT_ID, tab: {id: 1}};
@@ -4700,34 +4700,23 @@ test('discussion du panneau retirée : son fil est effacé, le pont ne reçoit p
     assert.ok(res.error);
 });
 
-test('script de contenu : rien dans la page (ni point du clic ni logo), aucun message reçu, seuls des gestes réels datés', () => {
+test('script de contenu : rien dans la page (ni point du clic ni logo), aucun écouteur ni message reçu', () => {
     const appended = [];
     const windowListeners = {};
     let listener = null;
     const pings = [];
-    const win = {addEventListener: (type, fn, options) => { windowListeners[type] = {fn, options}; }, dispatchEvent() {}};
+    const win = {addEventListener: (type, fn) => { windowListeners[type] = fn; }, dispatchEvent() {}};
     win.top = win;
     const ctx = vm.createContext({
         window: win, document: {documentElement: {appendChild: (n) => appended.push(n)}, getElementById: () => null, createElement: () => ({style: {}})},
         chrome: {runtime: {id: EXT_ID, lastError: undefined, sendMessage(m) { pings.push(m); }, onMessage: {addListener(fn) { listener = fn; }}}},
-        requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}, Date: {now: () => now}
+        requestAnimationFrame: () => 0, setTimeout: () => 0, clearTimeout() {}
     });
-    let now = 100000;
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../extension/content_script.js'), 'utf8'), ctx);
-    // Écouteurs de gestes seulement, passifs (ils ne retardent ni ne changent rien dans la page).
-    assert.deepEqual(Object.keys(windowListeners).sort(), ['keydown', 'mousemove', 'pointerdown', 'touchstart', 'wheel']);
-    for (const {options} of Object.values(windowListeners)) assert.equal(options.passive, true);
+    assert.deepEqual(Object.keys(windowListeners), []);
     assert.equal(listener, null);
     assert.equal(appended.length, 0);
     assert.deepEqual(plain(pings), [{target: 'background', ping: true}]);
-    // Un geste synthétique de la page ne compte pas ; un geste réel envoie la seule information « touché », au plus
-    // toutes les 5 s.
-    windowListeners.keydown.fn({isTrusted: false, key: 'a'});
-    windowListeners.keydown.fn({isTrusted: true, key: 'a'});
-    windowListeners.pointerdown.fn({isTrusted: true});
-    now += 5000;
-    windowListeners.wheel.fn({isTrusted: true});
-    assert.deepEqual(plain(pings.slice(1)), [{target: 'background', userInput: true}, {target: 'background', userInput: true}]);
 });
 // =============================================================================
 // Revue d'Antigravity du 17/10 (partie 2) : régressions de la 2.7.0
@@ -6862,31 +6851,27 @@ test('site déjà ouvert par Julien (connexion faite à la demande de l\'agent) 
     assert.equal(h.owners()[7], undefined);
 });
 
-test('onglet de Julien en cours d\'utilisation (touché depuis moins de 2 min) : laissé à Julien, nouvel onglet pour l\'agent', async () => {
+test('onglet où Julien travaille (affiché dans la fenêtre Chrome qui a le focus) : laissé ; Julien écrit à l\'IA : repris', async () => {
     let next = 300;
-    const tabs = [{id: 7, index: 4, windowId: 10, groupId: -1, active: true, lastAccessed: 5, title: 'Gmail', url: 'https://mail.google.com/mail/u/0/#inbox'}];
-    const h = harness({}, {autoOwn: false, virtualTime: true, tabs: {
+    let chromeFocused = true;
+    const tabs = [{id: 7, index: 4, windowId: 10, groupId: -1, active: true, lastAccessed: 5, title: 'Gmail', url: 'https://mail.google.com/mail/u/0/#inbox'},
+        {id: 8, index: 5, windowId: 10, groupId: -1, active: false, lastAccessed: 3, title: 'OVH', url: 'https://www.ovh.com/manager/'}];
+    const h = harness({}, {autoOwn: false, tabs: {
         create: async (p) => ({id: next++, url: p.url, active: false, windowId: 10}),
-        query: async () => tabs,
+        query: async (q) => tabs.filter(t => (q.active === undefined || t.active === q.active) && (q.windowId === undefined || t.windowId === q.windowId)),
         get: async (id) => tabs.find(t => t.id === id) || {id, url: 'https://example.invalid', windowId: 10},
         remove: async () => {}, group: async () => 101, ungroup: async () => {}, move: async () => {}
-    }});
-    const fromPage = {id: h.evalInContext('chrome.runtime.id'), tab: {id: 7}};
-    // Message d'une autre extension ou d'une page : ignoré.
-    await h.sendMessage({target: 'background', userInput: true}, {id: 'autre-extension', tab: {id: 7}});
-    await h.sendMessage({target: 'background', userInput: true}, fromPage);
+    }, windows: {getLastFocused: async () => ({id: 10, type: 'normal', focused: chromeFocused})}});
+    // Julien est dans Gmail (Chrome a le focus) : son onglet lui reste, l'agent a le sien.
     const fresh = await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/#all', group: false}, AGENT_A);
     assert.equal(fresh.data.id, 300);
     assert.equal(fresh.data.reused_user_tab, undefined);
     assert.match(fresh.data.note, /working in their own tab/);
-    // Plus touché depuis 2 min : repris.
-    h.advanceTime(120001);
-    const reused = await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/#all', group: false}, AGENT_A);
-    assert.equal(reused.data.id, 7);
-    // Tant que l'agent le tient, ses propres gestes (de vrais événements pour la page) ne comptent pas.
-    await h.sendMessage({target: 'background', userInput: true}, fromPage);
-    await h.run('close_tab', {tabId: 7}, AGENT_A);
-    assert.equal((await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/', group: false}, AGENT_A)).data.id, 7);
+    // Un onglet de fond de la même fenêtre reste repris.
+    assert.equal((await h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, AGENT_A)).data.id, 8);
+    // Julien écrit à l'IA (Chrome à côté, sans le focus) : l'onglet affiché est repris.
+    chromeFocused = false;
+    assert.equal((await h.run('create_tab', {url: 'https://mail.google.com/mail/u/0/#all', group: false}, AGENT_A)).data.id, 7);
 });
 
 // 2.41.0 a changé background.js sans relever extension/manifest.json : Chrome gardait l'extension 2.40.16, sans le
