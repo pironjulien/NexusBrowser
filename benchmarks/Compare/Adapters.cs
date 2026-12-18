@@ -47,9 +47,23 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
         await Call("browser_wait_load", Args([]));
     }
 
+    /// <summary>Its own instruction: a gesture answered with "unsaved" (the page says its change is not saved yet) is
+    /// followed by browser_wait_for(saved=True) before the agent calls the task done, reloads or closes.</summary>
+    async Task<ToolResult> Saved(ToolResult r)
+    {
+        if (Data(r)?["unsaved"] is not null) await Call("browser_wait_for", Args(new JsonObject { ["saved"] = true, ["timeout_ms"] = 20000 }));
+        return r;
+    }
+
+    public override async Task ReloadAsync()
+    {
+        await Call("browser_reload", Args([]));
+        await Call("browser_wait_load", Args([]));
+    }
+
     public override async Task ClickAsync(El t)
     {
-        try { await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) }); }
+        try { await Saved(await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) })); }
         catch (ToolError error) when (Regex.IsMatch(error.Message, "covered|intercept|obscur", RegexOptions.IgnoreCase))
         {
             // The same recovery as for every tool: read the page, close the cover with its own button, retry once.
@@ -58,7 +72,7 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
                 if (Regex.IsMatch(snap, $@"button \\?""{Regex.Escape(name)}\\?"""))
                 {
                     await Outward("browser_click", new JsonObject { ["locator"] = Loc(new El("button", name)) });
-                    await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) });
+                    await Saved(await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) }));
                     return;
                 }
             throw;
@@ -70,7 +84,7 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
     public override async Task SelectAsync(El t, string o) => await Call("browser_select_option", Args(new JsonObject { ["locator"] = Loc(t), ["text"] = o }));
     public override async Task CheckAsync(El t) => await Call("browser_check", Args(new JsonObject { ["locator"] = Loc(t), ["checked"] = true }));
     public override async Task HoverAsync(El t) => await Call("browser_hover", Args(new JsonObject { ["locator"] = Loc(t) }));
-    public override async Task PressAsync(string key) => await Outward("browser_press_key", new JsonObject { ["key"] = key });
+    public override async Task PressAsync(string key) => await Saved(await Outward("browser_press_key", new JsonObject { ["key"] = key }));
 
     async Task<string> SelectorOf(El t)
     {
@@ -198,7 +212,21 @@ internal sealed class PlaywrightAgent(Rig rig) : RefAgent("playwright", rig)
     protected override async Task<string> TakeSnapshotAsync() => (await Call("browser_snapshot", [])).Text;
 
     public override async Task WarmUpAsync(string url) => await Call("browser_navigate", new JsonObject { ["url"] = url }, counted: false);
-    public override async Task OpenAsync(string url) => Keep(await Call("browser_navigate", new JsonObject { ["url"] = url }));
+    string url = "";
+    public override async Task OpenAsync(string url) { this.url = url; Keep(await Call("browser_navigate", new JsonObject { ["url"] = url })); }
+    // No reload tool: the same address again. A "beforeunload" dialog it reports (the page says a change is not saved
+    // yet) is answered "stay", then the agent waits a second and tries again.
+    public override async Task ReloadAsync()
+    {
+        for (int i = 0; i < 15; i++)
+        {
+            var r = Keep(await Call("browser_navigate", new JsonObject { ["url"] = url }));
+            if (!r.Text.Contains("\"beforeunload\" dialog")) return;
+            Keep(await Call("browser_handle_dialog", new JsonObject { ["accept"] = false }));
+            Keep(await Call("browser_wait_for", new JsonObject { ["time"] = 1 }));
+        }
+        throw new ToolError("the page kept refusing to be left");
+    }
     protected override async Task ClickRef(El e, string r) => Keep(await Call("browser_click", new JsonObject { ["element"] = e.ToString(), ["target"] = r }));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("browser_click", new JsonObject { ["element"] = t.ToString(), ["target"] = await RefAsync(t), ["button"] = "right" }));
@@ -313,6 +341,8 @@ internal sealed class DevToolsAgent(Rig rig) : RefAgent("devtools", rig)
         Invalidate();
     }
 
+    public override async Task ReloadAsync() { await Call("navigate_page", P(new JsonObject { ["type"] = "reload" })); Invalidate(); }
+
     protected override async Task ClickRef(El e, string r) => Keep(await Call("click", P(new JsonObject { ["uid"] = r })));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override Task RightClickAsync(El t) => throw new Unsupported("Chrome DevTools MCP's click has no right button");
@@ -395,6 +425,20 @@ internal sealed class AgentBrowserAgent(Rig rig) : RefAgent("agent", rig)
 
     public override async Task WarmUpAsync(string url) => await Call("agent_browser_open", new JsonObject { ["url"] = url }, counted: false);
     public override async Task OpenAsync(string url) => Keep(await Call("agent_browser_open", new JsonObject { ["url"] = url }));
+    // A reload that gets no answer: the agent asks whether a dialog is open, answers a "beforeunload" one "stay" (the
+    // page says a change is not saved yet), waits a second and reloads again.
+    public override async Task ReloadAsync()
+    {
+        try { Keep(await Call("agent_browser_reload", [])); }
+        catch (ToolError)
+        {
+            var status = await Call("agent_browser_dialog_status", []);
+            if (!status.Text.Contains("beforeunload", StringComparison.OrdinalIgnoreCase)) throw;
+            Keep(await Call("agent_browser_dialog_dismiss", []));
+            await Call("agent_browser_wait_ms", new JsonObject { ["ms"] = 1000 });
+            Keep(await Call("agent_browser_reload", []));
+        }
+    }
     protected override async Task ClickRef(El e, string r) => Keep(await Call("agent_browser_click", new JsonObject { ["selector"] = r }));
     public override Task ClickAsync(El t) => WithCoverRecovery(async () => { await ClickRef(t, await RefAsync(t)); return 0; });
     public override async Task RightClickAsync(El t) => Keep(await Call("agent_browser_click", new JsonObject { ["selector"] = await RefAsync(t), ["button"] = "right" }));

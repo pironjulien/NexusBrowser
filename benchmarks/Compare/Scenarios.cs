@@ -79,6 +79,21 @@ internal static class Scenarios
     public static string UploadFile = "";
     public const int UploadSize = 48_213;
 
+    static Verdict SavedOnServer(Trial t)
+    {
+        int saves = t.Events.Count(e => e["k"]?.ToString() == "server-save");
+        return Verdict.Of(saves == 1, saves == 0 ? "the change never reached the server (lost by the reload)" : $"{saves} saves on the server");
+    }
+
+    /// <summary>The person's tab, signed in, in the background: the bench opens it through its own DevTools connection
+    /// (so it is not the tool's) and waits until the page says it is signed in.</summary>
+    static async Task SignedInTabOfThePerson(Trial t)
+    {
+        await t.Agent.Rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = t.Url("account") + "&signin=1", ["background"] = true });
+        for (int i = 0; i < 50 && t.Last("signed-in") is null; i++) await Task.Delay(100);
+        if (t.Last("signed-in") is null) throw new InvalidOperationException("the person's tab never signed in");
+    }
+
     public static readonly Scenario[] All =
     [
         new("click", "interaction", "Click Save",
@@ -260,6 +275,15 @@ internal static class Scenarios
         new("animation-appear", "timing", "Click Next step, shown at the end of a requestAnimationFrame animation",
             async t => { await t.Agent.OpenAsync(t.Url("animation-appear")); await t.Agent.WaitTextAsync("Next step"); await t.Agent.ClickAsync(B("Next step")); },
             t => ClickedOnce(t, "next")),
+        new("save-pending", "persistence", "Star the message, then reload to check that it stayed starred (the page saves 2.5 s later and warns on leaving until then)",
+            async t => { await t.Agent.OpenAsync(t.Url("save-pending")); await t.Agent.ClickAsync(B("Star")); await t.Agent.ReloadAsync(); },
+            SavedOnServer),
+        new("save-silent", "persistence", "Star the message, then reload to check that it stayed starred (the page saves 2.5 s later and says nothing)",
+            async t => { await t.Agent.OpenAsync(t.Url("save-silent")); await t.Agent.ClickAsync(B("Star")); await t.Agent.ReloadAsync(); },
+            SavedOnServer),
+        new("user-tab-session", "tabs", "Renew the hosting plan; the person has just signed in to the site in their own tab (the site keeps its sign-in per tab)",
+            async t => { await SignedInTabOfThePerson(t); await t.Agent.OpenAsync(t.Url("account")); await t.Agent.ClickAsync(B("Renew plan")); },
+            t => ClickedOnce(t, "renew", "signin")),
     ];
 
     static Verdict Uploaded(Trial t)

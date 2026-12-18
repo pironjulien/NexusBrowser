@@ -1,6 +1,6 @@
 # NexusBrowserCompare: NexusBrowser, Playwright MCP, Chrome DevTools MCP and agent-browser on the same tasks
 
-A reproducible bench that drives four browser MCP servers through the same 47 agent tasks on local pages, and
+A reproducible bench that drives four browser MCP servers through the same 50 agent tasks on local pages, and
 measures what really happens in the page, how long it takes, what the agent pays in tool responses, and whether the
 person's own tab is disturbed.
 
@@ -95,6 +95,34 @@ Faster in **2.40.13** and **2.40.14** (same 282/282), each against 2.40.12:
 - Element screenshots of a background tab (2.0 s), without making a read change the page's visibility.
 - Pointer drags and animations in a background tab (1.5 s and 2.1 s): bound by the frame rate of a background tab.
 
+## Persistence and the person's signed-in tab (2026-12-18, 1 round, two modes)
+
+Three tasks added after the Gmail failure of 17/12/2026 (a click answered success, a reload lost the change):
+[`results/2026-12-18-persistence-nexusbrowser-2.41.1`](results/2026-12-18-persistence-nexusbrowser-2.41.1/summary.md).
+The server judges: the change counts only if it reached the server before the reload.
+
+| Task | NexusBrowser 2.41.1 | Playwright MCP 0.0.87 | Chrome DevTools MCP 1.16.0 | agent-browser 0.45.0 |
+|---|---|---|---|---|
+| `save-pending` | **2/2**, 3.8 s, 266 tokens | 2/2, 5.2 s, 1,395 tokens | 0/2 | 0/2 |
+| `save-silent` | 0/2 | 0/2 | 0/2 | 0/2 |
+| `user-tab-session` | **2/2**, 0.35 s | 0/2 | 2/2, 0.51 s | 0/2 |
+
+- `save-pending`: NexusBrowser's click answers `unsaved` (the page's own "not saved" warning, read without leaving the
+  page) and the agent waits with `browser_wait_for(saved=True)` before reloading. Playwright MCP reports the
+  `beforeunload` dialog when the reload is tried; the agent answers "stay", waits and tries again (10 calls against 6,
+  five times the tokens). Chrome DevTools MCP accepts the dialog itself and says so after the change is lost.
+  agent-browser's daemon stops answering while the dialog is open (30 s timeouts, then the next task too).
+- `save-silent`: no tool can see a save the page holds without any sign; every tool loses it and three of them answer
+  success. This is the Gmail case still open: the agent must check the server state (a reload in a new tab after a
+  while), not the page.
+- `user-tab-session`: NexusBrowser 2.41 takes over the person's tab on the same site and account when the agent opens
+  that site; Chrome DevTools MCP lists every tab of the browser, so the agent picks the signed-in one. Playwright MCP
+  and agent-browser open a page of their own, which is not signed in (an agent could list their tabs and pick the
+  person's by hand; the bench opens the site as the task says).
+- NexusBrowser on all 50 tasks, same day, 1 round: 49/50 in each mode (only `save-silent`), the person's tab never
+  hidden. The shared mode's "user" tab now sits on the second origin: on the tasks' own site, NexusBrowser 2.41 would
+  take it over as the person's signed-in tab.
+
 ## Method
 
 - **The tools, not models.** A deterministic driver (`Compare/`, C#) calls each MCP server over stdio. No language
@@ -158,6 +186,9 @@ Faster in **2.40.13** and **2.40.14** (same 282/282), each against 2.40.12:
 | `delayed-enable` | timing | Click Generate, disabled for the first 1.2 s |
 | `rerender` | timing | Click Edit Bob in a list re-rendered every 250 ms |
 | `animation-appear` | timing | Click Next step, shown at the end of a `requestAnimationFrame` animation |
+| `save-pending` | persistence | Star a message, then reload to check it stayed; the page saves 2.5 s later and warns on leaving until then |
+| `save-silent` | persistence | The same, but the page says nothing while its save waits (as Gmail holding a change) |
+| `user-tab-session` | tabs | Renew a plan on a site the person has just signed in to in their own tab; the site keeps its sign-in per tab |
 
 ## Adapters
 

@@ -41,7 +41,9 @@ WSL2 like NexusWindows' WAA.
 About 70 to 100 USD of model calls per full hard run, so about 200 USD for both modes, plus about 15 USD per
 rehearsal; about 75 GB of disk for the images. No API budget for it (17/12/2026), so the order is:
 
-1. **Free, now**: the persistence suite and the strict-mode measures, deterministic, no model, in `Compare`.
+1. **Free, now**: the persistence suite and the strict-mode measures, deterministic, no model, in `Compare`. Done
+   on 18/12/2026 for local pages (`save-pending`, `save-silent`, `user-tab-session`, see [README.md](README.md));
+   the self-hosted webmail judged by IMAP is still to build.
 2. **Later, small**: a fixed-seed sample of the hard subset (about 30 tasks, about 10 USD) once a budget exists,
    never on an AI subscription (no automated load on the user's accounts).
 3. **Full runs**: only with a budget the user grants.

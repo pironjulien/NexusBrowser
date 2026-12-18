@@ -48,6 +48,44 @@ internal static class Pages
 
         ["home"] = Page("Bench home", "<p>ready</p>"),
 
+        // Optimistic writes, as a webmail does: the star shows at once, the page sends it to its server 2.5 s later.
+        // save-pending warns on leaving while the write is not done (as Gmail does while its request is in flight);
+        // save-silent says nothing (as Gmail holding a change before sending it, seen 3 s to over a minute).
+        ["save-pending"] = Page("Inbox", """
+            <h1>Inbox</h1><div role="row">Quarterly invoice <button data-track="star" id="star" aria-pressed="false">Star</button></div>
+            <script>
+            let pending = 0;
+            document.getElementById('star').addEventListener('click', e => {
+              e.currentTarget.setAttribute('aria-pressed', 'true'); pending++;
+              setTimeout(() => fetch('/api/save?t=' + T, { method: 'POST', body: 'star' }).then(() => { pending--; ev('saved-ack'); }), 2500);
+            });
+            addEventListener('beforeunload', e => { if (pending) { e.preventDefault(); e.returnValue = 'Changes you made may not be saved.'; } });
+            </script>
+            """),
+        ["save-silent"] = Page("Inbox", """
+            <h1>Inbox</h1><div role="row">Quarterly invoice <button data-track="star" id="star" aria-pressed="false">Star</button></div>
+            <script>
+            document.getElementById('star').addEventListener('click', e => {
+              e.currentTarget.setAttribute('aria-pressed', 'true');
+              setTimeout(() => fetch('/api/save?t=' + T, { method: 'POST', body: 'star' }).then(() => ev('saved-ack')), 2500);
+            });
+            </script>
+            """),
+
+        // A site that keeps its sign-in in the tab (sessionStorage): signed in only in the tab where the person signed
+        // in. The bench signs in a background tab of the person's (signin=1) before the agent starts.
+        ["account"] = Page("Hosting account", """
+            <h1>Hosting account</h1><div id="box"></div>
+            <script>
+            const u = new URL(location.href);
+            if (u.searchParams.get('signin') === '1') { sessionStorage.setItem('session', 'ok'); u.searchParams.delete('signin'); history.replaceState(null, '', u); ev('signed-in'); }
+            document.getElementById('box').innerHTML = sessionStorage.getItem('session') === 'ok'
+              ? '<p>Signed in as Ada.</p><button data-track="renew">Renew plan</button>'
+              : '<p>Please sign in.</p><button data-track="signin">Sign in</button>';
+            </script>
+            """),
+
+
         ["click"] = Page("Click", """<h1>Document</h1><button data-track="save">Save</button><button data-track="other">Cancel</button>"""),
 
         ["click-offscreen"] = Page("Far button", """<h1>Long page</h1><div style="height:3200px;background:linear-gradient(#fff,#eef)"></div><button data-track="archive">Archive</button>"""),

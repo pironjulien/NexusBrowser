@@ -53,7 +53,7 @@ internal static class Bench
                 if (mode == "shared")
                     foreach (var (key, rig) in rigs)
                     {
-                        var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.Origin + $"/p/user?t=user-{key}" });
+                        var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t=user-{key}" });
                         userTabs[key] = created!["targetId"]!.ToString();
                         await Task.Delay(500);
                     }
@@ -142,7 +142,7 @@ internal static class Bench
         {
             // The tool closed the person's tab: the worst disturbance; a new one is opened for the next trials.
             closed = true;
-            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.Origin + $"/p/user?t={userT}" });
+            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t={userT}" });
             userTabs![key] = created!["targetId"]!.ToString();
         }
         if (userTab is not null)
@@ -159,7 +159,7 @@ internal static class Bench
         if (userTabs is not null && await UserTabAlive(rig, userTabs[key]) is null)
         {
             Worker.Log($"warning: the user tab of {rig.Name} disappeared during the bench's housekeeping; reopened");
-            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.Origin + $"/p/user?t={userT}" });
+            var created = await rig.Cdp!.SendAsync("Target.createTarget", new JsonObject { ["url"] = fixture.OtherOrigin + $"/p/user?t={userT}" });
             userTabs[key] = created!["targetId"]!.ToString();
         }
         double ms = agent.Calls.Count > 0 ? (end - start).TotalMilliseconds : 0;
@@ -179,8 +179,24 @@ internal static class Bench
         try
         {
             var pages = await rig.Cdp!.PageTargetsAsync();
+            // A dialog a trial left open (a "beforeunload" the tool could not answer) is answered by the bench, so the
+            // next trial starts clean.
+            foreach (var p in pages)
+            {
+                if (p?["targetId"]?.ToString() is not { } id || id == userTab) continue;
+                try
+                {
+                    var attached = await rig.Cdp.SendAsync("Target.attachToTarget", new JsonObject { ["targetId"] = id, ["flatten"] = true }, timeoutSeconds: 3);
+                    string session = attached!["sessionId"]!.ToString();
+                    try { await rig.Cdp.SendAsync("Page.handleJavaScriptDialog", new JsonObject { ["accept"] = true }, session, 3); } catch (Exception) { }
+                    await rig.Cdp.SendAsync("Target.detachFromTarget", new JsonObject { ["sessionId"] = session }, timeoutSeconds: 3);
+                }
+                catch (Exception) { }
+            }
             var others = pages.Where(p => p?["targetId"]?.ToString() != userTab && !(p?["url"]?.ToString().Contains("/p/user") ?? false)).ToList();
-            foreach (var p in others.Skip(1))
+            // The person's signed-in tab of user-tab-session is never kept: a later trial must not find it.
+            var kept = others.FirstOrDefault(p => !(p?["url"]?.ToString().Contains("/p/account") ?? false));
+            foreach (var p in others.Where(p => p != kept))
                 try { await rig.Cdp.SendAsync("Target.closeTarget", new JsonObject { ["targetId"] = p!["targetId"]!.ToString() }); } catch (InvalidOperationException) { }
         }
         catch (Exception) { }

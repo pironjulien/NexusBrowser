@@ -66,6 +66,8 @@ internal abstract partial class Agent
 
     // ---- the verbs ---------------------------------------------------------------------------------------------------
     public abstract Task OpenAsync(string url);
+    /// <summary>Reloads the current page, as an agent does to check that its change stayed.</summary>
+    public abstract Task ReloadAsync();
     public abstract Task ClickAsync(El target);
     public abstract Task RightClickAsync(El target);
     public abstract Task DoubleClickAsync(El target);

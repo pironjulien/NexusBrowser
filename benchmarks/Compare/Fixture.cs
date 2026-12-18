@@ -109,6 +109,16 @@ internal sealed class Fixture : IAsyncDisposable
             string t = context.Request.Query["t"].ToString();
             return Results.Json(new { done = Nonce.For(t, "slow") });
         });
+        // An optimistic page's write: the server has it as soon as it arrives (the judge), then answers 0.8 s later, as a
+        // real server does: the request stays in flight meanwhile.
+        app.MapPost("/api/save", async (HttpContext context) =>
+        {
+            string t = context.Request.Query["t"].ToString();
+            using var reader = new StreamReader(context.Request.Body);
+            Record(t, new JsonObject { ["k"] = "server-save", ["v"] = await reader.ReadToEndAsync() });
+            await Task.Delay(800);
+            return Results.Json(new { saved = true });
+        });
         app.MapPost("/upload", async (HttpContext context) =>
         {
             string t = context.Request.Query["t"].ToString();
