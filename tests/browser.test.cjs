@@ -1674,7 +1674,8 @@ test('clic : séquence CDP exacte et clic de confiance prouvé', async () => {
     ]);
     assert.equal(res.data.method, 'cdp');
     assert.equal(res.data.trusted_click, true);
-    assert.deepEqual(plain(res.data.coordinates), {x: 5, y: 5});
+    // Effet prouvé : la réponse ne répète ni le point, ni le bouton gauche, ni le simple clic, ni l'événement attendu.
+    for (const key of ['coordinates', 'button', 'clickCount', 'trusted_events', 'frameDepth', 'id']) assert.equal(key in res.data, false, key);
     assert.equal(h.clicks, 1);
     // La sonde est retirée après lecture : aucun écouteur ne reste dans la page.
     assert.equal((h.page.document.__listeners.click || []).length, 0);
@@ -1811,8 +1812,7 @@ test('point visé : défilement au centre puis décalage de l\'iframe same-origi
     const res = await h.run('click', {tabId: 1, selector: '#inner'});
     assert.deepEqual(plain(scrolled), {behavior: 'instant', block: 'center', inline: 'center'});
     // Centre local (70, 130) + origine du contenu du cadre (100 + 2, 200 + 3).
-    assert.deepEqual(plain(res.data.coordinates), {x: 172, y: 333});
-    assert.equal(res.data.frameDepth, 1);
+    assert.equal(res.data.frameDepth, 1);  // gardée quand elle apprend quelque chose (clic dans un cadre)
     assert.equal(h.mouse()[1].x, 172);
     assert.equal(h.mouse()[1].y, 333);
     assert.equal(res.data.trusted_click, true);
@@ -1976,7 +1976,8 @@ test('composant web : clic par texte sur le bouton de la shadow root (texte dans
     const res = await h.run('click', {tabId: 1, text: 'Publier maintenant', timeoutMs: 0});
     assert.equal(res.data.success, true);
     assert.equal(res.data.tagName, 'BUTTON');  // le bouton du composant, pas <he-card>
-    assert.ok(res.data.coordinates.x >= 400 && res.data.coordinates.y >= 240);
+    const press = h.mouse().find(e => e.type === 'mousePressed');
+    assert.ok(press.x >= 400 && press.y >= 240);
     assert.equal(res.data.trusted_click, true);  // le slot relie le texte au bouton (arbre rendu)
 });
 
@@ -2918,7 +2919,8 @@ for (const oopif of [false, true]) {
         assert.equal(res.data.crossOriginFrame, true);
         assert.match(res.data.frame, oopif ? /localhost:2 \(out-of-process iframe\)/ : /127\.0\.0\.1:2 \(cross-origin iframe\)/);
         // Centre local du bouton (60, 20) + origine du contenu du cadre (100 + 2, 200 + 3).
-        assert.deepEqual(plain(res.data.coordinates), {x: 162, y: 223});
+        const press = h.mouse().find(e => e.type === 'mousePressed');
+        assert.deepEqual([press.x, press.y], [162, 223]);
         assert.equal(res.data.trusted_click, true);
         assert.deepEqual(frame.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['act']);
         // Vraies entrées envoyées à la page principale, script de page dans le monde isolé du cadre.

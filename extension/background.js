@@ -4049,7 +4049,25 @@ async function performMouseAction(params, options) {
             report.note = "Effect not read back: the page changed during the click (navigation?).";
         }
     }
-    return { data: report };
+    return { data: report.trusted_click === true || report.trusted_hover === true ? leanMouseReport(report, button, kind) : report };
+}
+
+/**
+ * Réponse d'un geste dont l'effet est prouvé, sans ce qui n'apprend rien à l'agent : point, profondeur de cadre nulle,
+ * bouton gauche, simple clic, id absent, événements réduits au seul clic attendu (banc du 18/12 : une moitié des
+ * jetons d'un clic). Un geste non prouvé garde tout, pour comprendre où il est parti.
+ */
+function leanMouseReport(report, button, kind) {
+    const lean = { ...report };
+    delete lean.coordinates;
+    if (!lean.frameDepth) delete lean.frameDepth;
+    if (lean.button === "left") delete lean.button;
+    if (lean.clickCount === 1) delete lean.clickCount;
+    if (lean.id === null || lean.id === undefined) delete lean.id;
+    if (kind !== "hover" && Array.isArray(lean.trusted_events) && lean.trusted_events.length === 1 && lean.trusted_events[0] === MOUSE_PROOF_EVENT[button]) {
+        delete lean.trusted_events;
+    }
+    return lean;
 }
 
 // -----------------------------------------------------------------------------
@@ -6074,8 +6092,30 @@ async function scrollPage(params = {}) {
     if (!res?.success) return { error: prepareError(res, locate) };
     // La page traite un défilement à l'image suivante (événement scroll, IntersectionObserver) : rendu avant la
     // réponse, sinon une liste virtualisée ou un fil infini lu juste après montrait l'état d'avant (banc du 13/12).
-    await waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false);
+    if (await waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false) === "timeout") {
+        // Pas d'image en 600 ms : Chrome a cessé de dessiner cet onglet de fond, et la page n'a pas encore vu son
+        // défilement (banc du 18/12 : 1 liste virtualisée sur 10 lue une position en retard, jusqu'à l'échec). Un flux
+        // d'images minuscule, comme pour une capture, relance le rendu le temps d'une image.
+        await withRenderingKept(target, () => waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false));
+    }
     return { data: res };
+}
+
+/** work() avec un flux d'images minuscule (jamais lu) qui garde le rendu d'un onglet de fond actif. */
+async function withRenderingKept(target, work) {
+    const key = captureTargetKey(target);
+    let screencast = false;
+    captureScreencasts.add(key);
+    try {
+        try {
+            await chrome.debugger.sendCommand(target, "Page.startScreencast", { format: "jpeg", quality: 1, maxWidth: 16, maxHeight: 16 });
+            screencast = true;
+        } catch (error) { swallowed("screencast to keep rendering", error); }
+        return await work();
+    } finally {
+        if (screencast) await chrome.debugger.sendCommand(target, "Page.stopScreencast").catch(() => {});
+        captureScreencasts.delete(key);
+    }
 }
 const SCROLL_SETTLE_MAX_MS = 600;
 

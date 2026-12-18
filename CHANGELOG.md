@@ -5,6 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.42.6] - 2026-12-18
+
+### Fixed
+- `browser_scroll` in a background tab could answer before the page had seen its scroll: when Chrome drew no frame
+  within 600 ms, a virtualized list was read one position late, and 1 run in 10 on the bench never found its row.
+  When no frame comes, a tiny frame stream (as for a screenshot) now keeps the tab rendering until one does: 60 runs
+  out of 60 on the bench afterwards, and the virtualized list read about twice as fast.
+
+### Changed
+- A click or hover whose effect is proven (`trusted_click` or `trusted_hover` true) answers without what tells the
+  agent nothing: the point, a frame depth of 0, the left button, a single click, an absent id, and the expected
+  click event alone. About half the tokens of a click answer; the median task answer fell from 236 to 202 tokens on
+  the bench. A gesture that is not proven keeps every field, to show where it went.
+
 ## [2.42.5] - 2026-12-18
 
 ### Fixed
@@ -2657,7 +2671,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...HEAD
+[2.42.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.5...v2.42.6
 [2.42.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.4...v2.42.5
 [2.42.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.3...v2.42.4
 [2.42.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.2...v2.42.3
