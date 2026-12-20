@@ -8,7 +8,7 @@
   },
   "devDependencies": {
     "@types/chrome": "0.3.10",
-    "devtools-protocol": "0.0.1766765",
+    "devtools-protocol": "0.0.1770789",
     "typescript": "7.0.2"
   }
 }
