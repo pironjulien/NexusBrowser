@@ -12,12 +12,12 @@ public sealed partial class McpServer
 {
     // A failure before anything reached the page: resending once fixed is safe (outcome "not_done").
     internal static readonly Regex NotDoneError = new(
-        @"nothing was (sent|done)|no mouse action sent|no command was sent|element not found|no element (matches|registered|with text|has focus)|ambiguous locator|out of range|frame of mark #\d+ is gone|mark #\d+ is stale|is covered by|is not reachable|refused|^(invalid tool arguments|unknown tool)|no chrome browser extension connected|cannot reach the nexusbrowser bridge",
+        @"nothing was (sent|done)|no (mouse )?(action|command) (was )?sent|element not found|no element (matches|registered|with text|has focus)|ambiguous locator|out of range|frame of mark #\d+ is gone|mark #\d+ is stale|is covered by|is not reachable|refused|^(invalid tool arguments|unknown tool)|no chrome browser extension connected|cannot reach the nexusbrowser bridge",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // A failure after the command left: it may have acted, so it is never resent blindly (outcome "unknown").
     internal static readonly Regex UnknownOutcomeError = new(
-        @"timed out after|may have run|disconnected while processing|cancelled while running|inspected target navigated or closed",
+        @"timed out after|no response after|may have run|disconnected while processing|cancelled while running|inspected target navigated or closed",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // A key-by-key typing the extension stopped at its time limit: the characters it names were typed, nothing after
@@ -29,31 +29,37 @@ public sealed partial class McpServer
     /// <summary>
     /// Adds to a failed answer retry_safe and, for a tool that changes the page, outcome: "not_done" (nothing reached
     /// the page), "unknown" (it may have acted: check the page before resending) or "partial" (a batch stopped after
-    /// earlier steps ran). A tool its descriptor marks idempotent is always safe to resend. An error matching neither
+    /// earlier steps ran; "unknown" when the step that stopped it may have acted). A tool its descriptor marks idempotent is always safe to resend. An error matching neither
     /// list is left as it is: no guess.
     /// </summary>
     internal static string WithOutcome(string answer, bool idempotent)
     {
         if (JsonNode.Parse(answer) is not JsonObject failure || GetString(failure, "status") != "error") return answer;
         if (DidYouMean(GetString(failure, "error")) is { } suggestions) failure["did_you_mean"] = suggestions;
+        // An answer that states its own outcome (browser_batch whose until could not be read, or stopped at its time
+        // limit) knows better than a guess from its error text.
+        if (failure["outcome"] is not null) return failure.ToJsonString(CompactJson);
         if (failure["steps"] is JsonArray steps && TryGetInt(failure, "stopped_at") is int stoppedAt)
         {
-            if (stoppedAt > 0)
+            var last = steps.Count > 0 ? steps[^1]?["result"] as JsonObject : null;
+            string? stepOutcome = last is null ? null : GetString(last, "outcome");
+            int pass = TryGetInt(failure, "pass") ?? 1;
+            if (stoppedAt > 0 || pass > 1)
             {
-                failure["outcome"] = "partial";
+                // The step that stopped it may have acted: the batch is unknown too, never "resend from that step".
+                failure["outcome"] = stepOutcome == "unknown" ? "unknown" : "partial";
                 failure["retry_safe"] = false;
-                failure["note"] = $"Steps 0 to {stoppedAt - 1} ran: resend only the steps from {stoppedAt} once fixed.";
+                failure["note"] = $"{RanText(stoppedAt, pass)}: " + (last is not null && GetBool(last, "retry_safe", false)
+                    ? $"resend only the steps from {stoppedAt}{(pass > 1 ? " of that pass" : "")} once fixed."
+                    : $"step {stoppedAt} {(stepOutcome == "partial" ? "ran in part" : "may have run")}. Read the page, never resend it blindly.");
             }
-            else if (steps.Count > 0 && steps[^1]?["result"] is JsonObject last && last["outcome"] is { } stepOutcome)
+            else if (stepOutcome is not null)
             {
-                failure["outcome"] = stepOutcome.DeepClone();
-                failure["retry_safe"] = last["retry_safe"]?.DeepClone();
+                failure["outcome"] = stepOutcome;
+                failure["retry_safe"] = last!["retry_safe"]?.DeepClone();
             }
             return failure.ToJsonString(CompactJson);
         }
-        // An answer that states its own outcome (browser_batch whose until could not be read) knows better than a guess
-        // from its error text.
-        if (failure["outcome"] is not null) return failure.ToJsonString(CompactJson);
         if (idempotent)
         {
             failure["retry_safe"] = true;
@@ -77,6 +83,13 @@ public sealed partial class McpServer
         }
         else return failure["did_you_mean"] is null ? answer : failure.ToJsonString(CompactJson);
         return failure.ToJsonString(CompactJson);
+    }
+
+    /// <summary>What a batch ran before the step where it stopped (pass: 1 for the first).</summary>
+    private static string RanText(int stoppedAt, int pass)
+    {
+        if (pass <= 1) return $"Steps 0 to {stoppedAt - 1} ran";
+        return $"{pass - 1} full pass(es) of the steps ran" + (stoppedAt > 0 ? $", then steps 0 to {stoppedAt - 1} of pass {pass}" : "");
     }
 
     private const string DidYouMeanMarker = "Did you mean: [";

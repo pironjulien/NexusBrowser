@@ -9,6 +9,8 @@
 // (NEXUS_BROWSER_CLIENT_SUFFIX, NEXUS_BROWSER_SESSION_PID), so its tabs stay its own and are never seen as orphans.
 // Every engine also gets NEXUS_BROWSER_RELAYED=1 (it then announces tools.listChanged), and one started by a change
 // NEXUS_BROWSER_SWAPPED=1 (same identity: its first heartbeat reclaims nothing).
+// A client on MCP 2026-07-28 never sends initialize: the new engine is asked server/discover with that client's _meta
+// instead, and no list_changed is sent (that revision only sends it to a subscriber; the tool list's ttlMs renews it).
 // A change never blocks the session: the client's lines keep going to the current engine while the new one starts, and
 // the old one is ended outside the lock. A build that does not answer is not tried again until current.json names
 // another one or for 30 minutes, one that did not start (its exe briefly locked by an antivirus scan) for 2; an outward gesture held for the user's accord keeps the engine (the accord lives in its memory)
@@ -71,6 +73,7 @@ internal sealed class McpRelay : IDisposable
     public const string SwappedVariable = "NEXUS_BROWSER_SWAPPED";
     private const string SwapIdPrefix = "nexus-launcher-swap-";
     private static readonly string SwapKeyPrefix = Key(SwapIdPrefix);
+    private const string MetaPrefix = "io.modelcontextprotocol/";
     private const long LogLimit = 256 * 1024;
 
     private static readonly UTF8Encoding Utf8 = new(false);
@@ -85,8 +88,10 @@ internal sealed class McpRelay : IDisposable
     private readonly object _toClient = new();
     private readonly object _state = new();
     private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, TaskCompletionSource> _swapAnswers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<bool>> _swapAnswers = new(StringComparer.Ordinal);
     private string? _initialize, _initialized;
+    private string? _discover;   // server/discover with the _meta of a client that names its revision in each request
+    private string? _unknownClientLogged;  // the build a change to was skipped for, without any handshake to replay
     private long _lastClientTicks = Environment.TickCount64;
     private long _accordUntilTicks = long.MinValue;
     private bool _heldLogged;
@@ -186,6 +191,7 @@ internal sealed class McpRelay : IDisposable
         {
             if (method == "initialize") _initialize = line;
             else if (method == "notifications/initialized") _initialized = line;
+            else if (DiscoverFor(line) is { } discover) _discover = discover;
             if (method is not null && id is not null && !answer) _pending.Add(id);
         }
     }
@@ -212,7 +218,9 @@ internal sealed class McpRelay : IDisposable
         // must not keep the session on its old engine for days.
         if (_failedBuild is not null && Same(next, _failedBuild) && Environment.TickCount64 - _failedTicks < (_failedToStart ? StartFailedRetryMs : FailedRetryMs)) return false;
         _failedBuild = null;
-        string? initialize, initialized;
+        string handshake;
+        string? initialized;
+        bool modern;
         lock (_state)
         {
             if (Environment.TickCount64 < _accordUntilTicks)
@@ -222,13 +230,20 @@ internal sealed class McpRelay : IDisposable
                 return false;
             }
             bool quiet = Environment.TickCount64 - Interlocked.Read(ref _lastClientTicks) >= _quiet.TotalMilliseconds;
-            if (_pending.Count > 0 || !quiet || _initialize is null || _closed) return false;
-            initialize = _initialize;
+            if (_pending.Count > 0 || !quiet || _closed) return false;
+            if ((_initialize ?? _discover) is not { } replayed)
+            {
+                if (_unknownClientLogged is null || !Same(next, _unknownClientLogged)) Log(old, next, "no-handshake");
+                _unknownClientLogged = next;
+                return false;
+            }
+            handshake = replayed;
+            modern = _initialize is null;
             initialized = _initialized;
         }
         string swapId = SwapIdPrefix + (_swaps + 1).ToString(CultureInfo.InvariantCulture);
         string swapKey = Key(swapId);
-        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_state) _swapAnswers[swapKey] = answered;
         IRelayEngine fresh;
         try { fresh = _start(next, true); }
@@ -242,11 +257,11 @@ internal sealed class McpRelay : IDisposable
         Pump(fresh);
         // The session keeps using the current engine while the new one starts: nothing is held here.
         bool ready;
-        try { Write(fresh.Input, WithId(initialize, swapId)); ready = answered.Task.Wait(InitializeWait); }
+        try { Write(fresh.Input, WithId(handshake, swapId)); ready = answered.Task.Wait(InitializeWait) && answered.Task.Result; }
         catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException) { ready = false; }
         if (!ready)
         {
-            // The new build does not answer: the session stays on the engine it has.
+            // The new build does not answer, or refuses the client's revision: the session stays on the engine it has.
             lock (_state) _swapAnswers.Remove(swapKey);
             End(fresh, TimeSpan.Zero);
             Failed(next, toStart: false);
@@ -289,6 +304,7 @@ internal sealed class McpRelay : IDisposable
         // The old engine is ended outside the lock: the client's requests already go to the new one.
         End(previous, OldEngineGrace);
         Log(old, next, "swapped", null, fresh.Id, previous.Id);
+        if (modern) return true;
         lock (_toClient)
         {
             try { Write(_output, """{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"""); }
@@ -333,7 +349,7 @@ internal sealed class McpRelay : IDisposable
                 {
                     if (TryRead(line, out _, out string? id, out bool answer) && answer && id is not null)
                     {
-                        TaskCompletionSource? swap = null;
+                        TaskCompletionSource<bool>? swap = null;
                         lock (_state)
                         {
                             if (_swapAnswers.Remove(id, out swap)) { }
@@ -350,7 +366,7 @@ internal sealed class McpRelay : IDisposable
                                 _heldLogged = false;
                             }
                         }
-                        if (swap is not null) { swap.TrySetResult(); continue; }
+                        if (swap is not null) { swap.TrySetResult(HasResult(line)); continue; }
                     }
                     lock (_toClient) Write(_output, line);
                 }
@@ -406,6 +422,36 @@ internal sealed class McpRelay : IDisposable
             return true;
         }
         catch (JsonException) { return false; }
+    }
+
+    private static bool HasResult(string line)
+    {
+        using var document = JsonDocument.Parse(line);
+        return document.RootElement.TryGetProperty("result", out _);
+    }
+
+    /// <summary>server/discover on behalf of a client that names its revision in each request (MCP 2026-07-28), with
+    /// that request's protocol _meta; null when the line names none.</summary>
+    private static string? DiscoverFor(string line)
+    {
+        using var document = JsonDocument.Parse(line);
+        if (!document.RootElement.TryGetProperty("params", out var given) || given.ValueKind != JsonValueKind.Object ||
+            !given.TryGetProperty("_meta", out var meta) || meta.ValueKind != JsonValueKind.Object ||
+            !meta.TryGetProperty(MetaPrefix + "protocolVersion", out var version) || version.ValueKind != JsonValueKind.String) return null;
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("jsonrpc", "2.0");
+            writer.WriteString("method", "server/discover");
+            writer.WriteStartObject("params");
+            writer.WriteStartObject("_meta");
+            foreach (var property in meta.EnumerateObject().Where(p => p.Name.StartsWith(MetaPrefix, StringComparison.Ordinal))) property.WriteTo(writer);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        return Utf8.GetString(buffer.ToArray());
     }
 
     /// <summary>A JSON-RPC id compared by value: the string "1" is not the number 1, the number 1 is 1.0 and 1e0.</summary>

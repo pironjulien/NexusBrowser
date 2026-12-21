@@ -11,7 +11,7 @@ Sheets, Slides and YouTube transcripts, and follows downloads, while you keep br
 
 ## Requirements
 
-Windows 10 or 11 and Google Chrome 116+. The plugin talks to the NexusBrowser service installed on the PC (local
+Windows 10 or 11 and Google Chrome 125+. The plugin talks to the NexusBrowser service installed on the PC (local
 bridge on `127.0.0.1`, authenticated by the local token of `%USERPROFILE%\.nexus\mcp-token.txt`) and its Chrome
 extension. If they are missing, ask Antigravity to install NexusBrowser (its skill gives the steps), or follow
 [installation](https://github.com/pironjulien/NexusBrowser#-quick-start): no administrator rights.

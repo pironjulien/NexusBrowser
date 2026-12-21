@@ -84,12 +84,13 @@ const AGY_FEATURES = [
     "history-navigation-cdp", "full-page-capture", "opener-tabs-webnav",
     "installer-reload", "tab-list-redaction", "download-ownership", "gmail-counter", "wait-load-navigation",
     "map-field-labels", "bridge-pairing", "scroll-panel", "bridge-watch", "reload-drain",
-    "page-errors", "set-aside-log", "eval-repl"
+    "page-errors", "set-aside-log", "eval-repl", "pending-dialog"
 ];
 
 let attachedDebuggers = new Set();
 let tabConsoleLogs = new Map();
-// tabId -> Set(requestId) : requêtes réseau en cours depuis l'attachement CDP (remis à zéro à chaque navigation).
+// tabId -> Map(requestId -> { type, url, at, activity }) : requêtes réseau en cours depuis l'attachement CDP (remis à
+// zéro à chaque navigation) ; activity : dernier signe reçu (envoi, réponse, données).
 let tabInFlightRequests = new Map();
 // Chrome has downloaded this update. Keep serving current sessions until the installer proves the bridge is idle.
 let pendingExtensionUpdate = null;
@@ -280,8 +281,13 @@ function saveExtensionState() {
 // Propriété relue avant la toute première commande (redémarrage du service worker et rechargement de l'extension compris).
 const extensionStateReady = (typeof chrome !== "undefined" && chrome.storage?.local) ? loadExtensionState() : Promise.resolve();
 
-async function rememberTabOwner(tabId, client, how = "created", extra = {}) {
+/**
+ * previous : propriétaire vu avant une attente (null : aucun). S'il a changé entre-temps, un autre client a pris
+ * l'onglet : null, rien n'est écrit (vérification et écriture dans le même pas synchrone).
+ */
+async function rememberTabOwner(tabId, client, how = "created", extra = {}, previous = undefined) {
     if (!Number.isInteger(tabId) || !validClient(client)) return;
+    if (previous !== undefined && (tabOwners.get(tabId) || null) !== previous) return null;
     const owner = { agent: client.agent, client: client.id, adopted: how === "adopted", since: Date.now(), ...extra };
     tabOwners.set(tabId, owner);
     await saveExtensionState();
@@ -849,14 +855,19 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         logs.push({ timestamp: Date.now(), method, params });
         if (logs.length > 100) logs.shift();
     } else if (method === "Network.requestWillBeSent") {
-        // Un même requestId revient à chaque redirection : un ensemble ne le compte qu'une fois.
-        inFlightSet(source.tabId).add(networkKey(source, params?.requestId ?? `anon-${Date.now()}-${Math.random()}`));
+        // Un même requestId revient à chaque redirection : la table ne le compte qu'une fois.
+        const at = Date.now();
+        inFlightRequests(source.tabId).set(networkKey(source, params?.requestId ?? `anon-${at}-${Math.random()}`),
+            { type: params?.type || null, url: params?.request?.url || "", at, activity: at });
         recordNetworkRequest(source, params);
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
-        inFlightSet(source.tabId).delete(networkKey(source, params?.requestId));
+        inFlightRequests(source.tabId).delete(networkKey(source, params?.requestId));
         recordNetworkEnd(source, method, params);
     } else if (method === "Network.responseReceived") {
+        noteRequestActivity(source, params);
         recordNetworkResponse(source, params);
+    } else if (method === "Network.dataReceived") {
+        noteRequestActivity(source, params);
     } else if (method === "Network.requestServedFromCache") {
         const rec = networkLog(source.tabId).byKey.get(networkKey(source, params?.requestId));
         if (rec) rec.fromCache = true;
@@ -870,7 +881,10 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         }
     } else if (method === "Page.frameNavigated") {
         // Nouveau document principal : les requêtes de l'ancien ne finiront jamais, on repart de zéro.
-        if (!params?.frame?.parentId && !source.sessionId) resetNetworkTracking(source.tabId);
+        if (!params?.frame?.parentId && !source.sessionId) {
+            resetNetworkTracking(source.tabId);
+            writeGestures.delete(source.tabId);
+        }
     } else if (method === "Runtime.executionContextCreated") {
         // Monde isolé « nexus-browser » d'un cadre, créé avant un rattachement du débogueur : repris tel quel (ses
         // marqueurs de interactive_map restent valables), jamais confondu avec un monde de la page.
@@ -988,6 +1002,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
         tabInFlightRequests.delete(tabId);
         tabNetwork.delete(tabId);
         unsavedGestures.delete(tabId);
+        writeGestures.delete(tabId);
         lastActionAt.delete(tabId);
         navigationDownloads.delete(tabId);
         networkRecording.delete(tabId);
@@ -1254,6 +1269,8 @@ async function handleCommand(req) {
     const saveWatch = tabId !== null && SAVE_WATCHED_ACTIONS.has(action);
     const unsavedBefore = saveWatch ? await unsavedChanges(tabId) : null;
     const gestureAt = Date.now();
+    // Avant le geste : une navigation qu'il déclenche efface la trace (page neuve).
+    if (tabId !== null && WRITE_GESTURES.has(action)) writeGestures.set(tabId, gestureAt);
     let result;
     try {
         result = await routeCommand({ action, params }, client);
@@ -1331,6 +1348,12 @@ async function unsavedChanges(tabId) {
  * quelques secondes sans rien avoir envoyé : il la garde jusqu'au geste suivant (2 min 30 mesurées).
  */
 const unsavedGestures = new Map();
+// tabId -> heure du dernier geste qui a pu changer la page depuis son chargement, qu'elle ait averti ou non : sans elle,
+// wait_saved répondait « enregistré » à une page muette, sans avoir rien vu partir (webmail du banc, 18/12/2026).
+const writeGestures = new Map();
+const WRITE_GESTURES = new Set([...SAVE_WATCHED_ACTIONS, "fill", "type_keys", "check", "select_option", "upload"]);
+// Page qui n'a jamais averti : temps laissé à une écriture pour partir avant de dire qu'on n'en a vu aucune.
+const SAVED_QUIET_MS = 3000;
 
 async function annotateUnsaved(result, tabId, gestureAt = Date.now()) {
     if (!result?.data || typeof result.data !== "object" || Array.isArray(result.data) || result.data.dialogOpened) return result;
@@ -1342,21 +1365,21 @@ async function annotateUnsaved(result, tabId, gestureAt = Date.now()) {
         "closing or reloading the tab, wait for it with browser_wait_for(saved=True)." } };
 }
 
-/** Attend que la page n'ait plus de changement non enregistré (browser_wait_for saved=True). */
 /**
- * La page a-t-elle écrit à son serveur depuis le geste : requête de même origine qui n'est pas une lecture (POST,
+ * Ce que la page a écrit à son serveur depuis le geste : requêtes de même origine qui ne sont pas une lecture (POST,
  * PUT, PATCH, DELETE...), ni une balise de statistiques, ni un échec.
  */
-async function pageWroteSince(tabId, since) {
+async function pageWritesSince(tabId, since) {
     let origin = null;
     try { origin = new URL((await chrome.tabs.get(tabId))?.url || "").origin; } catch (_) { origin = null; }
-    return networkLog(tabId).records.some(rec => {
+    return networkLog(tabId).records.filter(rec => {
         if (rec.startedAt < since - 50 || rec.failed || rec.type === "Ping" || rec.type === "Preflight") return false;
         if (/^(GET|HEAD|OPTIONS)$/i.test(rec.method || "GET")) return false;
         try { return !origin || origin === "null" || new URL(rec.url).origin === origin; } catch (_) { return false; }
     });
 }
 
+/** Attend que la page n'ait plus de changement non enregistré (browser_wait_for saved=True). */
 async function waitSaved(params = {}) {
     const tabId = await resolveTargetTab(params);
     const target = await ensureDebugger(tabId);
@@ -1364,22 +1387,44 @@ async function waitSaved(params = {}) {
     await ensureFocusEmulation(target);
     const timeoutMs = Math.max(0, Math.min(50000, parseInt(params.timeoutMs, 10) || 10000));
     const start = Date.now();
-    const since = unsavedGestures.get(tabId);
-    // Enregistré : la page ne signale plus rien ET, après un geste qui avait laissé un changement, elle a écrit à son
-    // serveur depuis (sinon la modification peut être gardée en silence, comme Gmail le fait).
-    const done = async (pending) => pending === null && (since === undefined || await pageWroteSince(tabId, since));
-    let pending = await unsavedChanges(tabId);
-    let saved = await done(pending);
-    while (!saved && Date.now() - start + SAVED_POLL_MS <= timeoutMs) {
+    const flagged = unsavedGestures.get(tabId);
+    const since = flagged ?? writeGestures.get(tabId);
+    // Enregistré : la page ne signale plus rien ET elle a écrit à son serveur depuis le geste (sinon la modification peut
+    // être gardée en silence, comme Gmail le fait). Une page qui n'a jamais averti ne dit rien d'une écriture encore en
+    // route : là, il faut la réponse du serveur.
+    let pending = null;
+    let sending = false;
+    let quietAt = null;
+    const done = async () => {
+        pending = await unsavedChanges(tabId);
+        if (pending !== null) { quietAt = null; return false; }
+        quietAt ??= Date.now();
+        if (since === undefined) return false;
+        const writes = await pageWritesSince(tabId, since);
+        if (flagged !== undefined) return writes.length > 0;
+        sending = writes.some(rec => rec.state === "pending");
+        return writes.some(rec => rec.state !== "pending" && !(rec.status >= 400));
+    };
+    // Rien de signalé, rien en route : inutile d'attendre toute l'échéance (bien des clics n'écrivent rien).
+    const nothingToAwait = () => flagged === undefined && pending === null && !sending
+        && (since === undefined || Date.now() - quietAt >= SAVED_QUIET_MS);
+    let saved = await done();
+    while (!saved && !nothingToAwait() && Date.now() - start + SAVED_POLL_MS <= timeoutMs) {
         if (pendingDialogs.has(tabId)) break;
         await sleepMs(SAVED_POLL_MS);
-        pending = await unsavedChanges(tabId);
-        saved = await done(pending);
+        saved = await done();
     }
     const elapsedMs = Date.now() - start;
     if (saved) {
         unsavedGestures.delete(tabId);
         return { data: { saved: true, elapsed_ms: elapsedMs } };
+    }
+    if (pending === null && flagged === undefined) {
+        const seen = since === undefined ? "No gesture of yours is recorded on this page since it loaded"
+            : (sending ? "The page is still sending a write to its server (no answer yet)"
+                : "The page reports nothing unsaved, but no write to its server was seen since the gesture");
+        return { data: { saved: null, elapsed_ms: elapsedMs, note: `${seen}: not proven saved. If the change matters, check it ` +
+            "on the server (the site's API or connector, or another tab) before reloading or closing this one." } };
     }
     if (pending === null) {
         return { error: `Timeout after ${timeoutMs} ms: the page no longer reports a pending change, but it has sent ` +
@@ -1733,6 +1778,9 @@ async function routeCommand(req, client = null) {
             case "handle_dialog":
                 return await handleJsDialog(params);
 
+            case "pending_dialog":
+                return await pendingDialog(params);
+
             case "upload":
                 return await uploadFiles(params);
 
@@ -2019,6 +2067,29 @@ function agyMouseKit(spec, textKit, locatorKit) {
         if (kind === "cookie_banner") return " <" + by + "> looks like a cookie or consent banner: answer it first (its own reject or close button; browser_press_key Escape may close it), then retry. Never click the overlay itself.";
         if (kind === "modal") return " <" + by + "> looks like a modal window or its backdrop: close it first (browser_press_key Escape, or its own close or cancel button), then retry. Never click the overlay itself.";
         return "";
+    }
+    // Couche ni modale ni bandeau (valeur affichée d'une liste, lien étiré d'une carte) : le clic reste refusé, mais le
+    // contrôle sous le point est nommé avec un localisateur. Sans contrôle dans la couche, le seul contrôle de la plus
+    // petite boîte qui contient la couche et l'élément.
+    function controlHint(blocker, el) {
+        try {
+            let control = controlOf(blocker);
+            for (let n = up(blocker), i = 0; !control && n && i < 4; n = up(n), i++) {
+                if (tagUp(n) === "BODY" || tagUp(n) === "HTML") break;
+                if (!within(el, n) || typeof n.querySelectorAll !== "function") continue;
+                const inside = Array.from(n.querySelectorAll("*")).filter(c => controlOf(c) === c);
+                if (inside.length === 1) control = inside[0];
+                break;
+            }
+            if (!control || control === el || !lk) return "";
+            const role = lk.roleOf(control);
+            const name = lk.norm(lk.accessibleName(control));
+            const id = String(attrOf(control, "id") || "");
+            const where = role && name && name.length <= 120 ? "locator " + JSON.stringify({ role, name, exact: true })
+                : (/^[A-Za-z][\w-]*$/.test(id) ? "selector #" + id : "");
+            return " Under the point is <" + describe(control) + ">" + (where ? ", " + where : "") +
+                ": target it only if it is what you mean, it may lead elsewhere.";
+        } catch (_) { return ""; }  // control unreadable: the refusal keeps its plain message
     }
     // Mot de passe, code à usage unique, carte bancaire : sa valeur ne sort jamais de la page (kit de localisation).
     function sensitive(el) {
@@ -2371,16 +2442,25 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return true;
         });
     }
+    // Chrome a-t-il déjà compté un appui de confiance dans la page (ou ses cadres) depuis son chargement ? null : non lisible.
+    // Jamais isActive : un window.open ou un plein écran le consomme, le clic qui l'a ouvert passait pour perdu.
+    function everActivated(el) {
+        try {
+            const value = viewOf(el).win.navigator.userActivation.hasBeenActive;
+            return typeof value === "boolean" ? value : null;
+        } catch (_) { return null; /* API absent: no proof either way */ }
+    }
     function addProbe(el, types) {
         const d = viewOf(el).doc;
         const id = ++store.seq;
-        const probe = { el, doc: d, types: types.slice(), trusted: 0, untrusted: 0, seen: [], created: Date.now(), attached: false };
+        const probe = { el, doc: d, activatedBefore: everActivated(el), types: types.slice(), any: 0, trusted: 0, untrusted: 0, seen: [], created: Date.now(), attached: false };
         probe.listener = (ev) => {
             let origin = ev.target;
             try {
                 const path = typeof ev.composedPath === "function" ? ev.composedPath() : null;
                 if (path && path.length) origin = path[0];
             } catch (_) { /* composedPath unavailable: the event target is the origin */ }
+            if (ev.isTrusted) probe.any++;
             if (!reaches(origin, el)) return;
             if (ev.isTrusted) {
                 probe.trusted++;
@@ -2408,7 +2488,11 @@ function agyMouseKit(spec, textKit, locatorKit) {
         return probe;
     }
     function probeReport(probe) {
+        // any : événements de confiance vus par le document, quel que soit leur élément ; untouched : preuve qu'aucun appui
+        // n'est jamais arrivé dans la page, même arrêté avant la sonde ou reçu par un cadre.
         return {
+            any: probe.any,
+            untouched: probe.activatedBefore === false && everActivated(probe.el) === false,
             trusted: probe.trusted,
             untrusted: probe.untrusted,
             seen: probe.seen.slice(),
@@ -2448,6 +2532,35 @@ function agyMouseKit(spec, textKit, locatorKit) {
         if (!c || c === "transparent") return true;
         const m = /^rgba\([^,]+,[^,]+,[^,]+,([0-9.]+)\)$/.exec(c);
         return !!m && Number(m[1]) < 0.05;
+    }
+    // Case ou bouton radio stylé : l'<input> n'a pas de surface à lui (taille nulle, 1 px rogné, opacité 0), c'est son
+    // <label> que la page montre.
+    function hiddenToggle(el) {
+        if (tagUp(el) !== "INPUT" || !["checkbox", "radio"].includes(inputTypeOf(el))) return false;
+        const r = rectOf(el);
+        const st = styleOf(el);
+        return !(r.width > 1) || !(r.height > 1) || !!(st && st.opacity !== undefined && Number(st.opacity) === 0);
+    }
+    // Points d'un <label> réellement associé à l'<input> (el.labels et label.control) : Chrome transmet son clic à
+    // l'<input>. Jamais sur un lien ou un bouton posé dans le label, qui garderait le clic pour lui.
+    function labelPoints(el, scroll, all) {
+        let labels = [];
+        try { labels = Array.from(el.labels || []).filter(l => l && l.control === el); } catch (_) { /* labels unreadable: none */ }
+        for (const label of labels) {
+            if (scroll !== "none" && typeof label.scrollIntoView === "function") {
+                try { label.scrollIntoView({ behavior: "instant", block: scroll, inline: scroll }); } catch (_) { /* detached label: no point below */ }
+            }
+            const points = [];
+            for (const [lx, ly] of candidates(label)) {
+                const p = project(label, lx, ly);
+                const inner = p.ok ? controlOf(p.hit) : null;
+                if (!p.ok || (inner && inner !== el && within(inner, label))) continue;
+                points.push(p);
+                if (!all) break;
+            }
+            if (points.length) return { label, points };
+        }
+        return null;
     }
     // Boîte de dialogue modale ouverte qui ne contient pas l'élément : la couche qui couvre est son fond, refus.
     function blockedByModal(el) {
@@ -2588,20 +2701,29 @@ function agyMouseKit(spec, textKit, locatorKit) {
             else break;
             scan();
         }
-        if (!chosen) for (const id of layers) restoreLayer(id);
+        if (!chosen) for (const id of layers.splice(0)) restoreLayer(id);
+        const toggle = !chosen && !!spec.viaLabel && hiddenToggle(el);
+        const labelled = toggle ? labelPoints(el, scroll, !!spec.allPoints) : null;
+        if (labelled) {
+            chosen = labelled.points[0];
+            alternatives = labelled.points.map(p => ({ x: round2(p.x), y: round2(p.y) }));
+        }
         const base = info(el);
         const label = describe(el) || "element";
         if (!chosen) {
             const coveredBy = describe(blocker);
             const cover = coveredBy ? coverKind(blocker) : null;
+            const host = toggle ? controlOf(up(el)) : null;
+            const hidden = toggle ? " This input is hidden and has no label that can be clicked" +
+                (host ? "; its nearest clickable ancestor is <" + describe(host) + ">" : "") + "." : "";
             const failure = {
                 notReachable: true,
                 ...base,
                 coveredBy,
                 cover: cover || undefined,
                 error: coveredBy
-                    ? "<" + label + "> is covered by <" + coveredBy + ">: no point of the element is reachable, no mouse action sent." + coverAdvice(cover, coveredBy)
-                    : "<" + label + "> is not reachable (" + (reason || "outside the viewport") + "): no mouse action sent."
+                    ? "<" + label + "> is covered by <" + coveredBy + ">: no point of the element is reachable, no mouse action sent." + (cover ? coverAdvice(cover, coveredBy) : controlHint(blocker, el)) + hidden
+                    : "<" + label + "> is not reachable (" + (reason || "outside the viewport") + "): no mouse action sent." + hidden
             };
             if (!spec.allowUnreachable) return failure;
             // Saisie : le champ peut encore recevoir le focus sans clic (DOM focus).
@@ -2621,6 +2743,9 @@ function agyMouseKit(spec, textKit, locatorKit) {
             point: { x, y },
             points: spec.allPoints ? alternatives : undefined,
             hit: describe(chosen.hit),
+            // Document intégré sous le point : ses événements ne remontent jamais jusqu'à la sonde de cette page.
+            embeds: [el, chosen.hit].some(n => ["IFRAME", "FRAME", "OBJECT", "EMBED"].includes(tagUp(n))) || undefined,
+            viaLabel: labelled ? describe(labelled.label) : undefined,
             frameDepth: chosen.depth,
             draggable: !!(el.draggable === true || (typeof el.getAttribute === "function" && el.getAttribute("draggable") === "true")),
             dragCapable: dragCapableOf(el),
@@ -2657,7 +2782,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             count: res.matches.length,
             hidden: res.hidden,
             nearest,
-            candidates: res.matches.slice(0, limit).map(m => lk.describe(m)),
+            candidates: res.matches.slice(0, limit).map(m => lk.describe(m, spec.around === true)),
             viewport: { width: win0.innerWidth || 0, height: win0.innerHeight || 0 }
         };
     }
@@ -3080,7 +3205,7 @@ function sleepMs(ms) {
 
 async function withTimeout(promise, ms, message) {
     let timer;
-    const guard = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+    const guard = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(message), { timedOut: true })), ms); });
     try {
         return await Promise.race([promise, guard]);
     } finally {
@@ -3190,12 +3315,36 @@ function isDebuggerUnavailable(error) {
     return /debugger|attach|detached|cannot be debugged|Protected internal URL|Cannot access|No tab with id|target closed/i.test(message);
 }
 
-async function dispatchMouse(target, params) {
+async function dispatchMouse(target, params, limitMs = MOUSE_COMMAND_TIMEOUT_MS) {
     assertNotStopped();
     const call = sendCommandWatchingDialogs(target, "Input.dispatchMouseEvent", params);
     call.catch(() => {});
-    return await withTimeout(call, MOUSE_COMMAND_TIMEOUT_MS,
-        `Input.dispatchMouseEvent ${params.type}: no response after ${MOUSE_COMMAND_TIMEOUT_MS} ms`);
+    const ms = Math.min(limitMs, MOUSE_COMMAND_TIMEOUT_MS);
+    return await withTimeout(call, ms, `Input.dispatchMouseEvent ${params.type}: no response after ${ms} ms`);
+}
+
+// Glisser : échéance de l'extension, sous les 20 s du pont (au-delà, l'agent recevait un délai dépassé pendant que le
+// glisser continuait, bouton enfoncé). Chrome n'acquitte un déplacement qu'à l'image suivante, et un onglet de fond
+// lourd en dessine parfois une par seconde (google.com, 20/12/2026 : 14 s pour 12 points, échec au-delà de 18).
+const DRAG_DEADLINE_MS = 15000;
+const DRAG_END_MS = 3000;         // gardé pour l'arrivée et le relâchement
+const DRAG_MOVES_BUDGET_MS = 5000;  // visé pour tous les déplacements quand ils sont lents
+const DRAG_SLOW_MOVE_MS = 150;
+const DRAG_MAX_STEPS = 100;
+
+/**
+ * Suite d'un glisser après l'événement i ([départ, appui, points..., arrivée, relâchement]) : quand un déplacement est
+ * lent, les points intermédiaires restants sont réduits, régulièrement répartis, à ce qui tient dans leftMs. L'arrivée
+ * et le relâchement restent toujours ; au moins un point part avant l'arrivée (un glisser natif naît d'un déplacement).
+ */
+function thinDrag(events, i, costMs, leftMs, moves) {
+    const next = Math.max(i + 1, 2);
+    const ahead = events.slice(next, -2);
+    if (costMs <= DRAG_SLOW_MOVE_MS && leftMs > 0) return events;
+    const keep = Math.max(moves ? 0 : 1, Math.floor(leftMs / Math.max(1, costMs)) - 1);
+    if (keep >= ahead.length) return events;
+    const kept = Array.from({ length: keep }, (_, j) => ahead[Math.floor((j + 1) * ahead.length / (keep + 1))]);
+    return [...events.slice(0, next), ...kept, ...events.slice(-2)];
 }
 
 /**
@@ -3214,6 +3363,8 @@ const FOCUS_EMULATION_SETTLE_MS = 150;
 // perdu après 150 ms, la frappe suivante dans le même cadre reçue).
 const FOCUS_EMULATION_CHILD_SETTLE_MS = 600;
 const FOCUS_EMULATION_MAX_WAIT_MS = 1000;
+// Entre le déplacement qui ouvre un clic et l'appui : le temps qu'une boîte ouverte par le survol soit annoncée.
+const HOVER_DIALOG_WAIT_MS = 80;
 // Relances d'un geste perdu dans une iframe d'une autre origine (aucun événement arrivé) : toutes les 150 ms, dans le
 // même budget qu'avant, au lieu d'une seule attente de 0,6 s.
 const FOCUS_RETRY_STEP_MS = 150;
@@ -3249,22 +3400,27 @@ async function ensureFocusEmulation(target, quick = false) {
         // (au plus 1 s) ; iframe hors processus : délai mesuré, son document n'a pas le focus de toute façon.
         // quick : un clic, dont la sonde prouve qu'aucun événement n'est arrivé avant une unique relance après ce même
         // délai (performMouseAction) ; il ne paie le délai que si le premier clic est perdu (banc du 13/12 : 0,6 s
-        // par clic dans une iframe d'une autre origine).
+        // par clic dans une iframe d'une autre origine ; banc du 21/12, page principale : 0 perdu sur 240 premiers clics,
+        // 150 ms de moins chacun).
         if (target.sessionId) {
             if (!quick) await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
         } else {
             const deadline = Date.now() + FOCUS_EMULATION_MAX_WAIT_MS;
             await sleepMs(30);
             while ((await pageHasFocus(target)) === false && Date.now() < deadline) await sleepMs(30);
-            await sleepMs(FOCUS_EMULATION_SETTLE_MS);
+            if (!quick) await sleepMs(FOCUS_EMULATION_SETTLE_MS);
         }
     } catch (_) {
         // Domaine indisponible : la séquence part quand même, la sonde de confiance dira si le clic est arrivé.
     }
 }
 
-async function runMouseSequence(target, sequence, moveDelayMs = 0) {
-    await ensureFocusEmulation(target);
+/** deadline (ms) : celle d'un glisser, dont les points intermédiaires s'adaptent alors au rythme de l'onglet (thinDrag). */
+async function runMouseSequence(target, sequence, moveDelayMs = 0, deadline = null, quick = false) {
+    await ensureFocusEmulation(target, quick);
+    const started = Date.now();
+    let events = sequence;
+    let moves = 0;  // déplacements envoyés bouton enfoncé
     let pressed = null;
     const release = () => {
         if (!pressed) return;
@@ -3275,25 +3431,49 @@ async function runMouseSequence(target, sequence, moveDelayMs = 0) {
             if (pending && typeof pending.catch === "function") pending.catch(() => {});
         } catch (error) { swallowed("mouse button release", error); }
     };
-    for (let i = 0; i < sequence.length; i++) {
-        const event = sequence[i];
+    for (let i = 0; i < events.length; i++) {
+        const event = events[i];
+        const sentAt = Date.now();
+        // Déplacement qui ouvre un clic : sa réponse (ou la boîte qu'il ouvre) n'est attendue que HOVER_DIALOG_WAIT_MS. Chrome
+        // ne l'acquitte qu'à l'image suivante (0,9 à 1 s dans un onglet de fond, 7 clics sur 86 mesurés au banc du
+        // 21/12/2026) alors que l'appui qui le suit, dans l'ordre, le fait traiter tout de suite.
+        if (deadline === null && event.type === "mouseMoved" && events[i + 1]?.type === "mousePressed") {
+            const moved = dispatchMouse(target, event).catch(error => { if (!error?.emergencyStop) swallowed("mouse move before a click", error); });
+            await Promise.race([moved, sleepMs(HOVER_DIALOG_WAIT_MS)]);
+            // Boîte ouverte par ce survol : l'appui ne part pas. Annoncée plus tard, l'appui est déjà parti (pressed, dit).
+            const hovered = pendingDialogs.get(target.tabId);
+            if (hovered) return { dialog: hovered, sent: i + 1, moves, pressed: false };
+            continue;
+        }
+        const waypoint = deadline !== null && pressed !== null && event.type === "mouseMoved" && events[i + 1]?.type === "mouseMoved";
         let result;
         try {
-            result = await dispatchMouse(target, event);
+            result = await dispatchMouse(target, event, deadline === null ? undefined
+                : Math.max(1000, deadline - sentAt - (waypoint ? DRAG_END_MS : 0)));
         } catch (error) {
-            if (event.type === "mousePressed") pressed = event;
-            release();
-            throw error;
+            // Point intermédiaire resté sans réponse : le glisser va droit à l'arrivée, puis relâche.
+            if (!(waypoint && error.timedOut)) {
+                if (event.type === "mousePressed") pressed = event;
+                release();
+                throw error;
+            }
         }
         if (event.type === "mousePressed") pressed = event;
         else if (event.type === "mouseReleased") pressed = null;
+        else if (pressed) moves++;
         if (result?.__dialog) {
             release();
-            return { dialog: result.__dialog, sent: i + 1 };
+            return { dialog: result.__dialog, sent: i + 1, moves, pressed: event.type === "mousePressed" };
         }
-        if (moveDelayMs > 0 && pressed && event.type === "mouseMoved") await sleepMs(moveDelayMs);
+        if (moveDelayMs > 0 && pressed && event.type === "mouseMoved") {
+            try { await sleepMs(moveDelayMs); } catch (error) { release(); throw error; }
+        }
+        if (deadline !== null && event.type === "mouseMoved") {
+            const now = Date.now();
+            events = thinDrag(events, i, now - sentAt, Math.min(DRAG_MOVES_BUDGET_MS - (now - started), deadline - DRAG_END_MS - now), moves);
+        }
     }
-    return { dialog: null, sent: sequence.length };
+    return { dialog: null, sent: events.length, moves };
 }
 
 // -----------------------------------------------------------------------------
@@ -3367,9 +3547,24 @@ function trackChildSession(source, params) {
     }
 }
 
+/**
+ * Session enfant finie, et avec elle celles des cadres qu'elle contenait (Chrome n'annonce pas leur détachement) : gardées,
+ * chaque recherche les interrogeait en vain (« Session with given id not found », 1 811 échecs relevés le 20/12/2026).
+ * Leurs requêtes en cours ne finiront jamais : closes, sinon l'attente du réseau ne voyait jamais la page au repos.
+ */
 function forgetChildSession(tabId, sessionId) {
     const sessions = childSessions.get(tabId);
-    if (sessions) sessions.delete(sessionId);
+    if (sessions) {
+        sessions.delete(sessionId);
+        for (const [id, info] of [...sessions]) if (info.parentSessionId === sessionId) forgetChildSession(tabId, id);
+    }
+    const inFlight = tabInFlightRequests.get(tabId);
+    for (const key of [...(inFlight?.keys() || [])]) if (key.startsWith(`${sessionId}:`)) inFlight.delete(key);
+    for (const rec of tabNetwork.get(tabId)?.records || []) {
+        if (rec.sessionId === sessionId && rec.state === "pending") {
+            Object.assign(rec, { state: "failed", failed: true, canceled: true, errorText: "frame removed" });
+        }
+    }
     const prefix = `${tabId}|${sessionId}|`;
     for (const key of [...isolatedWorlds.keys()]) if (key.startsWith(prefix)) isolatedWorlds.delete(key);
     domEnabledSessions.delete(`${tabId}|${sessionId}`);
@@ -3405,7 +3600,11 @@ async function listFrameRoots(target) {
     const sessionRoot = new Map();
     for (const s of sessions) {
         let tree = null;
-        try { tree = (await chrome.debugger.sendCommand(s.target, "Page.getFrameTree"))?.frameTree; } catch (error) { swallowed("frame tree", error); }
+        try { tree = (await chrome.debugger.sendCommand(s.target, "Page.getFrameTree"))?.frameTree; } catch (error) {
+            // Cadre parti sans que Chrome l'annonce : session oubliée, rien d'anormal à journaliser.
+            if (s.sessionId && /-32001|Session with given id not found/i.test(String(error?.message || error))) forgetChildSession(tabId, s.sessionId);
+            else swallowed("frame tree", error);
+        }
         if (!tree?.frame) continue;
         const walk = async (node, parentOrigin, parentRoot, isSessionRoot) => {
             const f = node.frame || {};
@@ -3715,7 +3914,7 @@ async function findAcrossRoots(target, locator, options = {}) {
         let axToken = null;
         try {
             axToken = await axRegister(root, locator);
-            res = await pageCall(root, { phase: "find", locator, axToken, limit: options.limit || 20 });
+            res = await pageCall(root, { phase: "find", locator, axToken, limit: options.limit || 20, around: options.around });
         } catch (error) {
             if (root.key === "top") throw error;
             continue;  // cadre disparu ou inaccessible pendant la recherche
@@ -3801,7 +4000,7 @@ async function prepareInRoot(root, locate, options) {
     const spec = {
         phase: "prepare", locate, scroll: options.scroll || "center", probe: options.probe || null,
         allowUnreachable: !!options.allowUnreachable, allPoints: root.key !== "top", forEdit: !!options.forEdit,
-        passThrough: !!options.passThrough, requireEnabled: !!options.requireEnabled
+        passThrough: !!options.passThrough, requireEnabled: !!options.requireEnabled, viaLabel: !!options.viaLabel
     };
     const prep = await pageCall(root, spec);
     if (prep?.__dialog || !prep?.success) return prep;
@@ -3986,6 +4185,13 @@ async function mouseJsFallback(tabId, spec, reason, timeoutMs) {
     };
 }
 
+/** Boîte ouverte pendant un clic : l'appui est-il parti ? Déjà envoyé, la page bloquée le traite une fois la boîte fermée. */
+function pressNote(run) {
+    if (run.pressed === true) return { note: "The mouse press was already sent: the click can still act once the dialog closes, even if you dismiss it. Read the page before clicking again." };
+    if (run.pressed === false && run.sent === 1) return { note: "The pointer moving over the element opened this dialog: the press was not sent, nothing was clicked." };
+    return {};
+}
+
 /**
  * Clic ou survol réel sur l'élément décrit par locate ({selector,index} | {text} | {mark} | {locator}), dans le cadre principal ou un cadre d'une autre origine.
  */
@@ -4017,6 +4223,7 @@ async function performMouseAction(params, options) {
                 : [...mouseProbeTypes(kind, button, clickCount), "pointerdown"],
             passThrough: true,
             requireEnabled: kind !== "hover",
+            viaLabel: kind !== "hover" && button === "left",
             quickFocus: kind !== "hover",
             timeoutMs
         });
@@ -4042,9 +4249,12 @@ async function performMouseAction(params, options) {
     const sequence = kind === "hover"
         ? [{ type: "mouseMoved", x, y, button: "none", buttons: 0 }]
         : mouseClickSequence(x, y, button, clickCount, backgroundLink ? CTRL_MODIFIER : 0);
+    // Premier clic d'un onglet, page principale : part dès que la page se dit active, sans le délai fixe ; la sonde dit
+    // s'il s'est perdu. Pas sur un document intégré : une perte y serait invisible, le délai fixe reste.
+    const quick = kind !== "hover" && root.key === "top" && !prep.embeds && !focusEmulatedTabs.has(sessionKey(target));
     let run;
     try {
-        run = await runMouseSequence(target, sequence);
+        run = await runMouseSequence(target, sequence, 0, null, quick);
     } catch (error) {
         await releaseMouseProbes(root, [prep.probeId], prep.layers);
         throw error;
@@ -4062,30 +4272,37 @@ async function performMouseAction(params, options) {
         frameDepth: prep.frameDepth
     };
     if (prep.recoveredMark) report.recovered_mark = prep.recoveredMark;
+    if (prep.viaLabel) report.clicked_label = prep.viaLabel;
     if (backgroundLink) report.new_tab = "in the background (browser_list_tabs lists it)";
     if (root.key !== "top") Object.assign(report, { frame: prep.frame, crossOriginFrame: true });
     if (kind !== "hover") Object.assign(report, { button, clickCount });
     if (run.dialog) {
         // La page est bloquée par la boîte : la sonde ne peut pas être relue (retirée plus tard, la couche traversée
         // rendue d'elle-même au prochain passage).
-        return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null } };
+        return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, ...pressNote(run) } };
     }
 
     let probe = await readMouseProbe(root, prep.probeId, kind === "hover");
-    if (kind !== "hover" && root.key !== "top" && root.sessionId && probe && probe.seen.length === 0) {
+    // Page principale : perdu seulement si le document n'a rien vu (un élément redessiné reçoit le clic sans que la sonde le
+    // compte) et si Chrome n'a jamais compté d'appui, ni avant ni après. Sans ces deux preuves, jamais de relance : le clic
+    // partirait deux fois.
+    const lost = (p) => !!p && (quick ? p.any === 0 && p.untouched === true : p.seen.length === 0);
+    if (kind !== "hover" && (quick || (root.key !== "top" && root.sessionId)) && lost(probe)) {
         // Iframe hors processus : son processus de rendu prend parfois l'émulation du focus après le premier clic
         // (mesuré le 16/10 : environ 1 premier clic sur 5 perdu). La sonde prouve qu'AUCUN événement (pas même
         // pointerdown) n'a atteint l'élément, dont le point a été vérifié : une seule relance, sans doublon possible.
         // Le premier clic part sans attendre la prise de l'émulation (quickFocus) : jusqu'à deux relances, chacune
         // seulement si la sonde prouve que rien n'est arrivé, comme avant l'attente fixe plus une relance.
-        for (let waited = 0; waited < 2 * FOCUS_EMULATION_CHILD_SETTLE_MS && probe && probe.seen.length === 0; waited += FOCUS_RETRY_STEP_MS) {
+        // Page principale : une seule relance.
+        const retryMs = quick ? FOCUS_RETRY_STEP_MS : 2 * FOCUS_EMULATION_CHILD_SETTLE_MS;
+        for (let waited = 0; waited < retryMs && lost(probe); waited += FOCUS_RETRY_STEP_MS) {
             await sleepMs(FOCUS_RETRY_STEP_MS);
             try {
                 run = await runMouseSequence(target, sequence);
             } finally {
                 scheduleDebuggerDetach(tabId);
             }
-            if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, resent: true } };
+            if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, resent: true, ...pressNote(run) } };
             report.resent = true;
             probe = await readMouseProbe(root, prep.probeId, false);
         }
@@ -4253,17 +4470,22 @@ async function setupDebuggerSession(target, resumed = false) {
     }
 }
 
-function inFlightSet(tabId) {
-    let set = tabInFlightRequests.get(tabId);
-    if (!(set instanceof Set)) {
-        set = new Set();
-        tabInFlightRequests.set(tabId, set);
+function inFlightRequests(tabId) {
+    let open = tabInFlightRequests.get(tabId);
+    if (!open) {
+        open = new Map();
+        tabInFlightRequests.set(tabId, open);
     }
-    return set;
+    return open;
+}
+
+function noteRequestActivity(source, params) {
+    const open = tabInFlightRequests.get(source.tabId)?.get(networkKey(source, params?.requestId));
+    if (open) open.activity = Date.now();
 }
 
 function resetNetworkTracking(tabId) {
-    tabInFlightRequests.set(tabId, new Set());
+    tabInFlightRequests.set(tabId, new Map());
 }
 
 function clearDebuggerIdleTimer(tabId) {
@@ -4299,8 +4521,10 @@ async function detachDebugger(tabId) {
     attachedDebuggers.delete(tabId);
     tabInFlightRequests.delete(tabId);
     forgetTabFrames(tabId);
-    // detach() volontaire : onDetach n'est pas émis, l'émulation du focus tombe avec la session.
+    // detach() volontaire : onDetach n'est pas émis, l'émulation du focus tombe avec la session, et Chrome ferme la boîte
+    // de dialogue ouverte (gardée en mémoire, elle bloquait l'onglet pour toujours).
     forgetFocusEmulation(tabId);
+    pendingDialogs.delete(tabId);
     try {
         if (chrome.debugger?.detach) await chrome.debugger.detach({ tabId });
     } catch (error) {
@@ -4685,7 +4909,7 @@ async function userTabForSite(url) {
     const busy = await userBusyTabs();
     const free = candidates.filter(tab => !busy.has(tab.id));
     free.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
-    return { tab: free[0] || null, busy: candidates.length > free.length };
+    return { tabs: free, busy: candidates.length > free.length };
 }
 
 async function createTab(params, client = null) {
@@ -4696,12 +4920,12 @@ async function createTab(params, client = null) {
     let userBusy = false;
     if (params.reuse !== false && validClient(client)) {
         const found = await userTabForSite(url);
-        const mine = found?.tab;
-        userBusy = Boolean(found?.busy && !mine);
-        if (mine) {
+        userBusy = Boolean(found?.busy && !found.tabs.length);
+        for (const mine of found?.tabs || []) {
             const restore = Number.isInteger(mine.index)
                 ? { windowId: mine.windowId, index: mine.index, groupId: Number.isInteger(mine.groupId) ? mine.groupId : -1 } : null;
-            await rememberTabOwner(mine.id, client, "adopted", restore ? { restore } : {});
+            // Pris par un autre agent pendant la recherche : le suivant, sinon un nouvel onglet.
+            if (await rememberTabOwner(mine.id, client, "adopted", restore ? { restore } : {}, null) === null) continue;
             return { data: { ...newTabFields({ ...mine, url: maskUrl(mine.url || "") }), adopted: true, reused_user_tab: true,
                 owner: client.agent, note: "The user's own tab on this site was taken over as it is (their session, the page " +
                 "they left it on); it stays where it is. browser_navigate moves it if needed; browser_close_tab hands it back " +
@@ -4801,7 +5025,10 @@ async function adoptTab(params = {}, client = null) {
     const tabId = await resolveTargetTab(params);
     const owner = tabOwners.get(tabId);
     if (ownedBy(owner, client)) return { data: { tabId, adopted: !!owner.adopted, already: true, owner: owner.agent } };
-    if (orphanFor(owner, client)) return { data: await reclaimOrphan(tabId, owner, client) };
+    if (orphanFor(owner, client)) {
+        const reclaimed = await reclaimOrphan(tabId, owner, client);
+        return reclaimed ? { data: reclaimed } : await adoptTab(params, client);
+    }
     if (owner) return { error: foreignTabMessage(tabId, owner, client) };
     if (params.userAsked !== true) {
         return { error: `Adoption of tab ${tabId} refused by default: it is the user's tab. Only if the user explicitly asked for it, retry with user_asked=True.` };
@@ -4813,7 +5040,8 @@ async function adoptTab(params = {}, client = null) {
     // et release_tab le remet où Julien l'avait.
     const restore = tab && Number.isInteger(tab.index)
         ? { windowId: tab.windowId, index: tab.index, groupId: Number.isInteger(tab.groupId) ? tab.groupId : -1 } : null;
-    await rememberTabOwner(tabId, client, "adopted", restore ? { restore } : {});
+    // Pris par un autre agent pendant la lecture de l'onglet : jugé de nouveau avec son propriétaire du moment.
+    if (await rememberTabOwner(tabId, client, "adopted", restore ? { restore } : {}, null) === null) return await adoptTab(params, client);
     let groupId = null;
     if (params.group && chrome.tabGroups && chrome.tabs?.group) {
         try { groupId = (await groupTabs({ tabIds: [tabId], title: String(params.group), color: "purple" }))?.data?.groupId ?? null; }
@@ -4839,9 +5067,11 @@ async function restoreAdoptedPlace(tabId, restore) {
 /**
  * Onglet orphelin (session morte du même agent) repris par ce client : sans userAsked, il était déjà à l'agent.
  * Un onglet de Julien adopté par l'ancienne session le reste (« adopté », rendu à Julien par release_tab).
+ * null : une autre session l'a repris entre-temps.
  */
 async function reclaimOrphan(tabId, owner, client) {
-    await rememberTabOwner(tabId, client, owner.adopted ? "adopted" : "created", owner.restore ? { restore: owner.restore } : {});
+    const taken = await rememberTabOwner(tabId, client, owner.adopted ? "adopted" : "created", owner.restore ? { restore: owner.restore } : {}, owner);
+    if (taken === null) return null;
     return { tabId, reclaimed: true, adopted: !!owner.adopted, owner: client.agent };
 }
 
@@ -4856,7 +5086,7 @@ async function heartbeat(params = {}, client = null) {
         const owners = [...tabOwners.entries()];
         if (!owners.some(([, owner]) => ownedBy(owner, client))) {
             for (const [tabId, owner] of owners) {
-                if (orphanFor(owner, client)) { await reclaimOrphan(tabId, owner, client); reclaimed.push(tabId); }
+                if (orphanFor(owner, client) && await reclaimOrphan(tabId, owner, client)) reclaimed.push(tabId);
             }
         }
     }
@@ -5244,8 +5474,10 @@ const SNAPSHOT_REF_ROLES = new Set(["button", "link", "textbox", "searchbox", "c
 // Rôles sans valeur propre : leurs enfants remontent d'un cran (div, span, mise en page, mise en forme du texte).
 const SNAPSHOT_FLAT_ROLES = new Set(["generic", "none", "presentation", "InlineTextBox", "LineBreak", "Ignored", "LabelText",
     "LayoutTable", "LayoutTableRow", "LayoutTableCell", "Pre", "Abbr", "Ruby", "Mark", "Time", "Section", "ListMarker",
-    "superscript", "subscript", "emphasis", "strong", "code", "insertion", "deletion", "Canvas", "Iframe",
-    "IframePresentational", "SvgRoot", "graphics-document", "graphics-symbol", "graphics-object"]);
+    "superscript", "subscript", "emphasis", "strong", "code", "insertion", "deletion", "Canvas",
+    "SvgRoot", "graphics-document", "graphics-symbol", "graphics-object"]);
+// Cadres : l'arbre AX s'arrête à leur bord ; une ligne dit qu'ils existent, sinon l'agent croyait leurs champs absents.
+const SNAPSHOT_FRAME_ROLES = new Set(["Iframe", "IframePresentational"]);
 const SNAPSHOT_OPAQUE_ROLES = new Set(["InputTime", "date", "DateTime"]);
 const SNAPSHOT_STATES = ["checked", "pressed", "selected", "expanded", "disabled", "required", "invalid", "readonly"];
 const SNAPSHOT_TEXT_MAX = 100;
@@ -5266,6 +5498,7 @@ function snapshotQuote(text) {
  */
 function snapshotTree(raw, byId, masked, scopeNode = null) {
     const candidates = [];
+    let frames = 0;
     const build = (id, depth, parentName) => {
         const n = byId.get(id);
         if (!n || depth > 256) return [];
@@ -5273,6 +5506,11 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
         const hide = masked.has(n.nodeId);
         const childrenOf = (name) => (n.childIds || []).flatMap(child => build(child, depth + 1, name));
         if (n.ignored || SNAPSHOT_FLAT_ROLES.has(role)) return childrenOf(parentName);
+        if (SNAPSHOT_FRAME_ROLES.has(role)) {
+            const inside = childrenOf("");
+            if (!inside.length) frames++;
+            return [{ role: "iframe", name: snapshotText(n.name?.value), states: inside.length ? [] : ["content not included"], value: "", children: inside }];
+        }
         if (role === "StaticText") {
             const text = hide ? LK.MASKED_VALUE : snapshotText(n.name?.value);
             // Texte déjà dit par le nom du parent (lien, bouton, titre) : pas répété.
@@ -5306,7 +5544,7 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
     };
     const root = scopeNode ? raw.find(n => n.backendDOMNodeId === scopeNode)
         : (raw.find(n => n.role?.value === "RootWebArea") || raw[0]);
-    return { tree: root ? build(root.nodeId, 0, "") : [], candidates };
+    return { tree: root ? build(root.nodeId, 0, "") : [], candidates, frames };
 }
 
 function renderSnapshot(tree, maxLines) {
@@ -5431,7 +5669,7 @@ async function getAccessibilitySnapshot(tabId, params = {}) {
     const selector = typeof params.selector === "string" && params.selector.trim() ? params.selector.trim() : "";
     const scopeNode = selector ? await snapshotScopeNode(target, selector) : null;
     const { raw, byId, masked } = await maskedAxNodes(target);
-    const { tree, candidates } = snapshotTree(raw, byId, masked, scopeNode);
+    const { tree, candidates, frames } = snapshotTree(raw, byId, masked, scopeNode);
     if (scopeNode && !raw.some(n => n.backendDOMNodeId === scopeNode)) {
         throw new Error(`The element of ${JSON.stringify(selector)} is not in the accessibility tree (hidden or empty)`);
     }
@@ -5453,7 +5691,10 @@ async function getAccessibilitySnapshot(tabId, params = {}) {
     const wantChanges = params.changesOnly === true || params.changes_only === true;
     if (wantChanges && same && prev.selector === selector) {
         const { added, removed } = snapshotChanges(prev.lines, lines);
-        if (!added.length && !removed.length) return { data: { ...data, changes: "none" } };
+        if (!added.length && !removed.length) {
+            return { data: { ...data, changes: "none", ...(frames ? { note: `${frames} iframe(s) not compared: a change inside one ` +
+                "is not seen here (browser_find or browser_interactive_map read them)." } : {}) } };
+        }
         const delta = { added: added.join("\n"), removed: removed.join("\n") };
         // Différence plus longue que l'instantané : l'instantané entier, plus lisible.
         if (delta.added.length + delta.removed.length < snapshot.length) return { data: { ...data, changes: "diff", ...delta } };
@@ -6189,8 +6430,8 @@ async function scrollPage(params = {}) {
     if (!res?.success) return { error: prepareError(res, locate) };
     // La page traite un défilement à l'image suivante (événement scroll, IntersectionObserver) : rendu avant la
     // réponse, sinon une liste virtualisée ou un fil infini lu juste après montrait l'état d'avant (banc du 13/12).
-    if (await waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false) === "timeout") {
-        // Pas d'image en 600 ms : Chrome a cessé de dessiner cet onglet de fond, et la page n'a pas encore vu son
+    if (await waitInPage(tabId, { deadline: Date.now() + SCROLL_FIRST_FRAME_MS }, false) === "timeout") {
+        // Pas d'image en 250 ms : Chrome a cessé de dessiner cet onglet de fond, et la page n'a pas encore vu son
         // défilement (banc du 18/12 : 1 liste virtualisée sur 10 lue une position en retard, jusqu'à l'échec). Un flux
         // d'images minuscule, comme pour une capture, relance le rendu le temps d'une image.
         await withRenderingKept(target, () => waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false));
@@ -6208,6 +6449,8 @@ async function withRenderingKept(target, work) {
     }
 }
 const SCROLL_SETTLE_MAX_MS = 600;
+// Première attente, sans flux : un défilement qui se dessine tout seul répond en 220 ms au plus (banc du 18/12).
+const SCROLL_FIRST_FRAME_MS = 250;
 
 // Remise de secours de la barre de défilement après une capture d'élément au-delà de la vue (voir takeScreenshot).
 const SCROLLBAR_RESTORE_FALLBACK_MS = 15000;
@@ -6679,6 +6922,16 @@ async function printToPdf(params = {}) {
     return { data: { pdfBase64: pdfData.data, mimeType: "application/pdf" } };
 }
 
+/**
+ * Boîte de dialogue ouverte dans un onglet du client (type, message, adresse de la page), sans y répondre ni toucher à la
+ * page : lue par le moteur avant d'accepter. dialog null : aucune connue ici (jamais la preuve qu'il n'y en a pas : une
+ * boîte ouverte avant un redémarrage du service worker n'est pas revue).
+ */
+async function pendingDialog(params = {}) {
+    const dialog = pendingDialogs.get(await resolveTargetTab(params));
+    return { data: { dialog: dialog ? { ...publicDialog(dialog), origin: tabOrigin(dialog.url) } : null } };
+}
+
 async function handleJsDialog(params = {}) {
     // tab_id obligatoire : sans lui, l'agent répondrait peut-être à la boîte d'un autre agent ou de Julien.
     const tabId = await resolveTargetTab(params);
@@ -6690,7 +6943,15 @@ async function handleJsDialog(params = {}) {
     const root = await ensureDebugger(tabId);
     // Boîte ouverte dans une iframe hors processus : la réponse part par la session de ce cadre.
     const target = dialog?.sessionId ? { tabId, sessionId: dialog.sessionId } : root;
-    await chrome.debugger.sendCommand(target, "Page.handleJavaScriptDialog", { accept, promptText });
+    try {
+        await chrome.debugger.sendCommand(target, "Page.handleJavaScriptDialog", { accept, promptText });
+    } catch (error) {
+        if (!dialog || !/No dialog is showing/i.test(String(error?.message || error))) throw error;
+        // Déjà fermée (par l'utilisateur, ou avec une session du débogueur) : oubliée, sinon l'onglet restait bloqué.
+        if (pendingDialogs.get(tabId) === dialog) pendingDialogs.delete(tabId);
+        return { error: `The ${dialog.type} dialog of tab ${tabId} is already closed: no answer was given to it. The tab is usable ` +
+            "again; read the page to see what happened." };
+    }
     pendingDialogs.delete(tabId);
     return { data: { success: true, tabId, accepted: accept, dialog: dialog ? publicDialog(dialog) : null } };
 }
@@ -6906,7 +7167,7 @@ async function uploadFiles(params = {}) {
     const previous = recentUploads.get(tabId);
     const same = Boolean(previous && previous.selector === selector && previous.files === JSON.stringify(params.files) &&
         Date.now() - previous.at < SAME_UPLOAD_MS);
-    const sending = same ? inFlightSet(tabId).size : 0;
+    const sending = same ? inFlightRequests(tabId).size : 0;
     if (same && sending > 0) {
         throw new Error(`Upload refused: the same file was put in this field ${Math.round((Date.now() - previous.at) / 1000)}s ` +
             `ago and the page is still sending (${sending} request(s) in flight). Nothing was sent; check the page ` +
@@ -7672,11 +7933,14 @@ async function waitForDownload(params = {}, client = null) {
     const navigation = tabId !== null ? navigationDownloads.get(tabId) : undefined;
     const navId = navigation && navigation.at >= (params.since !== undefined && params.since !== null
         ? Number(params.since) : (lastActionAt.get(tabId) ?? 0)) ? navigation.id : undefined;
+    // Déjà rendu à un autre client : jamais donné ni montré à celui-ci.
+    const foreign = (d) => downloadOwners.has(d.id) && !ownedBy(downloadOwners.get(d.id), client);
     const start = Date.now();
     let chosen = null;
+    let candidates = [];
     for (;;) {
         const items = await chrome.downloads.search({ startedAfter: new Date(since).toISOString(), orderBy: ["-startTime"] });
-        let candidates = (items || []).filter(d => !since || Date.parse(d.startTime) >= since);
+        candidates = (items || []).filter(d => (!since || Date.parse(d.startTime) >= since) && (d.id === navId || !foreign(d)));
         if (navId !== undefined && !candidates.some(d => d.id === navId)) {
             // Started before since (a navigation more than 60 s ago): looked up by its id.
             candidates = [...((await chrome.downloads.search({ id: navId })) || []).filter(d => d.id === navId), ...candidates];
@@ -7700,7 +7964,14 @@ async function waitForDownload(params = {}, client = null) {
             ? `; Chrome rates it "${chosen.danger}" and waits for the user's decision (never accepted by the agent)` : "";
         return { error: `Download not finished after ${timeoutMs} ms (state ${chosen.state}, ${chosen.bytesReceived}/${chosen.totalBytes} bytes${danger}): ${chosen.filename || maskUrl(chosen.url || "")}` };
     }
-    return { error: `No download${origin ? ` from ${origin}` : ""} started since ${new Date(since).toISOString()} (timeout ${timeoutMs} ms). A Chrome "Save as" window may be waiting for the user.` };
+    // Fichier servi par un autre domaine sans référent : jamais attribué d'office (il peut être à l'utilisateur), dit à l'agent.
+    const others = candidates.slice(0, 5).map(d => {
+        const name = String(d.filename || "").split(/[\\/]/).pop();
+        return `${name ? `"${maskLogText(name)}"` : "unnamed file"} from ${tabOrigin(d.finalUrl || d.url || "") || "unknown"} (${d.state})`;
+    });
+    const elsewhere = others.length ? ` Started since then from other sites: ${others.join("; ")}: yours only if your action started it, ` +
+        "it may be the user's (browser_download_status gives the path)." : "";
+    return { error: `No download${origin ? ` from ${origin}` : ""} started since ${new Date(since).toISOString()} (timeout ${timeoutMs} ms). A Chrome "Save as" window may be waiting for the user.${elsewhere}` };
 }
 
 /**
@@ -7727,7 +7998,7 @@ async function eraseDownload(params = {}, client = null) {
  */
 async function pressKey(params = {}) {
     const tabId = await resolveTargetTab(params);
-    const combo = String(params.key || "Enter").trim();
+    const combo = String(params.key ?? "").trim();  // vide : refusé, jamais une Entrée par défaut (elle peut envoyer)
     parseKeyCombo(combo);  // erreur claire avant toute action
     lastActionAt.set(tabId, Date.now());
     const target = await ensureDebugger(tabId);
@@ -7851,7 +8122,8 @@ async function findElements(params = {}) {
     // (banc du 13/12). L'émulation du focus la fait rendre comme un onglet visible, sans toucher à celui de l'utilisateur.
     if (boolParam(params.render, false)) await ensureFocusEmulation(target);
     const limit = Math.max(1, Math.min(100, parseInt(params.limit, 10) || 20));
-    const found = await findAcrossRoots(target, locator, { limit });
+    // around: the control that receives a click on each candidate (outward-action check of the engine).
+    const found = await findAcrossRoots(target, locator, { limit, around: boolParam(params.around, false) });
     if (found.dialog) return { data: dialogInterruption(found.dialog) };
     if (found.invalid) return { error: found.error };
     const candidates = [];
@@ -7932,8 +8204,28 @@ async function waitForLoad(params = {}) {
     return { data: { readyState: "timeout", waitedMs: timeoutMs } };
 }
 
+// Requêtes dont la page attend son contenu (un script en route n'a pas encore lancé ses propres requêtes) ; les autres
+// (EventSource, média, balise, image...) peuvent rester ouvertes toujours et ne comptent pas. Sans type annoncé : comptée.
+const IDLE_COUNTED_TYPES = new Set(["Fetch", "XHR", "Document", "Script", "Stylesheet"]);
+// Requête comptée mais muette depuis ce temps (attente longue de Google, API lente) : n'empêche plus « idle », mais elle
+// est dite dans la réponse.
+const IDLE_QUIET_MS = 5000;
+const IDLE_LISTED = 5;
+
+function openRequests(tabId) {
+    const now = Date.now();
+    const counted = [...inFlightRequests(tabId).values()].filter(r => !r.type || IDLE_COUNTED_TYPES.has(r.type));
+    return { counted, active: counted.filter(r => now - r.activity < IDLE_QUIET_MS) };
+}
+
+/** Requêtes encore ouvertes, pour l'agent : domaine seul, type et âge. */
+function publicOpenRequests(requests) {
+    const now = Date.now();
+    return requests.slice(0, IDLE_LISTED).map(r => ({ origin: tabOrigin(r.url), type: r.type, age_ms: now - r.at }));
+}
+
 /**
- * Wait until in-flight network requests drop to zero for at least idleMs
+ * Wait until in-flight Fetch, XHR, Document, Script and Stylesheet requests drop to zero for at least idleMs
  */
 async function waitForNetworkIdle(params = {}) {
     let tabId = await resolveTargetTab(params);
@@ -7947,12 +8239,15 @@ async function waitForNetworkIdle(params = {}) {
     let idleSince = null;
 
     while (Date.now() - startTime < timeoutMs) {
-        const inFlight = inFlightSet(tabId).size;
-        if (inFlight === 0) {
+        const { counted, active } = openRequests(tabId);
+        if (active.length === 0) {
             if (idleSince === null) {
                 idleSince = Date.now();
             } else if (Date.now() - idleSince >= idleMs) {
-                return { data: { status: "idle", inFlight: 0, waitedMs: Date.now() - startTime } };
+                return { data: { status: "idle", inFlight: counted.length, waitedMs: Date.now() - startTime, ...(counted.length ? {
+                    open: publicOpenRequests(counted),
+                    note: `Still open but silent for over ${IDLE_QUIET_MS / 1000} s, not waited for: a long poll, or a slow answer still to come.`
+                } : {}) } };
             }
         } else {
             idleSince = null;
@@ -7960,7 +8255,8 @@ async function waitForNetworkIdle(params = {}) {
         await sleepMs(50);
     }
 
-    return { data: { status: "timeout", inFlight: inFlightSet(tabId).size, waitedMs: timeoutMs } };
+    const { counted } = openRequests(tabId);
+    return { data: { status: "timeout", inFlight: counted.length, waitedMs: timeoutMs, open: publicOpenRequests(counted) } };
 }
 
 /**
@@ -8418,6 +8714,7 @@ async function crossOriginFrameEvaluations(tabId, codeFor, onResult) {
  * si la source est draggable et qu'aucun drop de confiance n'a atteint la destination.
  */
 async function dragAndDrop(params = {}) {
+    const deadline = Date.now() + DRAG_DEADLINE_MS;
     const tabId = await resolveTargetTab(params);
 
     const side = (selector, mark, coords, locator) => {
@@ -8438,7 +8735,7 @@ async function dragAndDrop(params = {}) {
     if (!from) return { error: "Source location not found for drag-and-drop: " + JSON.stringify(params) };
     if (!to) return { error: "Destination location not found for drag-and-drop: " + JSON.stringify(params) };
 
-    const steps = params.steps !== undefined ? Math.max(2, parseInt(params.steps, 10) || 2) : 12;
+    const steps = params.steps !== undefined ? Math.min(DRAG_MAX_STEPS, Math.max(2, parseInt(params.steps, 10) || 2)) : 12;
     const delay = params.delayMs !== undefined ? Math.max(0, parseInt(params.delayMs, 10) || 0) : 15;
     const timeoutMs = mouseTimeout(params, 1200);
 
@@ -8492,14 +8789,16 @@ async function dragAndDrop(params = {}) {
     const end = to.point || dst.point;
     let run;
     try {
-        run = await runMouseSequence(target, mouseDragSequence(start, end, steps), delay);
+        run = await runMouseSequence(target, mouseDragSequence(start, end, steps), delay, deadline);
     } catch (error) {
         await fail(null);
         throw error;
     } finally {
         scheduleDebuggerDetach(tabId);
     }
-    const report = { success: true, method: "cdp", from: start, to: end, steps };
+    // steps : déplacements réellement envoyés bouton enfoncé (moins que demandé quand l'onglet se dessine lentement).
+    const report = { success: true, method: "cdp", from: start, to: end, steps: run.moves };
+    if (!run.dialog && run.moves < steps) report.steps_note = `The tab draws slowly: ${run.moves} moves sent instead of ${steps}, up to the destination.`;
     if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report } };
 
     // Le drop natif peut suivre de peu le relâchement : relecture brève de la sonde de destination.

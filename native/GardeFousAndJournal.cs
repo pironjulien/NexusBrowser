@@ -131,6 +131,26 @@ public static class GardeFous
     private static readonly Regex SubmitWordsRegex = new(
         @"\b(submit|soumettre|soumettez|transmettre|transmettez|postuler|postulez|valid(er|ez) (la |ma |votre |les |mes |vos )?(demande|candidature|inscription|formulaire|reponses?|dossier)s?)\b",
         RegexOptions.Compiled);
+    // Whole labels that open a composer or a menu (or move a carousel: Forward) as often as they post: outward only with
+    // entered data in reach.
+    private static readonly Regex ComposerWordsRegex = new(
+        @"^(forward|comment(er|ez)?|kommentieren|comentar|commenta|reageren|share|partage[rz]|teilen|compartir|compartilhar|partilhar|condividi|delen|" +
+        @"(add|leave|write|post) an? (public )?(comment|reply|answer|review)|add (comment|reply|answer|review)|(ajouter|laisser|ecrire|rediger) (un |une |votre |mon |ma )?(commentaire|avis|reponse)|" +
+        @"(close|reopen) with comment)$",
+        RegexOptions.Compiled);
+    // The question of a dialog is a sentence, not a button label: the verb counts anywhere in it. The English words that are
+    // nouns too ("Delete this post?") count only as verbs.
+    private static readonly Regex DialogWordsRegex = new(
+        @"\b(submit|soumettre|soumettez|transmettre|transmettez|transferer|transferez|commenter|commentez|partager|partagez|repondre|postuler|" +
+        @"(to|and|then|now|please|you) (post|comment|order|share|reply|forward|bid|donate)|" +
+        @"enviar|enviara|publicar|postar|comprar|pagar|compartir|compartilhar|partilhar|comentar|responder|reenviar|encaminhar|encomendar|donar|doar|transferir|reservar|llamar|telefonar|suscribir(me|te|se)?|" +
+        @"(confirmar|realizar|finalizar) (el |la |o |a |su |tu |seu )?(envio|pedido|compra|pago|pagamento)|" +
+        @"inviare|invia|pubblicare|pubblica|acquistare|acquista|comprare|pagare|paga|condividere|commentare|rispondere|inoltrare|trasferire|prenotare|chiamare|" +
+        @"(confermare|conferma|effettuare) (l |il |la )?(ordine|acquisto|pagamento|invio)|" +
+        @"(ab|ver)?senden|abschicken|einreichen|veroffentlichen|posten|kommentieren|teilen|kaufen|bezahlen|bestellen|uberweisen|weiterleiten|spenden|buchen|anrufen|abonnieren|" +
+        @"verzenden|versturen|indienen|publiceren|plaatsen|reageren|kopen|betalen|overmaken|doorsturen|doneren|delen|boeken|bellen|abonneren)\b|" +
+        @"^(post|share|order|forward|reply)( (this|the|your|my|it|these|to|all|now|a|an|\d+)\b|$)",
+        RegexOptions.Compiled);
     private static readonly Regex SearchHintRegex = new(@"\b(search|recherche|rechercher|query|filtre|filter)\b", RegexOptions.Compiled);
     private static readonly HashSet<string> NoDataTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -273,31 +293,59 @@ public static class GardeFous
         return "";
     }
 
+    /// <summary>What a dialog's text says accepting it would send, pay or publish: the words of the labels, then the verbs
+    /// of a sentence, in the whole text and in each of its sentences. "" when it says none.</summary>
+    public static string DialogWord(string? message)
+    {
+        foreach (string part in (message ?? "").Split(['.', '?', '!', ';', ':', '\n', '\r', '\u00BF', '\u00A1'], StringSplitOptions.RemoveEmptyEntries).Prepend(message ?? ""))
+        {
+            if (OutwardWord(part) is { Length: > 0 } word) return word;
+            if (DialogWordsRegex.Match(Plain(part)) is { Success: true } verb) return verb.Value;
+        }
+        return "";
+    }
+
+    /// <summary>A label that only counts with entered data (Comment, Share, Forward).</summary>
+    public static bool IsComposerWord(string? label) => ComposerWordsRegex.IsMatch(Plain(label));
+
     /// <summary>A field read from a page as text: a string as it is, a number, object or array as its JSON, nothing as "".
     /// GetValue&lt;string&gt; threw on a field whose type, label or value was not a string, so the check of a gesture or the
     /// journal line failed instead of answering (found by RobustnessTests).</summary>
     public static string Text(JsonNode? node) =>
         node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : node?.ToJsonString() ?? "";
 
-    public static string FormSubmission(string? label, JsonObject? data)
+    /// <summary>A label outward only because of what it carries: a submission (Submit, Postuler...), or "Comment",
+    /// "Share" and "Forward". typed: the gesture itself types text in the composer it submits.</summary>
+    public static string FormSubmission(string? label, JsonObject? data, bool typed = false)
     {
-        var match = SubmitWordsRegex.Match(Plain(label));
+        string flat = Plain(label);
+        var match = SubmitWordsRegex.Match(flat);
+        bool composer = false;
+        if (!match.Success)
+        {
+            match = ComposerWordsRegex.Match(flat);
+            composer = match.Success;
+        }
         if (!match.Success)
             return "";
         var fields = (data?["fields"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        if (fields.Any(f => string.Equals(Text(f["type"]), "password", StringComparison.OrdinalIgnoreCase)))
+        if (!composer && fields.Any(f => string.Equals(Text(f["type"]), "password", StringComparison.OrdinalIgnoreCase)))
             return "";
         bool formUnknown = data?["formUnknown"] is JsonValue fv && fv.GetValueKind() == JsonValueKind.True;
         bool hasForm = data?["form"] is JsonValue fm && fm.GetValueKind() == JsonValueKind.True;
+        if (composer && data is not null && !formUnknown && !hasForm)
+            return ""; // read, with no field in reach: it opens a composer or a menu
         if (data is null || formUnknown || !hasForm)
             return $"{match.Value} (form whose contents could not be read)";
 
-        bool entered = (data["recipients"] as JsonArray)?.Count > 0 || (data["attachments"] as JsonArray)?.Count > 0;
+        // In a plain block of the page, only a composer counts for "Comment" and "Share", not a title or a quantity.
+        bool composerOnly = composer && data["block"] is JsonValue bv && bv.GetValueKind() == JsonValueKind.True;
+        bool entered = (composer && typed) || (data["recipients"] as JsonArray)?.Count > 0 || (data["attachments"] as JsonArray)?.Count > 0;
         foreach (var f in fields)
         {
             string kind = Text(f["type"]).ToLowerInvariant();
             string hint = Plain($"{Text(f["label"])} {kind}");
-            if (NoDataTypes.Contains(kind) || SearchHintRegex.IsMatch(hint))
+            if (NoDataTypes.Contains(kind) || SearchHintRegex.IsMatch(hint) || (composerOnly && kind is not ("textarea" or "contenteditable")))
                 continue;
             bool masked = f["masked"] is JsonValue mv && mv.GetValueKind() == JsonValueKind.True;
             string val = Text(f["value"]).Trim();
@@ -922,6 +970,9 @@ public static class Journal
             {
                 return "=";
             }
+            // browser_wait_network_idle that never saw the network idle: answered, not reached.
+            if (GardeFous.Text(data["status"]) == "timeout")
+                return "~";
             if (data["verified"] is JsonValue vf && vf.GetValueKind() == JsonValueKind.False)
                 return "~";
             if (data.TryGetPropertyValue("trusted_click", out JsonNode? trusted) && (trusted is not JsonValue tc || tc.GetValueKind() != JsonValueKind.True))

@@ -16,10 +16,12 @@ internal sealed class EngineSession : IDisposable
     public McpServer Server { get; }
     public (string Agent, string Id) Identity { get; } = McpServer.SessionIdentity("Codex", Guid.NewGuid().ToString("N"));
 
-    public EngineSession(Func<string, JsonObject, JsonNode?> answer)
+    public EngineSession(Func<string, JsonObject, JsonNode?> answer, double? batchBudgetSeconds = null)
     {
         Bridge = new FakeBridge(answer);
-        Server = new McpServer(agent: "Codex", bridgeHttpPort: Bridge.Port, tokenFile: Bridge.TokenFile);
+        Server = batchBudgetSeconds is { } budget
+            ? new McpServer(agent: "Codex", bridgeHttpPort: Bridge.Port, tokenFile: Bridge.TokenFile) { BatchBudgetSeconds = budget }
+            : new McpServer(agent: "Codex", bridgeHttpPort: Bridge.Port, tokenFile: Bridge.TokenFile);
     }
 
     public List<JsonObject> Commands => Bridge.Commands;
@@ -359,6 +361,140 @@ public sealed partial class McpParityTests
         var answer = Payload(result);
         Assert.True((bool?)answer["dialogOpened"], answer.ToJsonString());
         Assert.Contains("browser_handle_dialog", (string)answer["error"]!);
+    }
+
+    [Fact]
+    public async Task ATimedOutWaitForGivesTheLastReadsDiagnosis()
+    {
+        const string message = "No element matches the locator {\"text\":\"Done\"} (1 hidden match(es) ignored: includeHidden:true to see them). Closest accessible names: button \"Finished\"";
+        int count = 0;
+        using var session = new EngineSession((_, _) => new JsonObject { ["count"] = count, ["hidden"] = 1, ["message"] = message });
+        var answer = Payload(await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":100}""")));
+        Assert.Equal("Timeout after 100 ms: {\"text\":\"Done\"} not found. " + message, (string?)answer["error"]);
+        Assert.True((bool)answer["retry_safe"]!);
+        count = 1;
+        answer = Payload(await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","gone":true,"timeout_ms":100}""")));
+        Assert.EndsWith("still present", (string?)answer["error"], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ABatchStopsAtItsTimeLimitAndSaysWhereToContinue()
+    {
+        int scrolls = 0;
+        using var session = new EngineSession((action, _) =>
+        {
+            if (action != "scroll") return new JsonObject { ["count"] = 0 };
+            scrolls++;
+            Thread.Sleep(400);
+            return new JsonObject { ["success"] = true };
+        }, batchBudgetSeconds: 0.7);
+
+        var once = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"steps":[{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}}]}""")));
+        Assert.Equal(2, scrolls);
+        Assert.Equal(2, (int)once["stopped_at"]!);
+        Assert.Equal(2, once["steps"]!.AsArray().Count);
+        Assert.Equal("partial", (string?)once["outcome"]);
+        Assert.False((bool)once["retry_safe"]!);
+        Assert.Contains("Time limit", (string?)once["error"]);
+        Assert.Contains("Steps 0 to 1 ran: continue with a new batch from step 2.", (string?)once["note"]);
+
+        // Between two passes: the last pass's steps are kept, and the condition is not read any more.
+        scrolls = 0;
+        int finds = session.Actions.Count(a => a == "find");
+        var looped = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":10,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{}}]}""")));
+        Assert.Equal(2, scrolls);
+        Assert.Equal(finds + 2, session.Actions.Count(a => a == "find"));
+        Assert.Equal(0, (int)looped["stopped_at"]!);
+        Assert.Equal(3, (int)looped["pass"]!);
+        Assert.Single(looped["steps"]!.AsArray());
+        Assert.Equal("partial", (string?)looped["outcome"]);
+        Assert.Contains("2 full pass(es) of the steps ran: continue with a new batch from step 0 of pass 3 (7 pass(es) left after it)", (string?)looped["note"]);
+
+        // All passes ran, no time left to read the condition.
+        var last = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":2,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{}}]}""")));
+        Assert.Equal("partial", (string?)last["outcome"]);
+        Assert.True(last.ContainsKey("until_met") && last["until_met"] is null, last.ToJsonString());
+        Assert.Contains("time limit", (string?)last["error"]);
+    }
+
+    [Fact]
+    public async Task ABatchStepOnlyGetsTheTimeLeft()
+    {
+        using var session = new EngineSession((_, p) => new JsonObject { ["count"] = 0, ["echo"] = p.DeepClone() }, batchBudgetSeconds: 1);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"steps":[{"tool":"browser_eval","args":{"script":"1"}},{"tool":"browser_wait_for","args":{"text":"Done"}}]}""")));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), clock.Elapsed.ToString());
+        Assert.Equal(1, (int)answer["stopped_at"]!);
+        Assert.Contains("the batch's time limit left this step", (string?)answer["steps"]![1]!["result"]!["error"]);
+        // The transport answers within the limit and its margin, and the extension keeps a later eval result.
+        var eval = session.Commands.Single(c => (string)c["action"]! == "eval");
+        Assert.InRange((double)eval["timeout"]!, 1, 6);
+        Assert.InRange((int)eval["params"]!["replyWithinMs"]!, 800, 5800);
+        // A wait no call accepts is still refused, not shortened.
+        var refused = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"steps":[{"tool":"browser_wait_for","args":{"text":"Done","timeout_ms":90000}}]}""")));
+        Assert.Contains("timeout_ms=90000 refused", (string?)refused["steps"]![0]!["result"]!["error"]);
+    }
+
+    [Theory]
+    [InlineData("browser_navigate", """{"url":"https://example.test/"}""", "navigate")]
+    [InlineData("browser_reload", "{}", "reload")]
+    [InlineData("browser_drag_and_drop", """{"from_coordinates":{"x":1,"y":1},"to_coordinates":{"x":9,"y":9}}""", "drag-and-drop")]
+    [InlineData("browser_type_keys", """{"text":"Hello"}""", "type-keys")]
+    [InlineData("browser_fill", """{"selector":"#a","value":"Hello","per_key":true}""", "fill")]
+    public async Task ABatchLeavesAStepThatWouldBeCutShortToTheNextOne(string tool, string args, string action)
+    {
+        using var session = new EngineSession((_, _) => new JsonObject { ["success"] = true }, batchBudgetSeconds: 10);
+        string step = $$$"""{"tool":"{{{tool}}}","args":{{{args}}}}""";
+        var late = Payload(await session.CallAsync("browser_batch", Args($$$"""{"tab_id":5,"steps":[{"tool":"browser_scroll","args":{}},{{{step}}}]}""")));
+        Assert.DoesNotContain(action, session.Actions);
+        Assert.Equal((1, "partial"), ((int)late["stopped_at"]!, (string?)late["outcome"]));
+        Assert.Contains($"was not sent ({tool} may take 20 s, more than the time left)", (string?)late["error"]);
+        Assert.Contains("continue with a new batch from step 1", (string?)late["note"]);
+        // First, it has all the time there is.
+        var first = Payload(await session.CallAsync("browser_batch", Args($$"""{"tab_id":5,"steps":[{{step}}]}""")));
+        Assert.Equal("success", (string?)first["status"]);
+        Assert.Contains(action, session.Actions);
+    }
+
+    [Theory]
+    [InlineData("browser_wait_network_idle", "wait-network-idle", """{"status":"timeout"}""", true)]
+    [InlineData("browser_wait_load", "wait-load", """{"readyState":"timeout"}""", true)]
+    [InlineData("browser_wait_network_idle", "wait-network-idle", """{"status":"idle"}""", false)]
+    public async Task AWaitShortenedByItsBatchSaysSoWhenItExpires(string tool, string action, string data, bool said)
+    {
+        using var session = new EngineSession((_, _) => JsonNode.Parse(data), batchBudgetSeconds: 1);
+        string calls = $$$"""{"tab_id":5,"steps":[{"tool":"{{{tool}}}","args":{}}]}""";
+        var cut = (JsonObject)Payload(await session.CallAsync("browser_batch", Args(calls)))["steps"]![0]!["result"]!;
+        Assert.Contains(action, session.Actions);
+        Assert.Equal(said, ((string?)cut["batch_time_limit"])?.Contains("time limit left this step", StringComparison.Ordinal) == true);
+        // In full: an ordinary timeout.
+        using var whole = new EngineSession((_, _) => JsonNode.Parse(data));
+        Assert.DoesNotContain("batch_time_limit", Payload(await whole.CallAsync("browser_batch", Args(calls))).ToJsonString());
+    }
+
+    [Fact]
+    public async Task ACancelledCallWhoseCommandWasSentIsUnknown()
+    {
+        using var sent = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var session = new EngineSession((_, _) => { sent.Set(); release.Wait(TimeSpan.FromSeconds(5)); return new JsonObject(); });
+        try
+        {
+            var call = session.Server.HandleJsonRpcLineAsync(EngineSession.Request(1, "browser_batch", Args(
+                """{"tab_id":7,"steps":[{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}}]}""")), session.Identity, Environment.ProcessId, TestContext.Current.CancellationToken);
+            Assert.True(sent.Wait(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
+            await session.Server.HandleJsonRpcLineAsync("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}""", session.Identity, Environment.ProcessId, TestContext.Current.CancellationToken);
+            var answer = Payload((JsonObject)(await call)!["result"]!);
+            Assert.Equal("unknown", (string?)answer["outcome"]);
+            Assert.False((bool)answer["retry_safe"]!);
+            Assert.Single(session.Actions);
+        }
+        finally { release.Set(); }
     }
 
     [Fact]

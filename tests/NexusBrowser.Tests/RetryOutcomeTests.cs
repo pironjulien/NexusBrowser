@@ -26,6 +26,11 @@ public sealed class RetryOutcomeTests
     // A tab closed meanwhile (extension/background.js, refusalOfGoneTab), and a wait longer than the AI apps allow.
     [InlineData("Tab 5 no longer exists (closed): nothing was done. browser_list_tabs lists the open tabs; browser_new_tab opens a new one.")]
     [InlineData("timeout_ms=90000 refused: at most 50000 ms (the AI apps stop waiting for a tool after 60 s). Nothing was sent. Split the wait into several calls.")]
+    // Chrome closed, its extension not connected, the bridge draining for its update (McpServer.cs, BridgeServer.cs).
+    [InlineData("Chrome is closed. browser_new_tab opens the installed Chrome on its Default profile when a tab is needed; no action was sent.")]
+    [InlineData("Chrome is running, but its NexusBrowser extension has not connected to the bridge. Check the extension on Chrome's Default profile; no action was sent.")]
+    [InlineData("Bridge update in progress; no command sent.")]
+    [InlineData("Bridge update in progress: no command was sent; retry after reconnecting.")]
     public void AFailureBeforeThePageIsNotDoneAndSafeToResend(string message)
     {
         var answer = Outcome(Error(message), idempotent: false);
@@ -51,6 +56,8 @@ public sealed class RetryOutcomeTests
     [InlineData("Command 'click' timed out after 15s.")]
     [InlineData("No response from the NexusBrowser bridge for 'click': the command may have run. It is not resent automatically; check the page state before running it again.")]
     [InlineData("Chrome Extension disconnected while processing request")]
+    // A page frozen after the click left (extension/background.js, dispatchMouse).
+    [InlineData("Input.dispatchMouseEvent mousePressed: no response after 10000 ms")]
     [InlineData("Command 'type-keys' cancelled while running: emergency stop")]
     // Chrome's raw answer when the page navigates under a running command (browser_cdp_send, an older extension).
     [InlineData("{\"code\":-32000,\"message\":\"Inspected target navigated or closed\"}")]
@@ -92,6 +99,47 @@ public sealed class RetryOutcomeTests
         var first = Outcome(Batch(0, new JsonObject { ["status"] = "error", ["outcome"] = "not_done", ["retry_safe"] = true }), idempotent: false);
         Assert.Equal("not_done", (string?)first["outcome"]);
         Assert.True((bool)first["retry_safe"]!);
+    }
+
+    [Theory]
+    [InlineData("unknown", false, "unknown", "step 1 may have run")]
+    [InlineData("partial", false, "partial", "step 1 ran in part")]
+    [InlineData("not_done", true, "partial", "resend only the steps from 1 once fixed")]
+    [InlineData(null, true, "partial", "resend only the steps from 1 once fixed")]
+    [InlineData(null, null, "partial", "never resend it blindly")]
+    public void ABatchNeverAsksToResendAStepThatMayHaveRun(string? stepOutcome, bool? stepSafe, string outcome, string note)
+    {
+        var step = Error("x");
+        if (stepOutcome is not null) step["outcome"] = stepOutcome;
+        if (stepSafe is not null) step["retry_safe"] = stepSafe;
+        var batch = Outcome(new JsonObject
+        {
+            ["status"] = "error", ["stopped_at"] = 1,
+            ["steps"] = new JsonArray(new JsonObject(), new JsonObject { ["result"] = step }),
+        }, idempotent: false);
+        Assert.Equal(outcome, (string?)batch["outcome"]);
+        Assert.False((bool)batch["retry_safe"]!);
+        Assert.StartsWith("Steps 0 to 0 ran: ", (string?)batch["note"], StringComparison.Ordinal);
+        Assert.Contains(note, (string?)batch["note"]);
+        if (stepSafe != true) Assert.DoesNotContain("resend only", (string?)batch["note"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(3, "Element not found for {\"selector\":\"#b\"}. Nothing was sent.", "partial", "1 full pass(es) of the steps ran: resend only the steps from 0 of that pass")]
+    [InlineData(4, "Element not found for {\"selector\":\"#b\"}. Nothing was sent.", "partial", "1 full pass(es) of the steps ran, then steps 0 to 0 of pass 2: resend only the steps from 1 of that pass")]
+    [InlineData(4, "Command 'scroll' timed out after 20s.", "unknown", "step 1 may have run")]
+    public async Task ALoopedBatchThatFailsOnALaterPassIsNeverNotDone(int failsAt, string error, string outcome, string note)
+    {
+        int scrolls = 0;
+        using var session = new EngineSession((action, _) => action == "scroll" && ++scrolls == failsAt
+            ? throw new InvalidOperationException(error) : new JsonObject { ["success"] = true });
+        var result = await session.CallAsync("browser_batch", (JsonObject)JsonNode.Parse(
+            """{"tab_id":5,"repeat":3,"steps":[{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}}]}""")!);
+        var answer = (JsonObject)JsonNode.Parse((string)result["content"]![0]!["text"]!)!;
+        Assert.Equal(2, (int)answer["pass"]!);
+        Assert.Equal(outcome, (string?)answer["outcome"]);
+        Assert.False((bool)answer["retry_safe"]!);
+        Assert.Contains(note, (string?)answer["note"]);
     }
 
     [Fact]

@@ -18,6 +18,9 @@ function agyLocatorKit(install) {
         "tooltip", "treeitem"]);
     const LABELABLE = new Set(["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"]);
     const KNOWN_KEYS = ["role", "name", "label", "text", "placeholder", "testId", "altText", "title"];
+    // Tout ce qu'un localisateur peut porter ; une autre clé est refusée au lieu d'être ignorée (elle élargissait la cible).
+    const LOCATOR_KEYS = new Set([...KNOWN_KEYS, "hasText", "exact", "nth", "includeHidden", "checked", "disabled",
+        "expanded", "pressed", "selected", "level", "testIdAttribute", "engine", "testid", "alt"]);
 
     function tagOf(el) { return String((el && el.tagName) || "").toUpperCase(); }
     function attr(el, name) {
@@ -34,13 +37,29 @@ function agyLocatorKit(install) {
     // (card + number, cc + number, security + code) ; « cc » seul (copie d'un courriel) n'est pas un secret.
     const SENSITIVE_WORDS = new Set(["cvc", "cvv", "cvv2", "csc", "cvn", "ccv", "otp", "totp", "hotp", "pin", "iban",
         "pincode", "otpcode", "cardnumber", "cardnum", "cardno", "ccnumber", "ccnum", "ccno", "creditcard",
-        "securitycode", "cardcode", "cardcvc", "cardcvv", "cardcsc", "cccsc", "cccvc", "cccvv"]);
-    function sensitiveName(text) {
-        const raw = String(text || "");
+        "securitycode", "cardcode", "cardcvc", "cardcvv", "cardcsc", "cccsc", "cccvc", "cccvv",
+        "numerocarte", "numcarte", "nocarte", "ncarte", "numerocb", "numcb", "cryptogramme", "codesecurite", "codecarte",
+        "codesms", "smscode", "codeverification", "verificationcode", "codeconfirmation", "confirmationcode", "mfacode",
+        "codemfa", "2facode", "code2fa", "factorcode", "codeacces", "accesscode", "clientsecret", "apikey",
+        "accesstoken", "passphrase", "ssn"]);
+    const SENSITIVE_FILLERS = new Set(["de", "du", "d", "la", "of", "the"]);  // « numéro de carte », « code d'accès »
+    // Types dont le libellé ne dit rien d'un secret saisi (« Enregistrer ma carte », recherche par IBAN...).
+    const SENSITIVE_LABEL_FREE = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color", "hidden", "search"]);
+    // Dans un libellé, « pin » n'est un code qu'à côté d'un de ces mots (ou d'un nombre de chiffres).
+    const SENSITIVE_PIN_WORDS = new Set(["code", "codes", "number", "numero", "digit", "digits", "chiffres", "enter", "saisir", "saisissez",
+        "entrer", "entrez", "tapez", "your", "votre", "my", "mon", "ton", "new", "nouveau", "old", "ancien", "current", "actuel", "confirm", "confirmer",
+        "confirmez", "repeat", "verify", "choose", "create", "set", "card", "carte", "bank", "sim", "debit", "credit", "security", "secret", "account",
+        "login", "or", "ou", "and", "et", "otp", "ihre", "ihr", "neue", "neuer", "tu", "su", "seu", "nuevo", "novo", "nuovo", "uw", "je", "nieuwe"]);
+    const SENSITIVE_LABEL_ENDS = new Set(["name", "title", "location", "description", "nom", "titre", "emplacement"]);
+    function sensitiveName(text, label) {
+        const raw = String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
         if (SENSITIVE_NAME.test(raw)) return true;
         const words = raw.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-            .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-        return words.some((w, i) => SENSITIVE_WORDS.has(w) || (i > 0 && SENSITIVE_WORDS.has(words[i - 1] + w)));
+            .toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !SENSITIVE_FILLERS.has(w));
+        // Libellé : « Pin title », « API key name » nomment autre chose qu'un secret ; « pin » seul est aussi une épingle.
+        if (label && SENSITIVE_LABEL_ENDS.has(words[words.length - 1])) return false;
+        const pin = (i) => !label || words.length === 1 || [words[i - 1], words[i + 1]].some(w => /^\d+$/.test(w || "") || SENSITIVE_PIN_WORDS.has(w));
+        return words.some((w, i) => (SENSITIVE_WORDS.has(w) && (w !== "pin" || pin(i))) || (i > 0 && SENSITIVE_WORDS.has(words[i - 1] + w)));
     }
     const MASKED_VALUE = "[masked value]";
     function sensitiveField(el) {
@@ -53,7 +72,10 @@ function agyLocatorKit(install) {
         if (auto.toLowerCase().split(/\s+/).some(t => SENSITIVE_AUTOCOMPLETE.has(t))) return true;
         const tag = tagOf(el);
         if (tag && tag !== "INPUT" && tag !== "TEXTAREA") return false;
-        return sensitiveName(String(attr(el, "name") || "") + " " + String(attr(el, "id") || ""));
+        if (sensitiveName(String(attr(el, "name") || "") + " " + String(attr(el, "id") || ""))) return true;
+        // Libellé affiché (« Numéro de carte ») d'un champ au nom neutre ; un long texte n'est pas le nom d'un secret.
+        if (SENSITIVE_LABEL_FREE.has(type)) return false;
+        return [norm(attr(el, "aria-label")), labelText(el)].some(t => t.length <= 60 && sensitiveName(t, true));
     }
     function norm(value) {
         return String(value === undefined || value === null ? "" : value).replace(/[\s ]+/g, " ").trim();
@@ -450,6 +472,13 @@ function agyLocatorKit(install) {
         // hasText seul (filtre Playwright employé comme critère, 7 refus relevés) : l'élément le plus profond qui
         // contient ce texte, comme text.
         const given = (v) => v !== undefined && v !== null && v !== "";
+        // Noms de clés seulement, jamais leur valeur.
+        const unknown = Object.keys(loc).filter(k => given(loc[k]) && !LOCATOR_KEYS.has(k)).slice(0, 5).map(k => k.slice(0, 40));
+        if (unknown.length) {
+            throw new Error("Unknown locator key: " + unknown.join(", ") + ". A locator takes role, name, label, text, placeholder, " +
+                "testId, altText, title, hasText, exact, nth, includeHidden, checked, disabled, expanded, pressed, selected, level" +
+                (unknown.some(k => /^(css|selector)$/i.test(k)) ? "; a CSS selector goes in the tool's own selector argument, where it has one" : ""));
+        }
         if (given(loc.hasText) && !KNOWN_KEYS.some(k => given(loc[k]))) {
             loc.text = loc.hasText;
             delete loc.hasText;
@@ -549,7 +578,17 @@ function agyLocatorKit(install) {
         return out.filter(m => (seen.has(m.el) ? false : (seen.add(m.el), true)));
     }
     function round(v) { return Math.round(v * 10) / 10; }
-    function describe(m) {
+    // Contrôle qui reçoit le clic fait sur el (l'icône d'un bouton) : rôle et nom, null sans ancêtre interactif.
+    const CONTROL_ROLES = new Set(["button", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "option", "switch",
+        "checkbox", "radio", "treeitem"]);
+    function controlAround(el) {
+        for (let n = up(el), i = 0; n && i < 8; n = up(n), i++) {
+            const role = roleOf(n);
+            if (CONTROL_ROLES.has(role)) return { role, name: String(accessibleName(n) || "").slice(0, 120) };
+        }
+        return null;
+    }
+    function describe(m, around) {
         const el = m.el;
         let box = null;
         try {
@@ -580,6 +619,7 @@ function agyLocatorKit(install) {
         else if (el.isContentEditable) out.value = norm(el.innerText !== undefined ? el.innerText : el.textContent).slice(0, 120);
         const testId = attr(el, "data-testid");
         if (testId) out.testId = testId;
+        if (around) out.around = controlAround(el);
         return out;
     }
     /**

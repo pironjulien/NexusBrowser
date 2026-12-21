@@ -7082,3 +7082,636 @@ test('extension changée : sa version (extension/manifest.json) relevée, jamais
     const changed = git('diff', '--name-only', `v${version}`, '--', 'extension').split('\n').filter(Boolean);
     assert.deepEqual(changed, [], `extension/ changed since v${version}, the version its manifest still names: raise extension/manifest.json to the new product version`);
 });
+
+// -----------------------------------------------------------------------------
+// 2.44.0
+// -----------------------------------------------------------------------------
+// Onglet de fond qui dessine une image par seconde (google.com, 20/12/2026) : chaque déplacement n'était acquitté qu'à
+// l'image suivante, 12 points prenaient 14 s et 19 dépassaient les 20 s du pont, bouton enfoncé.
+function slowDrag(delayOf) {
+    const dp = dragPage({sourceDraggable: false});
+    dp.page.window.getSelection = () => ({toString: () => ''});
+    let ref = null;
+    const h = harness(dp.page, {virtualTime: true, nativeDrag: false, debuggerSendCommand: async (target, method, params) => {
+        if (method !== 'Input.dispatchMouseEvent') return undefined;
+        const ms = delayOf(params);
+        if (ms) await new Promise(resolve => ref.ctx.setTimeout(resolve, ms));
+        return undefined;
+    }});
+    ref = h;
+    return {h, dp};
+}
+
+test('2.44.0 glisser dans un onglet lent : points réduits, arrivée et relâchement toujours envoyés, nombre réel rendu', async () => {
+    for (const steps of [12, 60]) {
+        const {h} = slowDrag(p => (p.type === 'mouseMoved' ? 1000 : 0));
+        const start = h.evalInContext('Date.now()');
+        const res = await h.run('drag_and_drop', {tabId: 1, from_selector: '#source', to_selector: '#zone', steps});
+        assert.equal(res.data.success, true, JSON.stringify(res));
+        assert.ok(h.evalInContext('Date.now()') - start < 9000, `${h.evalInContext('Date.now()') - start} ms`);
+        const pressed = h.mouse().filter(e => e.type === 'mouseMoved' && e.buttons === 1);
+        assert.ok(pressed.length >= 2 && pressed.length < 6, String(pressed.length));
+        assert.equal(res.data.steps, pressed.length);
+        assert.match(res.data.steps_note, new RegExp(`instead of ${steps}`));
+        assert.deepEqual([pressed.at(-1).x, pressed.at(-1).y], [220, 120]);
+        assert.deepEqual([h.mouse().at(-1).type, h.mouse().at(-1).x], ['mouseReleased', 220]);
+    }
+});
+
+test('2.44.0 glisser dont un point reste sans réponse : arrivée puis relâchement avant l\'échéance du pont ; nombre de points borné', async () => {
+    let waypoints = 0;
+    const {h} = slowDrag(p => (p.type === 'mouseMoved' && p.buttons === 1 && ++waypoints === 3 ? 60000 : 0));
+    const start = h.evalInContext('Date.now()');
+    const res = await h.run('drag_and_drop', {tabId: 1, from_selector: '#source', to_selector: '#zone', steps: 20});
+    assert.equal(res.data.success, true, JSON.stringify(res));
+    assert.ok(h.evalInContext('Date.now()') - start < 16000);
+    assert.deepEqual(h.mouse().slice(-2).map(e => [e.type, e.x]), [['mouseMoved', 220], ['mouseReleased', 220]]);
+    assert.equal(res.data.steps, 4);
+    const fast = slowDrag(() => 0).h;
+    const many = await fast.run('drag_and_drop', {tabId: 1, from_selector: '#source', to_selector: '#zone', steps: 5000, delayMs: 0});
+    assert.equal(many.data.steps, 100);
+    assert.equal(many.data.steps_note, undefined);
+});
+
+// Cadres hors processus imbriqués : Chrome n'annonce que le détachement du parent (1 811 échecs « Session with given id
+// not found » dans bridge.log le 20/12/2026).
+test('2.44.0 cadre hors processus retiré : ses cadres imbriqués et leurs requêtes en cours oubliés avec lui', async () => {
+    const h = harness({}, {virtualTime: true});
+    await h.run('eval', {tabId: 1, code: '1'});
+    const attach = (source, sessionId) => h.emitFrom(source, 'Target.attachedToTarget', {sessionId, targetInfo: {targetId: `T-${sessionId}`, type: 'iframe', url: 'https://ads.invalid/'}});
+    await attach({tabId: 1}, 'P');
+    await attach({tabId: 1, sessionId: 'P'}, 'G');
+    await attach({tabId: 1}, 'Q');
+    const request = (sessionId) => h.emitFrom({tabId: 1, sessionId}, 'Network.requestWillBeSent', {requestId: 'r', type: 'XHR', timestamp: 1, request: {url: `https://ads.invalid/${sessionId}`, method: 'GET', headers: {}}});
+    await request('P');
+    await request('G');
+    await h.emit(1, 'Target.detachedFromTarget', {sessionId: 'P'});
+    assert.deepEqual(plain(h.evalInContext('[...childSessions.get(1).keys()]')), ['Q']);
+    assert.equal((await h.run('wait_network_idle', {tabId: 1, timeoutMs: 2000})).data.status, 'idle');
+    const log = (await h.run('network_requests', {tabId: 1})).data.requests;
+    assert.deepEqual(plain(log).map(r => [r.state, r.canceled, r.errorText]), [['failed', true, 'frame removed'], ['failed', true, 'frame removed']]);
+});
+
+test('2.44.0 session de cadre morte sans annonce (-32001) : oubliée à la première recherche, sans ligne de journal', async () => {
+    let asked = 0;
+    const {h} = richHarness((h) => [h('button', {}, 'Valider')], {debuggerSendCommand: (target, method) => {
+        if (method === 'Page.getFrameTree' && target.sessionId) {
+            asked++;
+            throw new Error(JSON.stringify({code: -32001, message: 'Session with given id not found.'}));
+        }
+    }});
+    await h.run('eval', {tabId: 1, code: '1'});
+    await h.emit(1, 'Target.attachedToTarget', {sessionId: 'dead', targetInfo: {targetId: 'T', type: 'iframe', url: 'https://ads.invalid/'}});
+    for (let i = 0; i < 3; i++) assert.equal((await h.run('find', {tabId: 1, locator: {role: 'button'}})).data.count, 1);
+    assert.equal(asked, 1);
+    assert.equal(h.evalInContext('swallowedRing').some(e => e.where === 'frame tree'), false);
+});
+
+test('2.44.0 wait_network_idle : ce que la page attend compte, pas un flux ni une image ; une requête muette est dite, pas attendue ; délai dépassé avec la liste', async () => {
+    const h = harness({}, {virtualTime: true});
+    await h.run('eval', {tabId: 1, code: '1'});
+    const open = (id, type, url = 'https://user:pw@api.invalid/poll?token=secret-token') => h.emit(1, 'Network.requestWillBeSent',
+        {requestId: id, type, timestamp: 1, request: {url, method: 'GET', headers: {}}});
+    for (const type of ['EventSource', 'Media', 'Ping', 'Preflight', 'Image']) await open(type, type);
+    assert.deepEqual(plain((await h.run('wait_network_idle', {tabId: 1, timeoutMs: 2000})).data.status), 'idle');
+    // Route chargée à la demande : tant que son script ou sa feuille de style arrive, la page n'a encore rien demandé d'autre.
+    for (const type of ['Script', 'Stylesheet']) {
+        await open(type, type, 'https://example.invalid/chunk');
+        const loading = await h.run('wait_network_idle', {tabId: 1, timeoutMs: 1000});
+        assert.deepEqual([loading.data.status, loading.data.open[0]?.type], ['timeout', type]);
+        await h.emit(1, 'Network.loadingFinished', {requestId: type, timestamp: 2});
+    }
+    await open('x1', 'XHR');
+    const busy = await h.run('wait_network_idle', {tabId: 1, timeoutMs: 1000});
+    assert.equal(busy.data.status, 'timeout');
+    assert.equal(busy.data.inFlight, 1);
+    assert.deepEqual([busy.data.open[0].origin, busy.data.open[0].type], ['https://api.invalid', 'XHR']);
+    assert.ok(busy.data.open[0].age_ms >= 1000);
+    assert.ok(!JSON.stringify(busy).includes('secret-token'));
+    // Des données arrivent encore : attendue ; muette depuis 5 s : la page est au repos, la requête est nommée.
+    h.advanceTime(4500);
+    await h.emit(1, 'Network.dataReceived', {requestId: 'x1', dataLength: 10});
+    assert.equal((await h.run('wait_network_idle', {tabId: 1, timeoutMs: 1000})).data.status, 'timeout');
+    const quiet = await h.run('wait_network_idle', {tabId: 1, timeoutMs: 8000});
+    assert.equal(quiet.data.status, 'idle');
+    assert.equal(quiet.data.open.length, 1);
+    assert.match(quiet.data.note, /long poll, or a slow answer/);
+});
+
+// Interrupteurs stylés (amazon.com, 14/12/2026 : « <input#astro-toggle-N> is not reachable ») : l'<input> n'a pas de
+// surface, son <label> reçoit le clic de l'utilisateur.
+test('2.44.0 case cachée : cochée par son propre label, lien du label évité ; sans label associé, refus', async () => {
+    const {h, dom} = richHarness((h) => [
+        h('input', {id: 'sib', type: 'checkbox'}), h('label', {id: 'sib-label', for: 'sib'}, 'Offres'),
+        h('label', {id: 'wrap'}, h('input', {id: 'in', type: 'radio'}), h('span', {id: 'txt'}, 'Mensuel')),
+        h('input', {id: 'terms', type: 'checkbox'}), h('label', {id: 'terms-label', for: 'terms'}, h('a', {id: 'link', href: '/terms'}, 'Conditions')),
+        h('div', {id: 'row', role: 'button'}, h('input', {id: 'lone', type: 'checkbox'}), h('span', {id: 'near'}, 'Autre'))
+    ]);
+    for (const id of ['sib', 'in', 'terms', 'lone']) dom.byId(id).rect = {x: 0, y: 0, width: 0, height: 0};
+    const sib = await h.run('check', {tabId: 1, selector: '#sib', timeoutMs: 0});
+    assert.equal(sib.data?.verified, true, JSON.stringify(sib));
+    assert.equal(sib.data.trusted_click, true);
+    assert.equal(sib.data.clicked_label, 'label#sib-label');
+    const radio = await h.run('click', {tabId: 1, selector: '#in', timeoutMs: 0});
+    assert.equal(radio.data?.trusted_click, true, JSON.stringify(radio));
+    assert.equal(dom.byId('in').checked, true);
+    const sent = h.mouse().length;
+    // Le label n'est qu'un lien : le cliquer ouvrirait la page au lieu de cocher.
+    assert.match((await h.run('check', {tabId: 1, selector: '#terms', timeoutMs: 0})).error, /hidden and has no label that can be clicked/);
+    // Texte voisin non associé : jamais deviné ; l'ancêtre cliquable est nommé.
+    assert.match((await h.run('check', {tabId: 1, selector: '#lone', timeoutMs: 0})).error, /nearest clickable ancestor is <div#row>/);
+    // Un clic droit n'est pas transmis par le label.
+    assert.match((await h.run('click', {tabId: 1, selector: '#sib', button: 'right', timeoutMs: 0})).error, /not reachable/);
+    assert.equal(h.mouse().length, sent);
+});
+
+test('2.44.0 case visible couverte : son label ailleurs ne sert pas de contournement', async () => {
+    const {h, dom} = richHarness((h) => [h('input', {id: 'box', type: 'checkbox'}), h('label', {for: 'box'}, 'Offres'), h('div', {id: 'veil'}, 'x')]);
+    const at = dom.doc.elementFromPoint;
+    const r = dom.byId('box').rect;
+    dom.doc.elementFromPoint = (x, y) => (y >= r.y && y <= r.y + r.height ? dom.byId('veil') : at(x, y));
+    assert.match((await h.run('check', {tabId: 1, selector: '#box', timeoutMs: 0})).error, /is covered by <div#veil>/);
+    assert.equal(h.mouse().length, 0);
+});
+
+test('2.44.0 élément couvert par une couche ordinaire : refus gardé, contrôle sous le point donné avec un localisateur', async () => {
+    const {h, dom} = richHarness((h) => [h('div', {id: 'card'}, h('h5', {id: 'title'}, 'Album'), h('a', {id: 'open', href: '/album'}, 'Open the album'))]);
+    dom.doc.__overlay = dom.byId('open');
+    const res = await h.run('click', {tabId: 1, selector: '#title', timeoutMs: 0});
+    assert.match(res.error, /no mouse action sent\. Under the point is <a#open>, locator (\{.*?\}): target it only/);
+    assert.deepEqual(JSON.parse(/locator (\{.*?\})/.exec(res.error)[1]), {role: 'link', name: 'Open the album', exact: true});
+    assert.equal(h.mouse().length, 0);
+    // react-select : la valeur affichée n'est pas un contrôle, celui de la même boîte est nommé.
+    const select = richHarness((h) => [h('button', {}, 'Autre'), h('div', {id: 'control'}, h('span', {id: 'value'}, 'Paris'),
+        h('div', {id: 'holder'}, h('input', {id: 'city', role: 'combobox', 'aria-label': 'City'})))]);
+    select.dom.doc.__overlay = select.dom.byId('value');
+    assert.match((await select.h.run('click', {tabId: 1, selector: '#holder', timeoutMs: 0})).error, /Under the point is <input#city>, locator \{"role":"combobox","name":"City","exact":true\}/);
+});
+
+test('2.44.0 boîte ouverte au détachement du débogueur : oubliée, l\'onglet n\'est plus bloqué', async () => {
+    const h = harness();
+    await h.run('eval', {tabId: 1, code: '1'});
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'confirm', message: 'Quitter ?'});
+    await h.evalInContext('detachDebugger(1)');
+    assert.equal((await h.run('eval', {tabId: 1, code: '2'})).data, 2);
+});
+
+test('2.44.0 handle_dialog sur une boîte déjà fermée : dit tel quel, puis l\'onglet répond de nouveau', async () => {
+    const h = harness({}, {debuggerSendCommand: (target, method) => {
+        if (method === 'Page.handleJavaScriptDialog') throw new Error('{"code":-32602,"message":"No dialog is showing"}');
+    }});
+    await h.run('eval', {tabId: 1, code: '1'});
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'alert', message: 'Fini'});
+    assert.match((await h.run('handle_dialog', {tabId: 1, accept: true})).error, /alert dialog of tab 1 is already closed: no answer was given/);
+    assert.equal((await h.run('eval', {tabId: 1, code: '2'})).data, 2);
+});
+
+test('2.44.0 pending_dialog : boîte d\'un onglet à soi lue sans y répondre ; jamais celle d\'un autre', async () => {
+    const h = harness({}, {autoOwn: false});
+    await h.own(1, AGENT_A);
+    assert.deepEqual(plain((await h.run('pending_dialog', {tabId: 1}, AGENT_A)).data), {dialog: null});
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'confirm', message: 'Envoyer le paiement ?', url: 'https://shop.invalid/cart?id=1'});
+    const read = await h.run('pending_dialog', {tabId: 1}, AGENT_A);
+    assert.deepEqual(plain(read.data.dialog), {tabId: 1, type: 'confirm', message: 'Envoyer le paiement ?', url: 'https://shop.invalid/cart?id=1', origin: 'https://shop.invalid'});
+    assert.equal(h.calls.some(c => c.method === 'Page.handleJavaScriptDialog'), false);
+    const other = await h.run('pending_dialog', {tabId: 1}, AGENT_B);
+    assert.ok(other.error && !/paiement/.test(other.error), JSON.stringify(other));
+});
+
+test('2.44.0 deux agents prennent le même onglet de l\'utilisateur au même instant : un seul l\'obtient', async () => {
+    let next = 300;
+    const tabs = [{id: 7, index: 1, windowId: 10, groupId: -1, active: false, lastAccessed: 5, url: 'https://www.ovh.com/manager/'}];
+    // Les deux recherches sont au même point avant que l'une ou l'autre n'aille plus loin.
+    const together = (value) => { let arrive; const all = new Promise(resolve => { arrive = resolve; }); let n = 0; return async () => { if (++n === 2) arrive(); await all; return value; }; };
+    const make = () => harness({}, {autoOwn: false, windows: {getLastFocused: together({id: 10, type: 'normal', focused: false})}, tabs: {
+        create: async (p) => ({id: next++, url: p.url, active: false, windowId: 10}), query: async () => tabs,
+        get: together(tabs[0]), group: async () => 101
+    }});
+    let h = make();
+    const ask = (client) => h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, client);
+    const opened = await Promise.all([ask(AGENT_A), ask(AGENT_B)]);
+    assert.deepEqual(opened.map(r => r.data.reused_user_tab === true), [true, false]);
+    assert.equal(h.owners()[7].agent, AGENT_A.agent);
+    assert.notEqual(opened[1].data.id, 7);
+    h = make();
+    const adopt = (client) => h.run('adopt_tab', {tabId: 7, userAsked: true}, client);
+    const adopted = await Promise.all([adopt(AGENT_A), adopt(AGENT_B)]);
+    assert.equal(adopted[0].data?.adopted, true);
+    assert.ok(adopted[1].error, JSON.stringify(adopted[1]));
+    assert.equal(h.owners()[7].agent, AGENT_A.agent);
+});
+
+test('2.44.0 orphelins repris par deux sessions au même instant : chaque onglet à une seule', async () => {
+    // Écriture lente : l'autre session a le temps de prendre un onglet pendant celle de la première.
+    const h = harness({}, {autoOwn: false, storageLocal: {set: () => new Promise(resolve => setTimeout(resolve, 5))}});
+    const dead = {agent: 'Claude', id: 'claude-dead0000'};
+    const [one, two] = [{agent: 'Claude', id: 'claude-one11111'}, {agent: 'Claude', id: 'claude-two22222'}];
+    for (const id of [2, 3]) await h.own(id, dead);
+    h.evalInContext('for (const owner of tabOwners.values()) owner.since = 1');  // session morte depuis longtemps
+    const [a, b] = await Promise.all([one, two].map(c => h.evalInContext('heartbeat')({reclaim: true}, c)));
+    const got = [...(a.data.reclaimed || []), ...(b.data.reclaimed || [])].sort();
+    assert.deepEqual(plain(got), [2, 3]);
+});
+
+test('2.44.0 wait_download : jamais le fichier déjà rendu à un autre agent ; à l\'échéance, ceux d\'autres sites nommés sans leur chemin ni leurs secrets', async () => {
+    const now = new Date().toISOString();
+    const site = 'http://127.0.0.1:5/';
+    const mine = {id: 1, url: `${site}a.csv`, referrer: site, filename: 'C:\\Users\\x\\Downloads\\a.csv', startTime: now, state: 'complete', totalBytes: 1, bytesReceived: 1};
+    const cdn = {id: 2, url: 'https://cdn.invalid/private/report.pdf?token=secret-token', referrer: '', filename: 'C:\\Users\\x\\Downloads\\report.pdf', startTime: now, state: 'complete', totalBytes: 1, bytesReceived: 1};
+    let list = [mine];
+    const h = harness({}, {autoOwn: false, virtualTime: true, downloads: {search: async () => list, erase: async () => []},
+        tabs: {get: async (id) => ({id, url: site, windowId: 10})}});
+    await h.own(1, AGENT_A);
+    await h.own(2, AGENT_B);
+    assert.equal((await h.run('wait_download', {tabId: 2, timeoutMs: 300}, AGENT_B)).data.id, 1);
+    list = [mine, cdn];
+    const res = await h.run('wait_download', {tabId: 1, timeoutMs: 300}, AGENT_A);
+    assert.match(res.error, /^No download from http:\/\/127\.0\.0\.1:5 .*other sites: "report\.pdf" from https:\/\/cdn\.invalid \(complete\): yours only if/);
+    assert.ok(!/a\.csv|secret-token|private|Downloads/.test(res.error), res.error);
+});
+
+test('2.44.0 axtree snapshot : une ligne par iframe, « contenu non inclus » ; changes "none" le rappelle', async () => {
+    const nodes = [
+        {nodeId: '1', role: {value: 'RootWebArea'}, name: {value: 'Paiement'}, childIds: ['2', '3', '4']},
+        {nodeId: '2', role: {value: 'heading'}, name: {value: 'Payment'}},
+        {nodeId: '3', role: {value: 'Iframe'}, name: {value: 'Secure card payment'}},
+        {nodeId: '4', role: {value: 'paragraph'}, name: {value: 'Total'}}
+    ];
+    const h = harness({}, {debuggerSendCommand: async (target, method) => {
+        if (method === 'Accessibility.getFullAXTree') return {nodes};
+        if (method === 'Runtime.callFunctionOn') return {result: {value: 0}};
+    }});
+    const first = await h.run('axtree', {tabId: 1, mode: 'snapshot'});
+    assert.equal(first.data.snapshot, ['- document', '  - heading "Payment"', '  - iframe "Secure card payment" [content not included]', '  - paragraph "Total"'].join('\n'));
+    const again = await h.run('axtree', {tabId: 1, mode: 'snapshot', changesOnly: true});
+    assert.equal(again.data.changes, 'none');
+    assert.match(again.data.note, /^1 iframe\(s\) not compared/);
+});
+
+// Page qui garde un changement sans le dire (webmail du banc) : wait_saved répondait « saved: true » en 1 ms.
+test('2.44.0 wait_saved sur une page qui n\'a jamais averti : saved null sans écriture vue, true seulement une fois le serveur répondu', async () => {
+    const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: null}};
+    }});
+    const now = () => h.evalInContext('Date.now()');
+    const write = (id, wallTime = now() / 1000) => h.emit(1, 'Network.requestWillBeSent', {requestId: id, type: 'XHR', timestamp: 1, wallTime, request: {url: 'https://example.invalid/star', method: 'POST', headers: {}}});
+    // Aucun geste : rien à prouver, dit tout de suite.
+    const none = await h.run('wait_saved', {tabId: 1, timeoutMs: 10000});
+    assert.equal(none.data.saved, null);
+    assert.match(none.data.note, /No gesture of yours/);
+    const click = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(click.data.unsaved, undefined);
+    let start = now();
+    const silent = await h.run('wait_saved', {tabId: 1, timeoutMs: 10000});
+    assert.equal(silent.error, undefined);
+    assert.equal(silent.data.saved, null);
+    assert.match(silent.data.note, /no write to its server was seen since the gesture/);
+    assert.ok(now() - start >= 2900 && now() - start < 4000, `${now() - start} ms`);
+    // Écriture partie, sans réponse : attendue jusqu'à l'échéance, jamais dite enregistrée ; refusée par le serveur : non plus.
+    await write('w1');
+    assert.match((await h.run('wait_saved', {tabId: 1, timeoutMs: 5000})).data.note, /still sending/);
+    await h.emit(1, 'Network.responseReceived', {requestId: 'w1', type: 'XHR', response: {status: 500, headers: {}}});
+    await h.emit(1, 'Network.loadingFinished', {requestId: 'w1', timestamp: 2});
+    assert.equal((await h.run('wait_saved', {tabId: 1, timeoutMs: 5000})).data.saved, null);
+    await write('w2');
+    await h.emit(1, 'Network.responseReceived', {requestId: 'w2', type: 'XHR', response: {status: 200, headers: {}}});
+    await h.emit(1, 'Network.loadingFinished', {requestId: 'w2', timestamp: 2});
+    assert.equal((await h.run('wait_saved', {tabId: 1, timeoutMs: 5000})).data.saved, true);
+    // Page neuve : le geste d'avant ne prouve plus rien.
+    await h.emit(1, 'Page.frameNavigated', {frame: {id: 'MAIN'}});
+    assert.match((await h.run('wait_saved', {tabId: 1, timeoutMs: 5000})).data.note, /No gesture of yours/);
+});
+
+test('2.44.0 défilement sans image dessinée : le flux de rendu démarre après 250 ms, pas 600', async () => {
+    const waits = [];
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        const ms = method === 'Runtime.evaluate' && /requestAnimationFrame/.test(params.expression) && /setTimeout\([^;]*?(\d+)\)/.exec(params.expression);
+        if (method === 'Runtime.evaluate' && /requestAnimationFrame/.test(params.expression)) { waits.push(ms ? Number(ms[1]) : params.expression); return {result: {value: 'timeout'}}; }
+        if (method === 'Page.startScreencast') waits.push('stream');
+    }});
+    await h.run('scroll', {tabId: 1, direction: 'down', y: 400});
+    assert.equal(waits[1], 'stream');
+    assert.ok(waits[0] > 150 && waits[0] <= 250, String(waits[0]));
+    assert.ok(waits[2] > 500 && waits[2] <= 600, String(waits[2]));
+});
+
+test('2.44.0 localisateur avec une clé inconnue : refusé en la nommant, jamais ignorée ni citée avec sa valeur', async () => {
+    const {h} = richHarness((h) => [h('button', {}, 'Valider'), h('button', {}, 'Annuler')]);
+    for (const locator of [{selector: '#secret-value'}, {role: 'button', css: '#secret-value'}]) {
+        const res = await h.run('find', {tabId: 1, locator});
+        assert.match(res.error, /Unknown locator key: (selector|css)\. A locator takes role, name.*selector argument/);
+        assert.ok(!res.error.includes('secret-value'));
+    }
+    const known = {role: 'button', name: 'Valider', exact: true, nth: 0, includeHidden: false, engine: 'dom', level: null};
+    assert.equal((await h.run('find', {tabId: 1, locator: known})).data.count, 1);
+});
+
+test('2.44.0 press_key avec une touche vide : refusé, jamais une Entrée par défaut', async () => {
+    const h = harness();
+    for (const params of [{key: ''}, {key: '  '}, {}]) {
+        assert.match((await h.run('press_key', {tabId: 1, ...params})).error, /Empty key/);
+    }
+    assert.equal(h.keyboard().length, 0);
+});
+
+test('2.44.0 version de Chrome minimale : celle des sessions enfants (iframes d\'une autre origine)', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../extension/manifest.json'), 'utf8'));
+    assert.ok(Number(manifest.minimum_chrome_version) >= 125);
+});
+
+// Banc du 21/12/2026, onglet de fond : le déplacement qui ouvre un clic n'est acquitté qu'à l'image suivante (0,9 à 1 s,
+// 7 fois sur 86) ; l'appui et le relâchement le sont en 1 ms.
+test('2.44.0 clic : l\'appui part sans attendre la réponse du déplacement, dans l\'ordre', async () => {
+    let ref = null;
+    const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved') await new Promise(resolve => ref.ctx.setTimeout(resolve, 1000));
+    }});
+    ref = h;
+    const start = h.evalInContext('Date.now()');
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(res.data.trusted_click, true, JSON.stringify(res));
+    assert.ok(h.evalInContext('Date.now()') - start < 900, `${h.evalInContext('Date.now()') - start} ms`);
+    assert.deepEqual(h.mouse().map(e => e.type), ['mouseMoved', 'mousePressed', 'mouseReleased']);
+    assert.equal(h.clicks, 1);
+});
+
+test('2.44.0 clic : une boîte ouverte par le survol, annoncée après coup, arrête l\'appui ; annoncée trop tard, l\'appui parti est dit', async () => {
+    const hover = async (announcedMs) => {
+        let ref = null;
+        const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+            if (method !== 'Input.dispatchMouseEvent') return undefined;
+            // Chrome annonce la boîte plus tard, jamais pendant l'envoi ; page bloquée : plus rien n'est acquitté.
+            if (params.type === 'mouseMoved') ref.ctx.setTimeout(() => ref.emit(1, 'Page.javascriptDialogOpening', {type: 'confirm', message: 'Survol'}), announcedMs);
+            return new Promise(() => {});
+        }});
+        ref = h;
+        const res = await h.run('click', {tabId: 1, selector: 'button'});
+        assert.equal(res.data?.dialogOpened, true, JSON.stringify(res));
+        assert.equal(res.data.dialog.message, 'Survol');
+        return {types: h.mouse().map(e => e.type), note: res.data.note};
+    };
+    const stopped = await hover(20);
+    assert.deepEqual(stopped.types, ['mouseMoved']);
+    assert.match(stopped.note, /the press was not sent, nothing was clicked/);
+    const late = await hover(300);
+    assert.deepEqual(late.types, ['mouseMoved', 'mousePressed', 'mouseReleased']);
+    assert.match(late.note, /press was already sent.*Read the page before clicking again/);
+});
+
+// Premier clic d'un onglet : 150 ms d'attente fixe retirées ; un clic perdu n'est renvoyé que s'il est prouvé perdu.
+test('2.44.0 premier clic : sans délai fixe ; renvoyé seulement si ni la page ni Chrome n\'ont vu d\'appui', async () => {
+    // dropped : appuis que Chrome perd ; swallowed : appuis reçus, que la page arrête avant la sonde (counted : Chrome les compte).
+    const first = (activation, dropped, {swallowed = 0, counted = true, tagName} = {}) => {
+        let presses = 0;
+        const h = harness({window: {dispatchEvent() {}, navigator: {userActivation: activation}}}, {virtualTime: true,
+            debuggerSendCommand: async (target, method, params) => {
+                if (method === 'Input.dispatchMouseEvent' && params.type !== 'mouseMoved') {
+                    if (params.type === 'mousePressed') presses++;
+                    if (presses <= dropped) return {};
+                    if (activation && counted) activation.hasBeenActive = true;
+                    if (presses <= dropped + swallowed) return {};
+                }
+            }});
+        if (tagName) h.page.document.elementFromPoint(5, 5).tagName = tagName;
+        return {h, presses: () => presses};
+    };
+    const quick = first({isActive: false, hasBeenActive: false}, 0);
+    const start = quick.h.evalInContext('Date.now()');
+    assert.equal((await quick.h.run('click', {tabId: 1, selector: 'button'})).data.trusted_click, true);
+    assert.ok(quick.h.evalInContext('Date.now()') - start < 150, `${quick.h.evalInContext('Date.now()') - start} ms`);
+    assert.equal(quick.presses(), 1);
+    const lost = first({isActive: false, hasBeenActive: false}, 1);
+    const res = await lost.h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(res.data.trusted_click, true, JSON.stringify(res));
+    assert.equal(res.data.resent, true);
+    assert.equal(lost.h.clicks, 1);
+    assert.equal(lost.presses(), 2);
+    // Perdu encore : une seule relance, puis dit.
+    const never = first({isActive: false, hasBeenActive: false}, 99);
+    assert.equal((await never.h.run('click', {tabId: 1, selector: 'button'})).data.trusted_click, false);
+    assert.equal(never.presses(), 2);
+    // Cadre intégré : une perte ne s'y verrait pas, le délai fixe reste.
+    const embedded = first({isActive: false, hasBeenActive: false}, 0, {tagName: 'IFRAME'});
+    const before = embedded.h.evalInContext('Date.now()');
+    await embedded.h.run('click', {tabId: 1, selector: 'button'});
+    assert.ok(embedded.h.evalInContext('Date.now()') - before >= 150);
+    // Appui compté par Chrome mais arrêté par la page avant la sonde (activation consommée ensuite par un window.open),
+    // page déjà activée avant, cadre intégré sous le point, ou preuve illisible : jamais un second clic.
+    for (const stopped of [
+        first({isActive: false, hasBeenActive: false}, 0, {swallowed: 99}),
+        first({isActive: false, hasBeenActive: true}, 99),
+        first({isActive: false, hasBeenActive: false}, 0, {swallowed: 99, counted: false, tagName: 'IFRAME'}),
+        first(undefined, 99)
+    ]) {
+        const answer = await stopped.h.run('click', {tabId: 1, selector: 'button'});
+        assert.equal(stopped.presses(), 1);
+        assert.equal(answer.data.trusted_click, false);
+        assert.match(answer.data.warning, /check the effect/);
+    }
+});
+
+test('2.44.0 premier clic sur un élément redessiné sous la souris : reçu par le nouveau, jamais envoyé deux fois', async () => {
+    let ref = null;
+    let clicks = 0;
+    const h = harness({window: {dispatchEvent() {}, navigator: {userActivation: {isActive: false, hasBeenActive: false}}}}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed') {
+            const fresh = {tagName: 'BUTTON', parentNode: null, onTrusted(type) { if (type === 'click') clicks++; }};
+            ref.page.document.elementFromPoint = () => fresh;
+        }
+    }});
+    ref = h;
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(clicks, 1);
+    assert.equal(h.mouse().filter(e => e.type === 'mousePressed').length, 1);
+    assert.equal(res.data.trusted_click, false);
+});
+
+// Accord des gestes sortants : sonde trigger_probe.js.
+const TRIGGER_PROBE = fs.readFileSync(path.join(__dirname, '..', 'native', 'resources', 'trigger_probe.js'), 'utf8');
+const triggerProbeOf = (dom) => {
+    const fn = vm.runInNewContext(`(${TRIGGER_PROBE})`, {document: dom.doc, window: dom.win});
+    return (spec) => JSON.parse(JSON.stringify(fn(spec)));
+};
+
+test('2.44.0 sonde : le bouton d\'envoi un cran plus loin que le premier bouton est lu, jamais au-delà d\'un bloc de rédaction', () => {
+    const chat = richDom((h) => [h('div', {id: 'chat'},
+        h('div', {}, h('div', {id: 'box', contenteditable: 'true', 'aria-label': 'Message'}, 'Hello Bob'), h('button', {type: 'button'}, 'Emoji')),
+        h('button', {id: 'send'}, 'Send'))]);
+    chat.byId('box').focus();
+    const read = triggerProbeOf(chat)({});
+    assert.deepEqual([read.submits, read.outer], [['Emoji'], ['Send']]);
+    // Recherche, champ ordinaire, <main>, section de plus de 3 champs : les boutons lointains ne sont pas ceux du champ.
+    const page = (field, wrap = 'div', extra = []) => {
+        const dom = richDom((h) => [h(wrap, {}, h('div', {}, h('div', {}, field(h), h('button', {type: 'button'}, 'Clear')), ...extra.map(id => h('input', {id}))),
+            h('button', {}, 'Buy now'))]);
+        dom.byId('f').focus();
+        return triggerProbeOf(dom)({});
+    };
+    const input = (attrs) => (h) => h('input', {id: 'f', value: 'shoes', ...attrs});
+    const area = (h) => h('textarea', {id: 'f', 'aria-label': 'Message'});
+    for (const attrs of [{type: 'search'}, {'aria-label': 'Search messages'}, {role: 'combobox', 'aria-label': 'Message'}, {'aria-label': 'City'}]) {
+        const seen = page(input(attrs));
+        assert.deepEqual([seen.outer, seen.composer], [[], null], JSON.stringify(attrs));
+    }
+    assert.deepEqual(page(area).outer, ['Buy now']);
+    assert.deepEqual(page(area, 'main').outer, []);
+    assert.deepEqual(page(area, 'div', ['a', 'b', 'c']).outer, []);
+});
+
+test('2.44.0 sonde : zone de rédaction sans bouton d\'envoi lisible (Entrée, Ctrl+Entrée), jamais un éditeur ni une barre d\'icônes', () => {
+    const icon = (h, attrs = {}) => h('button', {type: 'button', ...attrs}, h('svg', {}));
+    const rich = (h, text = 'Hello') => h('div', {id: 'f', contenteditable: 'true', 'aria-label': 'Message'}, text);
+    const read = (build, height) => {
+        const dom = richDom((h) => [h('div', {}, ...build(h))]);
+        if (height) dom.byId('f').rect = {x: 0, y: 0, width: 600, height};
+        dom.byId('f').focus();
+        const {composer} = triggerProbeOf(dom)({});
+        return composer && [composer.filled, composer.enter, composer.chord];
+    };
+    // Envoi en icône sans nom, ou aucun bouton reconnu : Entrée et Ctrl+Entrée peuvent envoyer.
+    assert.deepEqual(read((h) => [rich(h), icon(h)]), [true, true, true]);
+    assert.deepEqual(read((h) => [rich(h), h('button', {}, 'Emoji')]), [true, true, true]);
+    assert.deepEqual(read((h) => [h('textarea', {id: 'f', value: 'Hi'}), icon(h)]), [true, true, true]);
+    assert.deepEqual(read((h) => [h('input', {id: 'f', value: 'Hi', placeholder: 'Écrivez un message'}), icon(h)]), [true, true, true]);
+    assert.deepEqual(read((h) => [rich(h, ''), icon(h)]), [false, true, true]);
+    // Corps d'un courriel (4 champs, aucun formulaire) : Ctrl+Entrée envoie, Entrée passe à la ligne.
+    assert.deepEqual(read((h) => [...['to', 'cc', 'subject'].map(id => h('input', {id})), h('div', {}, rich(h), h('button', {}, 'Bold'))]), [true, false, true]);
+    // Simple passage à la ligne : éditeur haut, barre de mise en forme (icônes sans nom), aucun bouton, note enregistrée.
+    assert.deepEqual(read((h) => [rich(h), icon(h)], 600), [true, false, true]);
+    assert.deepEqual(read((h) => [h('div', {role: 'toolbar'}, icon(h), icon(h)), rich(h)]), [true, false, true]);
+    assert.deepEqual(read((h) => [rich(h), h('div', {role: 'toolbar'}, icon(h), icon(h))]), [true, false, true]);
+    assert.deepEqual(read((h) => [rich(h)]), [true, false, true]);
+    assert.deepEqual(read((h) => [icon(h), h('textarea', {id: 'f', value: 'note'}), h('button', {}, 'Save')]), [true, false, false]);
+    // Recherche avec une loupe sans nom : jamais.
+    assert.equal(read((h) => [h('input', {id: 'f', value: 'shoes', name: 'q', placeholder: 'Search'}), icon(h)]), null);
+    assert.equal(read((h) => [h('textarea', {id: 'f', value: 'shoes', role: 'combobox', name: 'q'}), icon(h)]), null);
+});
+
+test('2.44.0 sonde : titre, tâche ou note aux boutons lisibles qui n\'envoient rien, Entrée et Ctrl+Entrée libres ; une messagerie jamais', () => {
+    const composer = (attrs, buttons, text = 'Buy milk', tag = 'div') => {
+        const dom = richDom((h) => [h('div', {}, h(tag, {id: 'f', ...(tag === 'div' ? {contenteditable: 'true'} : {value: text}), ...attrs}, text), ...buttons.map(b => h('button', {}, b)))]);
+        dom.byId('f').focus();
+        const c = triggerProbeOf(dom)({}).composer;
+        return c && [c.enter, c.chord];
+    };
+    for (const buttons of [['Save', 'Cancel'], ['Delete'], ['Enregistrer', 'Annuler'], ['Löschen', 'Pin']]) {
+        assert.deepEqual(composer({'aria-label': 'Task name'}, buttons), [false, false], buttons.join());
+    }
+    // Rien ne dit que ce n'est pas un envoi, ou le champ parle de message, ou un bouton n'a pas de nom.
+    assert.deepEqual(composer({'aria-label': 'Ask anything'}, ['Voice']), [true, true]);
+    assert.deepEqual(composer({'aria-placeholder': 'Write a comment'}, ['Cancel']), [true, true]);
+    assert.deepEqual(composer({'aria-label': 'Task name'}, ['Save', '']), [true, true]);
+    // Le texte saisi n'est pas un libellé : ni messagerie, ni recherche.
+    assert.deepEqual(composer({}, ['Save'], 'Reply to Bob'), [false, false]);
+    assert.deepEqual(composer({}, ['Emoji'], 'Please search this'), [true, true]);
+    // <textarea> : Entrée passe à la ligne tant que chaque bouton est lisible.
+    const newline = (buttons) => {
+        const dom = richDom((h) => [h('form', {}, h('textarea', {id: 'f', value: 'Hi', 'aria-label': 'Add a comment'}), ...buttons.map(b => h('button', {}, b)))]);
+        return triggerProbeOf(dom)({selector: '#f'}).composer.newline;
+    };
+    assert.deepEqual([newline(['Comment']), newline(['Comment', '']), newline([''])], [true, false, false]);
+});
+
+test('2.44.0 sonde : champ de réponse dans un élément d\'arbre, une option ou un onglet : son bouton d\'envoi est lu', () => {
+    for (const role of ['treeitem', 'option', 'tab', 'button']) {
+        const dom = richDom((h) => [h('div', {role, 'aria-label': 'Bob: hi'}, h('div', {id: 'f', role: 'textbox', contenteditable: 'true', 'aria-label': 'Reply to Bob'}, 'Hello'),
+            h('button', {}, h('svg', {})), h('button', {}, 'Send'))]);
+        dom.byId('f').focus();
+        const read = triggerProbeOf(dom)({});
+        assert.deepEqual([read.field, read.clickable, read.label, read.submits], [true, true, 'Bob: hi', ['Send']], role);
+        assert.equal(read.composer?.enter, true, role);
+    }
+});
+
+test('2.44.0 sonde : champ hors de la vue dans une enveloppe de même boîte : le champ est lu, jamais son enveloppe', () => {
+    const dom = richDom((h) => [h('div', {}, h('div', {id: 'wrap'}, h('div', {id: 'f', role: 'textbox', contenteditable: 'true', 'aria-label': 'Message'}, 'Nice')),
+        h('button', {type: 'button'}, h('svg', {})))]);
+    const box = {x: 0, y: 5000, width: 600, height: 40};
+    dom.byId('wrap').rect = box;
+    dom.byId('f').rect = box;
+    dom.doc.elementFromPoint = () => null;
+    const read = triggerProbeOf(dom)({point: {x: 300, y: 5020}, box, tag: 'div'});
+    assert.deepEqual([read.field, read.composer?.enter], [true, true]);
+});
+
+test('2.44.0 sonde : contrôle visé par un raccourci (accesskey, aria-keyshortcuts), où que soit le focus', () => {
+    const dom = richDom((h) => [h('button', {accesskey: 's'}, 'Envoyer'), h('button', {accesskey: 'k'}, 'Brouillon'),
+        h('button', {'aria-keyshortcuts': 'Control+Enter Meta+Enter'}, 'Publish'), h('input', {id: 'city', accesskey: 'c', 'aria-label': 'Pay'})]);
+    const probe = triggerProbeOf(dom);
+    const seen = (keys) => { const r = probe({keys}); return [r.shortcutFound, r.shortcuts]; };
+    assert.deepEqual(seen(['Alt+S']), [true, ['Envoyer']]);
+    assert.deepEqual(seen(['Alt+Shift+K']), [true, ['Brouillon']]);
+    assert.deepEqual(seen(['Control+Enter']), [true, ['Publish']]);
+    assert.deepEqual(seen(['Alt+C']), [true, []]);  // un champ : le raccourci lui donne le focus, rien ne part
+    assert.deepEqual(seen(['Alt+Z']), [false, []]);
+    assert.equal(probe({}).shortcuts, undefined);
+    const icon = triggerProbeOf(richDom((h) => [h('button', {accesskey: 's'}, h('svg', {})), h('button', {accesskey: 'k'}, 'Brouillon')]));
+    assert.deepEqual(['Alt+S', 'Alt+K'].map(key => icon({keys: [key]}).shortcutsUnnamed), [1, 0]);
+    dom.byId('city').focus();
+    assert.deepEqual(seen(['Alt+S']), [true, ['Envoyer']]);
+});
+
+test('2.44.0 sonde : une icône hors de la fenêtre est retrouvée par sa boîte, sans défiler ; find rend le contrôle autour d\'elle', async () => {
+    const {h, dom} = richHarness((h) => [h('button', {id: 'b'}, h('span', {'data-testid': 'send-icon'}), h('span', {}, 'Send')),
+        h('span', {'data-testid': 'alone'}, 'x')]);
+    const found = (await h.run('find', {tabId: 1, locator: {testId: 'send-icon'}, around: true})).data.candidates[0];
+    assert.deepEqual(plain(found.around), {role: 'button', name: 'Send'});
+    assert.equal((await h.run('find', {tabId: 1, locator: {testId: 'alone'}, around: true})).data.candidates[0].around, null);
+    assert.ok(!('around' in (await h.run('find', {tabId: 1, locator: {testId: 'send-icon'}})).data.candidates[0]));
+    dom.doc.elementFromPoint = () => null;  // hors de la fenêtre
+    const spec = {tag: 'span', point: {x: 1, y: 1}, box: plain(found.box)};
+    const read = triggerProbeOf(dom)(spec);
+    assert.deepEqual([read.label, read.clickable], ['Send', true]);
+    assert.equal(triggerProbeOf(dom)({...spec, box: {x: 1, y: 1, width: 1, height: 1}}).unreachable, true);
+});
+
+test('2.44.0 champs secrets : carte et codes en français, code SMS, clés d\'API ; même liste dans la sonde de l\'accord', () => {
+    const constants = (source) => [...source.matchAll(/const (SENSITIVE_(?:NAME|WORDS|FILLERS|LABEL_FREE|PIN_WORDS|LABEL_ENDS)) = ([\s\S]*?);/g)].map(m => [m[1], m[2].replace(/\s+/g, '')]);
+    const body = (source, start) => source.slice(source.indexOf(start)).match(/const raw =[\s\S]*?return words[^\n]*/)[0].replace(/\s+/g, '');
+    const kitSource = fs.readFileSync(path.join(__dirname, '..', 'extension', 'locator_kit.js'), 'utf8');
+    assert.equal(constants(kitSource).length, 6);
+    assert.deepEqual(constants(TRIGGER_PROBE), constants(kitSource));
+    assert.equal(body(TRIGGER_PROBE, 'const sensitiveName ='), body(kitSource, 'function sensitiveName('));
+    // Le nom, puis le libellé d'un champ au nom neutre, dans les lectures et dans le résumé de l'accord.
+    const masked = (attrs, label) => {
+        const dom = richDom((h) => [h('form', {}, h('label', {for: 'f1'}, label || 'Champ'), h('input', {id: 'f1', type: 'text', ...attrs}), h('button', {id: 'go'}, 'Payer'))]);
+        dom.byId('f1').value = 'v-4970';
+        const secret = !JSON.stringify(triggerProbeOf(dom)({selector: '#go'})).includes('v-4970');
+        assert.equal(kit.sensitiveField(dom.byId('f1')), secret, JSON.stringify([attrs, label]));
+        return secret;
+    };
+    for (const name of ['numero_carte', 'numeroCarte', 'numeroDeCarte', 'numCarte', 'cryptogramme', 'code_securite', 'codeSecurite', 'codeSMS', 'smsCode',
+        'verification_code', 'mfa_code', '2fa_code', 'twoFactorCode', 'code_acces', 'client_secret', 'api_key', 'apiKey', 'access_token', 'passphrase', 'ssn']) {
+        assert.equal(masked({name}), true, name);
+    }
+    for (const name of ['postal_code', 'code_postal', 'country_code', 'promo_code', 'code_promo', 'keyword', 'carte_grise', 'numero_client', 'access', 'token_count', 'lang_code']) {
+        assert.equal(masked({name}), false, name);
+    }
+    for (const label of ['Numéro de carte', 'Code de sécurité', 'Code d\'accès', 'Security code', 'API key', 'Mot de passe',
+        'PIN', 'PIN code', 'Code PIN', 'Enter PIN', 'Your PIN', 'Votre code PIN', '4-digit PIN', 'PIN (4 chiffres)', 'Confirm PIN']) assert.equal(masked({name: 'x1'}, label), true, label);
+    for (const label of ['Pin title', 'Title of the pin', 'Drop a pin', 'Pin location', 'Your pin description', 'API key name', 'Code postal', 'Promo code', 'Numéro de téléphone', 'Mots-clés', 'Votre message (n\'y écrivez jamais votre mot de passe ni le numéro de votre carte)']) {
+        assert.equal(masked({name: 'x1'}, label), false, label);
+    }
+    assert.equal(masked({name: 'x1', 'aria-label': 'Card number'}), true);
+    assert.equal(masked({name: 'x1', type: 'search'}, 'IBAN'), false);
+});
+
+test('2.44.0 WebMCP : le formulaire d\'un outil est lu par source (Chrome 160) comme par window ; illisible de même origine = dit', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'native', 'resources', 'webmcp_probe.js'), 'utf8');
+    const button = {type: 'submit', innerText: 'Payer 49 €', getAttribute: () => null};
+    const form = {getAttribute: () => 'contact', querySelectorAll: () => [button], action: '/pay', method: 'post', hasAttribute: () => true};
+    const doc = {title: 'Shop', baseURI: 'https://shop.example/', querySelectorAll: () => [form]};
+    const win = {document: doc};
+    const foreign = {get document() { throw new Error('cross-origin'); }, get location() { throw new Error('cross-origin'); }};
+    const read = async (tool) => {
+        doc.modelContext = {getTools: async () => [{name: 'contact', inputSchema: null, annotations: null, ...tool}], executeTool: () => {}};
+        const fn = vm.runInNewContext(`(${source})`, {document: doc, navigator: {}, location: {href: 'https://shop.example/a'}, window: win, URL});
+        const [listed] = plain(await fn({})).tools;
+        return [listed.frame, listed.declarative];
+    };
+    const expected = ['top', {submits: ['Payer 49 €'], action: 'https://shop.example/pay', method: 'post', autosubmit: true}];
+    assert.deepEqual(await read({origin: 'https://shop.example', source: win}), expected);
+    assert.deepEqual(await read({origin: 'https://shop.example', window: win}), expected);
+    assert.deepEqual(await read({origin: 'https://shop.example'}), ['frame', {unreadable: true}]);
+    assert.deepEqual(await read({origin: 'https://ads.example', source: foreign}), ['frame', null]);
+});

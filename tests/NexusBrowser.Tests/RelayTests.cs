@@ -233,7 +233,7 @@ public sealed class RelayTests : IDisposable
     private string LogText => File.Exists(Log) ? File.ReadAllText(Log) : "";
 
     /// <summary>A relay on engine A, initialized by its client, its periodic check left to the test.</summary>
-    private McpRelay Start(Func<string, FakeRelayEngine>? make = null)
+    private McpRelay Start(Func<string, FakeRelayEngine>? make = null, bool handshake = true)
     {
         make ??= build => new FakeRelayEngine(build);
         _relay = new McpRelay(() => _current, (build, swapped) =>
@@ -245,6 +245,7 @@ public sealed class RelayTests : IDisposable
         }, _input, _output, TimeSpan.Zero, Log);
         var relay = _relay;
         _running = Task.Factory.StartNew(() => relay.Run(Timeout.InfiniteTimeSpan), TaskCreationOptions.LongRunning);
+        if (!handshake) return relay;
         _input.Add(Initialize);
         Assert.Equal(1, (int)_output.Next(Within)["id"]!);
         _input.Add(Initialized);
@@ -280,6 +281,35 @@ public sealed class RelayTests : IDisposable
         Assert.Equal("B", (string)_output.Next(Within)["result"]!["engine"]!);
         Assert.Contains($"old=A (pid {Engine("A").Id}) new=B (pid {Engine("B").Id}) outcome=swapped", LogText);
         Assert.Contains($"launcher={Environment.ProcessId}", LogText);
+    }
+
+    [Fact]
+    public void AClientThatNeverInitializesGetsTheNewEngineToo()
+    {
+        // MCP 2026-07-28: each request names its revision, there is no handshake to replay.
+        var relay = Start(build => new FakeRelayEngine(build, (_, line) =>
+            build == "OLD" && line.Contains("server/discover", StringComparison.Ordinal)
+                ? FakeRelayEngine.Answer(line, new JsonObject())!.Replace("\"result\"", "\"error\"", StringComparison.Ordinal)
+                : FakeRelayEngine.Answer(line, new JsonObject { ["engine"] = build })), handshake: false);
+        _current = "B";
+        Assert.False(relay.SwapIfIdle());  // nothing said yet: nothing to replay, said once in relay.log
+        Assert.False(relay.SwapIfIdle());
+        Assert.Single(LogText.Split('\n'), l => l.Contains("new=B outcome=no-handshake", StringComparison.Ordinal));
+        _input.Add("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":4}}}""");
+        Assert.Equal("A", (string)_output.Next(Within)["result"]!["engine"]!);
+
+        Assert.True(relay.SwapIfIdle());
+        var probe = (JsonObject)JsonNode.Parse(Assert.Single(Engine("B").Received))!;
+        Assert.Equal("server/discover", (string?)probe["method"]);
+        Assert.Equal("""{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}""", probe["params"]!["_meta"]!.ToJsonString());
+        _input.Add("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
+        var next = _output.Next(Within);  // no list_changed before it: this revision only sends it to a subscriber
+        Assert.Equal(2, (int)next["id"]!);
+        Assert.Equal("B", (string)next["result"]!["engine"]!);
+
+        _current = "OLD";  // a build that refuses the client's revision is not taken
+        Assert.False(relay.SwapIfIdle());
+        Assert.Equal("B", relay.EnginePath);
     }
 
     [Fact]

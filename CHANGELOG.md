@@ -5,6 +5,79 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.44.0] - 2026-12-21
+
+Fixes from an audit of 2.43.2 (21/12/2026): its code, the December logs and the comparative bench.
+
+### Added
+- A click refused because of an ordinary cover names the control under the point, with a locator ready to use.
+- `browser_axtree(mode="snapshot")` shows one line per iframe (`content not included`), and `changes: "none"` says
+  that iframes were not compared.
+
+### Changed
+- "Comment", "Share" and "Forward" ("Commenter", "Partager", and their equivalents) need the accord when
+  entered data goes with them or when their form cannot be read; alone, they stay free (they open a composer or a menu).
+- Clicks no longer wait up to 1 s for a frame in a background tab: the press leaves at most 80 ms after the opening
+  mouse move (bench: 9 clicks of 84 over 600 ms before, none after). If hovering opened a dialog, the press is not
+  sent, and the answer says whether it was.
+- The first click in a tab is about 150 ms faster; it is resent at most once, and only when the page saw no event and
+  Chrome has never counted a press in it. A click on an embedded frame keeps the fixed wait and is never resent.
+- A scroll in a tab that Chrome has stopped drawing answers in about 0.3 s instead of 0.65 s.
+- A `browser_wait_for` that times out gives the last read's diagnosis (hidden matches, closest accessible names).
+- A `browser_wait_network_idle` that times out is no longer journaled as reached.
+- A locator with an unknown key is refused and the key is named, instead of being ignored.
+- The extension requires Chrome 125 or later, which its cross-origin frame support already needed.
+- The documentation says that the conversations of one agent on the shared service share their tabs.
+
+### Fixed
+Outward actions (send, publish, comment, pay), which need the user's accord:
+- Many publish, comment, order and pay buttons were clicked without it. The words now cover Post Comment, Post Your
+  Answer, Reply all and bids, and the send, pay, buy, order and publish buttons in German, Spanish, Italian, Portuguese
+  and Dutch; "Payment history" or "Moyens de paiement" no longer ask.
+- Enter in a chat or comment box is checked against its send button even when another button ("Emoji") is closer; in a
+  filled composer whose send button has no readable name, Enter in a chat-sized box and Control+Enter ask. A newline in
+  a document editor or beside a "Comment" button, a search, and an inline title or task stay free.
+- Alt+letter shortcuts are checked on the control they activate; Alt+S in a filled composer asks when the page does not
+  say what it does.
+- Accepting a confirm or prompt dialog whose text says send, pay or publish asks; it is refused when no open dialog is
+  known.
+- A click on the icon of a Send button outside the visible area, or in a cross-origin frame, is checked as that button.
+- `browser_press_key` with an empty key is refused instead of pressing Enter.
+- WebMCP forms are read again with Chrome 160 (`tool.source`); a tool whose own form cannot be read asks.
+
+Reads:
+- French card number and security code fields, SMS and verification codes, PINs, API keys and client secrets are masked
+  in reads and in accord summaries, by field name or visible label.
+- `browser_wait_for(saved=True)` no longer answers `saved: true` when nothing was seen: it answers `saved: null` with a
+  note when the page never warned and no completed write to its server followed the gesture.
+- `browser_wait_network_idle` waits for Fetch, XHR, document, script and style sheet requests; a request silent for 5 s
+  no longer blocks it but is listed, and a timeout lists what is still open (origin, type, age).
+- Requests and nested frames of a removed cross-origin iframe are forgotten with it.
+
+Gestures and tabs:
+- A drag in a slowly drawn background tab no longer times out with the button held down: the number of points adapts to
+  the tab, the destination and the release are sent within the extension's own 15 s deadline, and `steps` reports the
+  moves really sent (at most 100).
+- `browser_check` and `browser_click` work on a styled checkbox or radio whose input is hidden, through its own label
+  (`clicked_label`).
+- A dialog closed by a debugger detach or by the user no longer leaves the tab blocked.
+- Two agents asking for the same user tab, or two sessions taking back the same orphaned tab, at the same moment can no
+  longer both get it.
+- `browser_wait_download` never returns a file already given to another agent; on timeout it lists the downloads started
+  from other sites (site and file name).
+
+Batches, interruptions and sessions:
+- A `browser_batch` stopped by a step that may have run now answers outcome "unknown" and says to read the page, instead
+  of asking to resend that step; one that fails on a later pass is no longer reported as safe to resend.
+- `browser_batch` answers before the AI apps stop waiting: after about 50 s, or before a step without the time it may
+  need, it stops and says where to continue. A wait shortened by this limit says so (`batch_time_limit`).
+- When an AI app on MCP 2026-07-28 interrupts a call or disconnects from the shared service, the remaining batch steps
+  and wait polls no longer run in Chrome. A command already sent is reported "unknown" and never replayed.
+- Two conversations using the same request id at the same time on the shared service are no longer refused.
+- Sessions of stdio clients on MCP 2026-07-28, which never send initialize, now move to a newly installed engine too.
+- Failures saying that no action or command was sent now carry outcome "not_done" and `retry_safe`.
+- The server instructions reach Claude Code whole (it cuts at 4,096 characters), with the CAPTCHA and 2FA rule.
+
 ## [2.43.2] - 2026-12-18
 
 A review of the day's releases, run against their code and the logs of 18/12/2026.
@@ -2717,7 +2790,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...HEAD
+[2.44.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...v2.44.0
 [2.43.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...v2.43.2
 [2.43.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...v2.43.1
 [2.43.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.42.6...v2.43.0

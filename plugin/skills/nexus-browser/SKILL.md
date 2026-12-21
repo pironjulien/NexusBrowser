@@ -26,6 +26,8 @@ Do not create a question card just to report progress.
   (the tab the user is looking at keeps the foreground): find them with `browser_list_tabs()`, which shows each tab's owner and state; `browser_active_tab()` reads the user's active tab.
   Only your own tabs (opened or adopted) show their full title and URL; the user's and other agents' tabs show their
   origin only (`redacted: true`), enough to designate one by id for `browser_adopt_tab`.
+- On the shared HTTP service, conversations of the same agent can share one identity: use and close only the `tab_id`
+  values this conversation opened.
 - After a server restart, your old tabs show as `orphan`: `browser_adopt_tab(tab_id)` takes them back.
 - Close your tabs at the end (`browser_close_tab`). Allowed URLs: http, https, data:, about:blank.
 
@@ -50,7 +52,7 @@ Do not create a question card just to report progress.
 - A mark whose element the page re-rendered is retargeted to the only element with the same role and name
   (`recovered_mark` in the answer); otherwise the gesture fails with nothing sent.
 - A failed call carries `retry_safe`: `outcome="not_done"` means nothing reached the page (fix and resend);
-  `"partial"`: a batch stopped after earlier steps ran (resend only the remaining steps).
+  `"partial"`: a batch stopped after earlier steps ran, or at its 50 s limit (its `note` says where to continue).
 - A CSS `selector` that matches nothing (`browser_click`, `browser_fill`, `browser_upload`...) answers
   `did_you_mean`: visible elements carrying the same value in id, name, aria-label, formcontrolname, placeholder or
   label, each as a selector matching it alone (`textarea[name=releaseNotes]` -> `["textarea#releaseNotes"]`). Resend
@@ -84,7 +86,8 @@ Do not create a question card just to report progress.
 - A change that must reach the site's server (Gmail: delete, archive, star; any web app): a click or key after which
   the page still holds it unsaved answers `unsaved` (the page's own warning). Gmail holds such a change from 3 s to
   over a minute in a background tab, and a reload or close loses it. Wait with `browser_wait_for(saved=True)` before
-  saying it is done, reloading or closing the tab, then check the result after a reload. Gmail can stop reporting
+  saying it is done, reloading or closing the tab, then check the result after a reload. `saved: null` means no write to
+  the server was seen: never report it as saved, check on the server. Gmail can stop reporting
   the change without sending it (until the next action): `saved=True` then ends in an error; an action in the page
   (its refresh button) sends it. For bulk mail work, a mail connector or API writes at once and is the better tool.
 - Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
@@ -132,8 +135,9 @@ what no tool does (computing over page data, calling a page API); for everyday n
   (`handoff`: `type`, `message`); `browser_check_handoff(tab_id)` runs the same check at any time. Such a page is the
   user's to pass: tell them, wait, then check again. Never try to solve it or get around it (no clicking through, no
   retry loop, no other route to the same page).
-- Outward gestures (a click, Enter or WebMCP call whose trigger says send, pay, order, publish, call, transfer...,
-  or a form or WebMCP submission such as "Submit" that carries entered data) are
+- Outward gestures (a click, Enter, Alt+letter, accepted dialog or WebMCP call whose trigger says send, pay, order,
+  publish, call, transfer..., a form or WebMCP submission such as "Submit", "Comment", "Share" or "Forward" that carries entered
+  data, or Enter in a filled composer whose send button has no readable name) are
   refused with an exact-action summary and a one-time token. Present the summary concisely. If the user's explicit
   end-to-end instruction or approval in this conversation already covers the same operation, resend with
   `confirm=true` and the current `accord="<token>"` without asking again; otherwise ask once for that exact operation.
@@ -156,7 +160,7 @@ The user's emergency stop (`~/.nexus/stop`, written by Ctrl+Alt+Shift+Esc when N
 
 ## Not installed yet?
 When the tools do not answer at all, the NexusBrowser daemon is not installed or not running; without the
-extension, every call answers with an error giving the one-time install (Windows, Chrome 116+). The user installs it
+extension, every call answers with an error giving the one-time install (Windows, Chrome 125+). The user installs it
 with the NexusSystem app, or downloads the get.ps1 file of NexusBrowser's latest release, checks its SHA-256 and
 runs it with -File, then adds the extension to Chrome (Chrome Web Store page, or `chrome://extensions` while the
 store serves an older version) as the installer shows (https://github.com/pironjulien/NexusBrowser#-quick-start).

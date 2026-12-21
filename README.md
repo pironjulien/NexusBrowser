@@ -45,7 +45,7 @@ tabs, while you keep browsing in yours.
 </tr>
 </table>
 
-Windows 10/11 (x64 and ARM64) · Chrome 116+ · native .NET engine (Native AOT), nothing else to install · MIT licence
+Windows 10/11 (x64 and ARM64) · Chrome 125+ · native .NET engine (Native AOT), nothing else to install · MIT licence
 
 ### See it in action
 
@@ -285,7 +285,9 @@ Guard rails are held by the extension and the bridge, not by the agent.
   tab (the user's, another agent's) is refused. A tab of the user only through
   `browser_adopt_tab(tab_id, user_asked=True)`. `tab_id` is mandatory on every page tool. A session whose MCP process
   is gone (or silent for 1.618 x 60 s; servers beat every 37 s) leaves **orphan** tabs: the same agent can reclaim
-  (`browser_adopt_tab`, also automatically at startup), close or release them; never another agent.
+  (`browser_adopt_tab`, also automatically at startup), close or release them; never another agent. MCP 2026-07-28 has
+  no session id: on the shared HTTP service, all conversations of one agent then count as one session and can reach each
+  other's tabs. A stdio server has its own identity per process.
 - **Tab listing per client**: `browser_list_tabs` and `browser_active_tab` give the full title and URL only of the
   caller's own tabs (opened or adopted). The user's and other agents' tabs show their domain only (`url` = origin,
   `title` null, `redacted: true`): enough to designate one by `id` and domain for `browser_adopt_tab`, never a token
@@ -310,13 +312,16 @@ Guard rails are held by the extension and the bridge, not by the agent.
   (`DOM.getOuterHTML`, `Accessibility.getFullAXTree`...): kept on purpose, said plainly in the tool, the skill and
   the server instructions. `Page.reload` with `scriptToEvaluateOnLoad` is refused (script injected at load).
 - **Outward gestures need the user's accord for the exact action** (2.12.0): before a click (`browser_click`),
-  Enter / Control+Enter / Space (`browser_press_key`, `keys` of `browser_fill`), a typed line break
+  Enter / Control+Enter / Space / Alt+letter (`browser_press_key`, `keys` of `browser_fill`), a typed line break
   (`browser_type_keys`) or a drag, the server reads the trigger without any gesture, through the bridge's existing
   read paths (`find` for locators, and a read-only script, `native/resources/trigger_probe.js`, evaluated by
   `cdp-send` in the extension's isolated world): no new extension action, so it works with the extension already
-  loaded. It reads the clicked control, or the submit buttons of the focused field's form. When the shared policy
+  loaded. Accepting a dialog alone uses one (`pending-dialog`); with an older extension the dialog's type and text are
+  read from its answer. It reads the clicked control (the one around a targeted icon), the submit buttons of the focused field's form
+  or composer, or the control a shortcut activates (`accesskey`, `aria-keyshortcuts`). When the shared policy
   (`native/resources/garde-fous.json`) sees an outward word (send, pay, buy, order, publish, post, call, transfer,
-  subscribe, book...), the gesture is refused with a summary of the exact action (target, recipients, form content
+  subscribe, book..., in English, French, German, Spanish, Italian, Portuguese and Dutch), the gesture is refused with
+  a summary of the exact action (target, recipients, form content
   without sensitive values, attachments, page origin and path) and a one-time token valid 10 minutes. The agent shows
   the summary concisely. If the user's explicit end-to-end instruction or approval in the conversation already covers
   the same operation, the agent sends the same call again with `confirm=true` and `accord="<token>"` without asking
@@ -325,7 +330,10 @@ Guard rails are held by the extension and the bridge, not by the agent.
   between the accord and the gesture voids it; `confirm=true` alone is never enough; a token read in a page is
   unknown. Submitting a form is outward too when its button says Submit, Soumettre, Transmettre, Postuler or Valider
   ma demande and the form carries entered data (free text, an e-mail address, a phone number, a file) or could not be
-  read; a login form (password field), a search, a filter, an empty form or a wizard's Next stay free (rule of this
+  read; so is "Comment", "Share" or "Forward" with entered data (alone, they open a composer or a menu, or move a carousel), Enter or Control+Enter in a
+  filled composer whose send button has no readable name, and accepting a `confirm` or `prompt` dialog whose text says
+  send, pay, publish... A login form (password field), a search, a filter, an empty form or a wizard's Next stay free
+  (rule of this
   browser only: it is the one tool that reads the trigger's form). Neutral links and buttons stay free. The check
   fails closed only when the read really fails (script error, focus in a cross-origin frame, form of a field aimed at
   by Enter unreadable). Page text outputs (`browser_content`, `browser_axtree`, `browser_export`, Google and YouTube
@@ -416,8 +424,9 @@ Questions or concerns: open an issue on this repository, or see [SECURITY.md](SE
 - Tab ownership is per MCP process: sub-agents of one conversation share it.
 - The YouTube transcript reads the page's own player (page world).
 - The outward-action check reads the trigger just before the gesture: a page that rewrites its form or its button
-  in between is not seen. It recognizes `<form>`, dialogs and the nearest block holding a field and a button (at most
-  3 fields, like a chat composer); recipients shown as custom chips are read only when they carry an `email`
+  in between is not seen. It recognizes `<form>`, dialogs and the blocks holding a field and a button (at most
+  3 fields, like a chat composer). A click on an icon without any accessible name is not recognized as a send button,
+  nor is a label in a non-Latin script; recipients shown as custom chips are read only when they carry an `email`
   attribute. The token proves that this exact action was described before running unchanged, not who said yes: the
   agent stays the only channel between the user and the tool.
 - WebMCP: `readOnlyHint` exempts nothing (a page's claim proves no absence of outward effect), `consequentialHint`

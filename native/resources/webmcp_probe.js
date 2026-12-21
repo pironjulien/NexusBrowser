@@ -19,8 +19,11 @@ async function webmcpProbe(spec) {
     };
     const declarative = (tool) => {
         // Outil déclaratif : un formulaire <form toolname> de son document ; son envoi est le geste réel.
+        // Fenêtre de l'outil : tool.source depuis Chrome 160, tool.window avant. Illisible alors que l'origine est celle de
+        // la page : dit tel quel (le serveur demande l'accord) ; un cadre d'une autre origine l'est toujours.
         let doc;
-        try { doc = tool.window.document; } catch (_) { return null; }
+        try { doc = (tool.source ?? tool.window).document; } catch (_) { /* cadre d'une autre origine, ou fenêtre absente */ }
+        if (!doc) return !tool.origin || tool.origin === new URL(location.href).origin ? { unreadable: true } : null;
         const form = [...doc.querySelectorAll("form[toolname]")].find(f => f.getAttribute("toolname") === tool.name);
         if (!form) return null;
         const submits = [...form.querySelectorAll("button, input[type=submit], input[type=image]")]
@@ -30,8 +33,9 @@ async function webmcpProbe(spec) {
         return { submits, action, method: (form.method || "get").toLowerCase(), autosubmit: form.hasAttribute("toolautosubmit") };
     };
     const frame = (tool) => {
-        if (tool.window === window) return "top";
-        try { return tool.window.location.href; } catch (_) { return "frame"; }
+        const source = tool.source ?? tool.window;
+        if (source === window) return "top";
+        try { return source.location.href; } catch (_) { return "frame"; }
     };
     const describe = (tool) => ({
         name: String(tool.name || ""),
