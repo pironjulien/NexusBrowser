@@ -2024,11 +2024,11 @@ public sealed partial class McpServer : IDisposable
                     labels.AddRange(Strings(data["alsoLabels"]).Select(l => Read(l)));
                     // The inner element really aimed at: "Send" in a row named "Bob Martin".
                     if (pressed is not null && GetString(pressed, "own") is { Length: > 0 } inner)
-                        labels.Add((inner, ActsAs(pressed) is ("choice" or "pick") and var picks ? picks : "area", Read(label, pressed).Consent));
+                        labels.Add((inner, ActsAs(pressed) is ("radio" or "choice" or "pick") and var picks ? picks : "area", Read(label, pressed).Consent));
                 }
                 bool typing = composer is not null && typed.Trim().Length > 0;
                 string? outward = labels.FirstOrDefault(l => GardeFous.OutwardWord(l.Text, GetString(data, "tabTitle"), l.Kind, l.Consent).Length > 0 ||
-                    (l.Kind is not ("choice" or "pick") || !GardeFous.IsComposerWord(l.Text) && !GardeFous.Plain(l.Text).Contains(' ')) && GardeFous.FormSubmission(l.Text, data, typing).Length > 0).Text;
+                    (l.Kind is not ("radio" or "choice" or "pick") || !GardeFous.IsComposerWord(l.Text) && !GardeFous.Plain(l.Text).Contains(' ')) && GardeFous.FormSubmission(l.Text, data, typing).Length > 0).Text;
                 // "Yes" in a dialog drawn by the page is judged on its question, as a native confirm() is.
                 outward ??= ActivatedControls(data, gestures).Select(ApprovedQuestion).FirstOrDefault(q => q is not null);
                 // A filled composer whose send button has no name, or cannot be told: Enter there may send the message.
@@ -2058,10 +2058,10 @@ public sealed partial class McpServer : IDisposable
         return null;
     }
 
-    /// <summary>What a control is for the outward check (GardeFous.OutwardWord): "choice", "pick", "pressed", "link", "area" or
+    /// <summary>What a control is for the outward check (GardeFous.OutwardWord): "radio", "choice", "pick", "pressed", "link", "area" or
     /// "setting" as the page read it, else "button".</summary>
     private static string ActsAs(JsonObject control) =>
-        new[] { "choice", "pick" }.FirstOrDefault(k => GetBool(control, k, false)) ?? (GetBool(control, "unread", false) ? "button"
+        new[] { "radio", "choice", "pick" }.FirstOrDefault(k => GetBool(control, k, false)) ?? (GetBool(control, "unread", false) ? "button"
             : GetString(control, "kind") is "link" or "area" or "setting" ? GetString(control, "kind")! : GetBool(control, "pressed", false) ? "pressed" : "button");
 
     /// <summary>The dialogs whose question a control answers: its own, then those around it unless they have answers of their own
@@ -2316,7 +2316,7 @@ public sealed partial class McpServer : IDisposable
                 string around = clickable ? role : GetString(candidate["around"] as JsonObject ?? [], "role") ?? "";
                 string kind = around is "link" ? "link" : around is "tab" or "option" or "switch" or "treeitem" or "checkbox" or "radio" or "menuitemcheckbox" or "menuitemradio" || tag == "summary" ? "setting" : "button";
                 data["controls"] = new JsonArray(Strings(data["alsoLabels"]).Prepend(GetString(data, "label") ?? "").Where(l => l.Length > 0)
-                    .Select(l => (JsonNode)new JsonObject { ["name"] = l, ["kind"] = kind, ["unread"] = true, ["choice"] = around is "checkbox" or "radio" or "menuitemcheckbox" or "menuitemradio", ["pick"] = around is "option" or "switch" }).ToArray());
+                    .Select(l => (JsonNode)new JsonObject { ["name"] = l, ["kind"] = kind, ["unread"] = true, ["choice"] = around is "checkbox" or "radio" or "menuitemcheckbox" or "menuitemradio", ["radio"] = around is "radio" or "menuitemradio", ["pick"] = around is "option" or "switch" }).ToArray());
             }
             if (!data.ContainsKey("checked")) data["checked"] = candidate["checked"]?.DeepClone();
             data["tabUrl"] = page["tabUrl"]?.DeepClone(); data["tabTitle"] = page["tabTitle"]?.DeepClone();

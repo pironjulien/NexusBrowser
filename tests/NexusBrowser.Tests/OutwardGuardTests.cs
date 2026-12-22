@@ -688,6 +688,12 @@ public sealed class OutwardGuardTests
                 "Are you sure you want to proceed with this transfer?");
             await All(false, Asks, yes, "Transfer history", "Reservations", "You will make a profile.", "Vous allez faire une pause.", "Confirmez-vous votre adresse ?", "Confirmez-vous votre âge ?",
                 "Free delivery over $50 / Spend $12 more to get free delivery.", "Get $10 off your first order.", "Dépensez encore 12 € pour en profiter.");
+            await All(true, Asks, yes, "You are about to make a bank transfer of $500 to Marie Martin.", "You are about to make a wire transfer of $500.", "You are about to make a donation of $50.", "You are about to make a one-time payment of $49.99.",
+                "You are about to place an order for $120.", "You are about to submit your order.", "You are about to complete your order.", "Vous allez effectuer un transfert de 500 €.", "Vous allez effectuer un don de 50 €.",
+                "Vous allez effectuer une commande de 120 €.", "Vous allez valider votre commande.", "Vous vous apprêtez à effectuer un virement de 500 €.", "Un virement de 500 € va être effectué vers Marie Martin.", "Un montant de 49,99 € sera débité de votre carte.");
+            await All(false, Asks, yes, "You are about to complete payment setup.", "You are about to make a payment method default.", "You are about to complete your profile.", "Vous allez valider votre adresse.", "Your order will be delivered on Monday.",
+                "Votre commande sera livrée lundi.", "Cancel your order? / Your refund of $20.00 will be sent to your card within 5 days.", "Annuler la commande ? / Votre remboursement de 20 € sera effectué sous 5 jours.",
+                "Changer d'adresse / Votre commande de 120 € sera envoyée à cette adresse.", "Email receipt / A receipt for $49 will be sent to bob@example.com.", "Your subscription will be available for $5 less.");
             // A top-up is no offer.
             await All(true, Asks, yes, "Add $25 more to your wallet / Visa ending 1234", "Add $50 more to your balance", "Add $100 or more to your wallet");
         }
@@ -899,6 +905,16 @@ public sealed class OutwardGuardTests
         string[] commands = ["Video call", "Voice call", "Start a video call", "Join call", "Book and pay", "Order and pay", "Agree and pay", "Accepter et payer", "Approve payment", "Programmer le virement", "Sign and send", "Schedule send", "Update and publish"];
         foreach (string kind in new[] { "button", "area" }) await Judged(true, kind, commands);
         await Judged(false, "area", "Video calls", "Call history", "Payment schedule", "Conference call notes", "Book and author");
+    }
+
+    [Fact]
+    public async Task ARadioButtonOnlyChoosesUnlessItPublishes()
+    {
+        await All(false, l => Held(l, "setting", choice: true, flag: "radio"), "radio", "Buy 2 get 1 free $59.98", "Buy 2, save 10% $53.98", "Buy new: $15.99", "Subscribe: $17.99 every month", "Pay monthly $9.99", "Payer mensuellement 9,99 €",
+            "Pay $120 now", "Pay part now, part later", "Donate $25", "Book now, pay at the hotel", "Réserver maintenant, payer sur place", "Pay now");
+        await All(true, l => Held(l, "setting", choice: true, flag: "radio"), "radio", "Make public", "Publish now", "Publier maintenant", "Rendre public", "发布");
+        const string box = """{"success":true,"clickable":true,"label":"Make public Anyone with the link can view.","checked":false,"controls":[{"name":"Make public Anyone with the link can view.","own":"Make public","kind":"setting","choice":true}]}""";
+        Assert.True((await RunAsync("browser_check", """{"tab_id":7,"selector":"#t","checked":true}""", box)).Asked);
     }
 
     [Fact]

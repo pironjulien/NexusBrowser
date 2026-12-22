@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.45.3] - 2026-12-22
+
+### Security
+- "Confirm" in a dialog drawn by the page asks for the accord on more announcements of a transfer, a donation or an order
+  ("You are about to make a bank transfer of $500", "You are about to submit your order", "Un virement de 500 € va être
+  effectué").
+- A box whose label also holds a line of help ("Make public", then "Anyone with the link can view.") is judged on the
+  first line too.
+
+### Fixed
+- A radio button only chooses: it asks only when it publishes. Since 2.45.2, "Buy 2, save 10% $53.98", "Pay monthly
+  $9.99" or "Donate $25" asked, and `browser_fill_form` refused the whole form. The button of the form is checked.
+
 ## [2.45.2] - 2026-12-22
 
 ### Security
@@ -2861,7 +2874,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.3...HEAD
+[2.45.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...v2.45.3
 [2.45.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...v2.45.2
 [2.45.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...v2.45.1
 [2.45.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...v2.45.0

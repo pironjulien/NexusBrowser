@@ -183,6 +183,7 @@ function triggerProbe(spec) {
         return ["checkbox", "radio", "menuitemcheckbox", "menuitemradio"].includes(role)
             || (!role && tag(box) === "INPUT" && ["checkbox", "radio"].includes(typeOf(box)));
     };
+    const isRadio = (n) => { const box = boxOf(n), role = roleOf(box); return ["radio", "menuitemradio"].includes(role) || (!role && typeOf(box) === "radio"); };
     const isPick = (n) => ["option", "switch"].includes(roleOf(boxOf(n)));
     const POPUPS = ["true", "menu", "listbox", "tree", "grid"];
     const checkedOf = (n) => {
@@ -209,6 +210,23 @@ function triggerProbe(spec) {
     const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DEL", "DFN", "EM", "FONT", "I", "INS", "KBD", "MARK", "Q", "S", "SAMP",
         "SLOT", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR", "WBR"]);
     const SKIP_ROLES = new Set(["grid", "listbox", "menu", "menubar", "row", "table", "tablist", "tree", "treegrid"]);
+    const firstLine = (root) => {
+        let text = "", done = false;
+        const walk = (n) => {
+            for (const k of Array.from(n.childNodes || [])) {
+                if (done) return;
+                if (k.nodeType === 3) { text += k.data !== undefined ? k.data : k.textContent; continue; }
+                if (k.nodeType !== 1 || hidden(k)) continue;
+                const style = styleOf(k);
+                const block = !INLINE.has(tag(k)) || (style && /^(block|flex|grid|table|list-item)/.test(style.display || ""));
+                if (block && clip(text)) { done = true; return; }
+                walk(k);
+                if (block && clip(text)) done = true;
+            }
+        };
+        if (root) walk(root);
+        return clip(text, 160);
+    };
     // Un texte trop long garde son début et sa fin (« ... cette action est irréversible »).
     const bounded = (v) => { const t = clip(v, 1e6); return t.length > 500 ? t.slice(0, 300) + " … " + t.slice(-200) : t; };
     // Un tableau de données a un en-tête ou plus de 3 lignes ; les autres sont de la mise en page, où tient parfois la question.
@@ -283,7 +301,7 @@ function triggerProbe(spec) {
         const [dialog, ...outer] = dialogsOf(n);
         return dialog ? { dialog, ...(outer.length ? { outer } : {}) } : {};
     };
-    const controlOf = (n) => ({ name: nameOf(n), kind: kindOf(n), ...(isChoice(n) ? { choice: true } : isPick(n) ? { pick: true } : {}),
+    const controlOf = (n) => ({ name: nameOf(n), kind: kindOf(n), ...(isChoice(n) ? { choice: true, ...(isRadio(n) ? { radio: true } : {}) } : isPick(n) ? { pick: true } : {}),
         ...(attr(n, "aria-pressed") !== null ? { pressed: true } : {}), ...around(n) });
     // Sans élément actif : toutes les boîtes ouvertes, dont un écouteur de la page peut recevoir Entrée (la plus récente dans enter).
     const openDialog = () => {
@@ -407,6 +425,11 @@ function triggerProbe(spec) {
     // L'élément visé dans une ligne, un lien ou une option porte parfois son propre nom (« Envoyer » dans « Bob Martin »).
     if (anchor === clickable) for (let n = el; n && n !== clickable && !controls[0].own; n = parentOf(n)) {
         const own = nameOf(n);
+        if (own && own !== controls[0].name) controls[0].own = own;
+    }
+    // « Rendre public » puis une ligne d'aide dans le même libellé : la première ligne dit ce que fait la case.
+    if (anchor === clickable && controls[0].choice && !controls[0].own) {
+        const own = firstLine(tag(boxOf(anchor)) === "INPUT" && boxOf(anchor).labels ? Array.from(boxOf(anchor).labels)[0] : null);
         if (own && own !== controls[0].name) controls[0].own = own;
     }
     const fieldsIn = (root) => descendants(root).filter(n => isField(n) && !(n.isContentEditable && parentOf(n) && parentOf(n).isContentEditable));

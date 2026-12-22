@@ -7950,6 +7950,14 @@ test('sonde : une case ou un bouton radio porte le nom de son libellé, jamais s
     assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(name), ['Make public', 'Publish now', 'Publier maintenant', 'Rendre public', 'Envoyer']);
 });
 
+test('sonde : un bouton radio est dit tel, et la première ligne d\'un libellé avec une aide est lue à part', () => {
+    const dom = richDom((h) => [h('label', {}, h('input', {id: 'a', type: 'checkbox'}), h('div', {}, 'Make public'), h('div', {}, 'Anyone with the link can view.')),
+        h('label', {}, h('input', {id: 'b', type: 'radio'}), 'Pay ', h('b', {'data-hidden': ''}, 'x'), h('p', {}, 'Monthly')),
+        h('input', {id: 'c', type: 'checkbox'}), h('label', {for: 'c'}, 'Remember me'), h('div', {id: 'd', role: 'radio', 'aria-label': 'Large'})]);
+    const read = (id) => { const c = triggerProbeOf(dom)({selector: '#' + id}).controls[0]; return [c.choice, c.radio, c.own]; };
+    assert.deepEqual(['a', 'b', 'c', 'd'].map(read), [[true, undefined, 'Make public'], [true, true, 'Pay'], [true, undefined, undefined], [true, true, undefined]]);
+});
+
 test('sonde : un lien sans adresse, ou qui appelle ou soumet, agit comme un bouton ; une case et son libellé sont un choix, avec leur état', () => {
     const dom = richDom((h) => [h('a', {id: 'open', href: '/dp/1'}, 'Casque 299 €'), h('a', {id: 'hash', href: '#'}, 'Pay'), h('a', {id: 'js', href: 'javascript:pay()'}, 'Pay'), h('a', {id: 'none', 'data-pointer': ''}, h('span', {id: 'in'}, 'Pay')),
         h('a', {id: 'role', role: 'button', href: '/pay'}, 'Pay'), h('a', {id: 'post', href: '/pay', 'data-method': 'post'}, 'Pay'), h('a', {id: 'tel', href: 'tel:+33123456789'}, 'Call us'), h('a', {id: 'get', href: '/a', 'data-method': 'get'}, 'A'),

@@ -389,7 +389,7 @@ public static class GardeFous
     /// when it could not be read) the word is enough; a "link", a clickable row ("area") or a "setting" (menu, tab, unfolding
     /// button) carries titles, so its label must be a command ("Buy now", "Send invoice"); an option or a switch ("pick") also
     /// says how to pay or what to receive ("Pay with PayPal"); a box or a radio button ("choice") only chooses, unless it
-    /// publishes or orders at once ("Make public", "Pay now"); a "pressed" button (aria-pressed) picks a tile. consent: the
+    /// publishes or orders at once ("Make public", "Pay now"), and a "radio" button only when it publishes: the button of the form orders; a "pressed" button (aria-pressed) picks a tile. consent: the
     /// control is in a cookie dialog, where "OK" pays nothing whatever the page's title. Outside controls: a "sentence" of a
     /// dialog, or a "word" taken out of a longer text.</summary>
     public static string OutwardWord(string? label, string? title = "", string kind = "button", bool consent = false)
@@ -397,6 +397,7 @@ public static class GardeFous
         string flat = Plain(label), script = ScriptLabel(label);
         var rules = Policy.Outward;
         string word;
+        if (kind == "radio") return Publishes.IsMatch(flat + " " + script) ? OutwardWord(label, title, "choice", consent) : "";
         if (kind is "choice" or "pick" && OnlyPicks.IsMatch(flat + " " + script)) return "";
         if (kind is "link" or "area" or "setting" or "pick" or "choice")
         {
@@ -468,6 +469,7 @@ public static class GardeFous
     private static readonly Regex OnlyPicks = new(@"^(book|reserve|buy|reserver|acheter) (now |maintenant )?(pay later|payer plus tard)( |$)|^(subscribe (and )?save|s abonner et economiser)\b|^(pay|payer) ((the|la|le|un|une|a) )?(in full|full|total|totalite|deposit|acompte|solde|minimum|en une fois)\b|\b(pay|payment|payer|paiement|pagar|pago|pagare|bezahlen|zahlen|betalen|betaal|checkout)( \w+){0,2} (by|with|via|par|avec|con|com|met|mit|en \d+)( |$)|" +
         @"^(pay|payer|payment|paiement) (later|plus tard|in \d+|(in|on|at|sur|a|en) (the |la |le )?(store|person|delivery|pickup|place|livraison|retrait|magasin|caisse))( |$)|^(send|envoyer|envoi) (by|with|via|par|avec) |" +
         @"\b(subscribe|abonner) (to|a|au|aux) |\b(send|envoyez|envoyer) (me|moi) |(微信|支付宝|支付寶|银联|銀聯|余额|餘額|カード|카드) ?(支付|付款|払い|決済|결제)|оплат\w* (картой|при)", RegexOptions.Compiled);
+    private static readonly Regex Publishes = new(@"\b(publi(er|ez|sh|car|ceren)|public|pubblica(re)?|veroffentlichen|opublikuj|yayinla|post(er|ez)?)\b|发布|發佈|發布|发表|發表|опубл|公開|投稿|게시|نشر", RegexOptions.Compiled);
     // A box that acts by itself: it publishes, or orders at once.
     private static readonly Regex AtOnce = new(@"\b(publi(er|ez|sh|car|ceren)|public|pubblica(re)?|veroffentlichen|opublikuj|yayinla|post(er|ez)?|now|maintenant|jetzt|ahora|agora|ora|adesso|nu)\b|发布|發佈|發布|发表|發表|опубл|公開|投稿|게시|نشر|立即|今すぐ", RegexOptions.Compiled);
     // What a whole command may put before its verb and after it; anything else makes a title ("How to buy a car", "Purchase history").
@@ -541,7 +543,7 @@ public static class GardeFous
     private static readonly Regex GoesElsewhere = new(@"^(continue|continuer|poursuivre|next|suivant) (?!(and|et|to (pay|order|send|publish)|anyway|quand meme|now|maintenant)\b)", RegexOptions.Compiled);
     // On a title, a step or a close: "Next" in "Buy tickets" chooses a date.
     private static readonly Regex Steps = new(@"^(next|done|apply|continue|finish|suivant|continuer|poursuivre|appliquer|termine|weiter|fortfahren|continuar|continua|doorgaan|dalej|kontynuuj|devam)\b", RegexOptions.Compiled);
-    private static readonly Regex Announces = new(@"^((vous allez|vous etes sur le point|tu vas|(you are|you re) about to|you will|(this|it) will|(ceci|cela|cette action) va|your (card|account) will)\b)( (also|now|then|immediately|immediatement|maintenant|be|have to|need to|de|d))* ?", RegexOptions.Compiled);
+    private static readonly Regex Announces = new(@"^((vous allez|vous etes sur le point|vous vous appretez|tu vas|(you are|you re) about to|you will|(this|it) will|(ceci|cela|cette action) va|your (card|account) will)\b)( (also|now|then|immediately|immediatement|maintenant|be|have to|need to|de|d|a))* ?", RegexOptions.Compiled);
     // "You will pay in euros", "Vous allez payer moins cher": nothing is acted on.
     private static readonly Regex NoObject = new(@"^ (in|on|by|with|via|en|par|avec|sur|dans|only|less|more|again|when|if|once|plus|moins|seulement)\b", RegexOptions.Compiled);
     // "You will not be able to cancel this payment": said before it is made.
@@ -549,14 +551,19 @@ public static class GardeFous
     private static readonly Regex TakesMoney = new(@"\b(charged|debit\w*|preleve\w*|billed|costs?|coute\w*)\b", RegexOptions.Compiled);
 
     // "Vous allez effectuer un virement", "You are about to make a payment": the noun after a verb that only carries it.
-    private static readonly Regex MakesIt = new(@"^(effectuer|faire|realiser|proceder|make|complete|submit|initiate) ((a|an|au|un|une|the|your|le|la|l|votre|ce|this) )?(virement|paiement|achat|payment|transfer|purchase|booking|reservation)\b", RegexOptions.Compiled);
+    private static readonly Regex MakesIt = new(@"^(effectuer|faire|realiser|proceder|passer|valider|confirmer|finaliser|make|place|complete|submit|initiate|confirm|finali[sz]e) ((a|an|au|un|une|the|your|le|la|l|votre|ce|cette|this) )?(\w+ ){0,2}?" +
+        @"(virement|paiement|achat|transfert|don|commande|payment|transfer|purchase|booking|reservation|donation|order)\b(?! (method|setup|settings|history|profile|form|page|default|de fichiers?))", RegexOptions.Compiled);
+    // "Un virement de 500 € va être effectué", "Your card will be charged $49": it says it is done by itself, with its amount. A refund, a receipt or a delivery takes nothing.
+    private static readonly Regex WillBeDone = new(@"^(un|une|le|la|votre|vos|a|an|the|your) (?!(\w+ )?(remboursement|refund|recu|receipt|facture|invoice|commande|order|colis|parcel)\b)(\w+ ){1,8}(va etre|vont etre|sera|seront|will be) (effectue|debite|preleve|vire|transfere|envoye|transferred|charged|debited|sent|paid|made|placed)", RegexOptions.Compiled);
     // "Spend $12 more to get free delivery", "Get $10 off": an offer, not an order.
     private static readonly Regex Offers = new(@"^(get|spend|add|depens(er|ez)|ajout(er|ez)|obten(ir|ez))\b.* (off|(more|encore) (for|to (get|unlock|qualify|reach)|pour)|de reduction|for each|to get|pour en profiter)\b", RegexOptions.Compiled);
 
     /// <summary>"Vous allez virer 500 €", "You are about to publish this page": the outward verb right after the announcement.</summary>
     private static bool AnnouncesIt(string flat)
     {
-        if (flat.Length > 200 || Announces.Match(flat) is not { Success: true } start) return false;
+        if (flat.Length > 200) return false;
+        if (WillBeDone.IsMatch(flat) && AnyAmount.IsMatch(flat)) return true;
+        if (Announces.Match(flat) is not { Success: true } start) return false;
         string rest = flat[start.Length..];
         bool amount = AnyAmount.IsMatch(rest);
         if (amount && TakesMoney.IsMatch(rest) || MakesIt.IsMatch(rest)) return true;
@@ -583,7 +590,7 @@ public static class GardeFous
             string asked = WithoutAsides(sentence), flat = Plain(asked), word = DialogWord(asked);
             bool question = IsQuestion(sentence);
             if (word.Length == 0 || SaysDelete(word) || question && (AsksWhich.IsMatch(flat) || Policy.Deletion.OpenQuestion.In(flat, Script(sentence)))) continue;
-            if (word == AnyAmount.Match(word).Value && !AmountVerb.IsMatch(flat) && !AmountCharged.IsMatch(flat)) continue; // it only quotes a price
+            if (word == AnyAmount.Match(word).Value && !AmountVerb.IsMatch(flat) && !AmountCharged.IsMatch(flat) && !AnnouncesIt(flat)) continue; // it only quotes a price
             if (answers > 1 && NoWayBack.IsMatch(flat)) return sentence;
             if (PageNoun.IsMatch(word) && !MadeNoun.IsMatch(flat) && !AnyAmount.IsMatch(flat) && !AnnouncesIt(flat)) continue;
             if (question || answers > 1 && !Acknowledges(pressed) && AnnouncesIt(flat) ||
