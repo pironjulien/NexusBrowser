@@ -59,12 +59,12 @@ jobs:
       - name: AI clients a user may have (Claude Code and Codex CLIs, Antigravity and Claude Desktop folders)
         shell: pwsh
         run: |
-          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.310 @openai/codex@0.164.0
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347 @openai/codex@0.177.4
           New-Item -ItemType Directory -Force "$HOME\.gemini\antigravity", "$env:APPDATA\Claude", "$HOME\.codex" | Out-Null
       - name: Chrome for Testing with the extension (the user's "Load unpacked")
         shell: pwsh
         run: |
-          $out = npx --yes @puppeteer/browsers@3.2.6 install chrome@stable --path "$env:RUNNER_TEMP\cft" --format "{{path}}"
+          $out = npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$env:RUNNER_TEMP\cft" --format "{{path}}"
           $chrome = ($out | Select-Object -Last 1).Trim()
           # Chrome for Testing reads its native hosts under its own key: the manifest install.ps1 writes is declared there.
           $manifest = Join-Path $HOME '.nexus\nexus-browser\native-host\com.nexus.browser_auth.json'

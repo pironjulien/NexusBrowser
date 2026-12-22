@@ -246,7 +246,7 @@ the extension before creating the tab. Read tools and idle heartbeats leave a cl
 | [`plugin/`](plugin) | Plugin with the skill (`plugin/skills`) and the Antigravity plugin (`plugin/antigravity`, whose `scripts/start.cmd` runs the installed engine with `--stdio-relay`); `install.ps1` copies the skill into that plugin only |
 | [`tests/`](tests) | Engine tests (xUnit v3, `dotnet test`), extension tests (`node --test`), the clean-Windows install check |
 | [`tsconfig.json`](tsconfig.json), [`types/`](types), [`package.json`](package.json) | Type check of the extension's service worker (`tsc`, Chrome and DevTools Protocol types, versions locked in `package-lock.json`), run by `test.ps1`; development only, nothing ships |
-| [`benchmarks/`](benchmarks/README.md) | Comparative bench against Playwright MCP, Chrome DevTools MCP and agent-browser (`benchmarks/Compare`, C#; method and results in its README) |
+| [`benchmarks/`](benchmarks/README.md) | Comparative bench against Playwright MCP, Chrome DevTools MCP, agent-browser, Playwriter and browser-use (`benchmarks/Compare`, C#; method and results in its README) |
 | [`mcpb/`](mcpb) | Claude Desktop extension (`nexus-browser-win-x64.mcpb`, `nexus-browser-win-arm64.mcpb`, attached to every release: the self-contained engine itself, `--mcp`) |
 | [`gemini-extension.json`](gemini-extension.json) | Gemini CLI extension: `gemini extensions install https://github.com/pironjulien/NexusBrowser` (the shared local daemon, token `NEXUS_MCP_TOKEN`) |
 

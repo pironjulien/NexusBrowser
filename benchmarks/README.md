@@ -6,10 +6,10 @@ person's own tab is disturbed.
 
 | Tool | Version | Started as |
 |---|---|---|
-| [NexusBrowser](https://github.com/pironjulien/NexusBrowser) | 2.40.14 (installed release) | `NexusBrowser.exe --mcp --agent claude`, with its extension and a bridge of the bench's own |
-| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp` 0.0.87 (server 1.66.0-alpha-2026-12-10) | `node cli.js --config <bench config> --output-dir <run> --caps pdf` |
-| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `chrome-devtools-mcp` 1.16.0 | `node chrome-devtools-mcp.js --executablePath <chrome> --userDataDir <run> --usageStatistics=false` |
-| [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs) | `agent-browser` 0.45.0 | `agent-browser.exe mcp --tools all` |
+| [NexusBrowser](https://github.com/pironjulien/NexusBrowser) | 2.43.2 (installed release) | `NexusBrowser.exe --mcp --agent claude`, with its extension and a bridge of the bench's own |
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | `@playwright/mcp` 0.0.88 (server 1.67.0-alpha-2026-12-17) | `node cli.js --config <bench config> --output-dir <run> --caps pdf` |
+| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `chrome-devtools-mcp` 1.17.0 | `node chrome-devtools-mcp.js --executablePath <chrome> --userDataDir <run> --usageStatistics=false` |
+| [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs) | `agent-browser` 0.45.1 | `agent-browser.exe mcp --tools all` |
 | [Playwriter](https://github.com/remorses/playwriter) | `playwriter` 0.16.0 (extension 0.0.181) | `node bin.js` (its MCP server; it starts its relay), with its extension in the bench's Chrome, relay on port 19998 |
 | [browser-use](https://github.com/browser-use/browser-use) | `browser-use` 1.0.12 (browser-harness 0.1.16) | `browser-use --cli-mcp` with `BU_CDP_WS` = the bench's Chrome |
 
@@ -302,7 +302,7 @@ run used Chromium 151.0.7922.34, Playwright's `chromium-1234` download; another 
 competitors pinned:
 
 ```powershell
-npm install --prefix "$env:LOCALAPPDATA\NexusBench\compare" --ignore-scripts @playwright/mcp@0.0.87 chrome-devtools-mcp@1.16.0 agent-browser@0.45.0 playwriter@0.16.0
+npm install --prefix "$env:LOCALAPPDATA\NexusBench\compare" --ignore-scripts @playwright/mcp@0.0.88 chrome-devtools-mcp@1.17.0 agent-browser@0.45.1 playwriter@0.16.0
 uv venv --python 3.12 --managed-python "$HOME\.nexus\bench-tools\browser-use-venv"
 uv pip install --python "$HOME\.nexus\bench-tools\browser-use-venv\Scripts\python.exe" browser-use==1.0.12
 dotnet build benchmarks\Compare -c Release

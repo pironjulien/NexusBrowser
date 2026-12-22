@@ -2366,7 +2366,7 @@ is removed; public tools are unchanged.
 - Popup: the emergency stop line reads "Tout arrêter 2 min : Ctrl+Alt+Maj+Échap". The tab status pill sits left of
   the spinning logo.
 
-## [2.16.1] - 2026-10-20
+## 2.16.1 - 2026-10-20
 
 ### Changed
 - Extension icon: the julienpiron.fr π emblem (the bridge serves the three agents) instead of the Antigravity glyph,
@@ -2396,7 +2396,7 @@ is removed; public tools are unchanged.
   agent. Such a client now gets one identity per agent for the daemon's life, heartbeated like an open session (its
   orphan tabs are taken back after a daemon restart).
 
-## [2.14.0] - 2026-10-20
+## 2.14.0 - 2026-10-20
 
 ### Removed
 - Antigravity side panel chat ("Discussion" view, built on 2026-10-18): it never carried a single message. Removed
@@ -2478,7 +2478,7 @@ is removed; public tools are unchanged.
 - Shared daemon (`--http`): a client that resets its connection no longer makes the Windows Proactor loop log a traceback (`ConnectionResetError` in `_call_connection_lost`); only that error is silenced, every other loop error is still logged.
 - `scripts/registre-reel.ps1`: escape `%` as `%%` in generated `.cmd` batch scripts so arguments like `%1` are not swallowed by `cmd.exe` when setting registry values.
 
-## [2.12.0] - 2026-10-19
+## 2.12.0 - 2026-10-19
 
 ### Added
 - **Outward gestures need the user's accord for the exact action** (trinity agreement of 2026-10-19,
@@ -2745,7 +2745,7 @@ Re-run `install.ps1`, then RELOAD the extension (capability `capture-screencast`
 - Live validation: the 3 retries of `browser_vision_inspect` (`gels_de_capture`) are gone, a single capture is
   expected to succeed.
 
-## [2.8.0] - 2026-10-18
+## 2.8.0 - 2026-10-18
 
 Re-run `install.ps1` (with Antigravity closed), then RELOAD the extension in `chrome://extensions` (capabilities
 `sensitive-field-masking`, `cdp-reload-no-script` and `ax-value-masking` advertised by ping), then open a new
@@ -2802,7 +2802,7 @@ the visual map up to 3 times and counts the hangs. Root cause to be addressed se
 - Real-world validation (`--full-live`): password and card never read (content, HTML, visual map, search, Chrome
   accessibility tree), password entry verified and masked, `Page.reload` with a script refused.
 
-## [2.7.1] - 2026-10-17
+## 2.7.1 - 2026-10-17
 
 Re-run `install.ps1` (with Antigravity closed), then RELOAD the extension in `chrome://extensions`
 (capabilities `orphan-tabs`, `cdp-page-world`, `local-cookie-values`, `body-masking-allowlist` advertised by ping),
@@ -2830,7 +2830,7 @@ then open a new conversation in each agent.
   (`access_token`, `refresh_token`, `id_token`, `token`, `password`, `client_secret`...) always masked.
 - Default CLI identifier `cli` (3 characters) was refused by the bridge (4 minimum): now `cli-local`. Test added.
 
-## [2.7.0] - 2026-10-17
+## 2.7.0 - 2026-10-17
 
 Re-run `install.ps1` (with Antigravity closed), then RELOAD the extension in `chrome://extensions`
 (the real-world validation and `verify.ps1 -Browser` refuse an outdated extension: version and features advertised by
@@ -2892,7 +2892,7 @@ through `scripts\empreinte.ps1`.
   files of the old native host; `verify.ps1` checks they are gone and reports the old "Antigravity Browser Bridge"
   extension if a Chrome profile loads it (preferences read, never modified).
 
-## [2.6.0] - 2026-10-16
+## 2.6.0 - 2026-10-16
 
 Reload the extension (new folder, new identifier) and re-run `install.ps1` on each machine.
 
@@ -2976,11 +2976,89 @@ Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same 
 [2.38.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.37.6...v2.38.0
 [2.37.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.37.5...v2.37.6
 [2.37.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.37.4...v2.37.5
+[2.37.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.37.4
+[2.37.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.37.3
+[2.37.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.37.2
+[2.37.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.37.1
+[2.37.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.37.0
 [2.36.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.36.1...v2.36.2
 [2.36.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.36.0...v2.36.1
 [2.36.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.35.32...v2.36.0
+[2.35.32]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.32
+[2.35.31]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.31
+[2.35.30]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.30
+[2.35.29]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.29
+[2.35.28]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.28
+[2.35.27]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.27
+[2.35.26]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.26
+[2.35.25]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.25
+[2.35.24]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.24
+[2.35.23]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.23
+[2.35.22]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.22
+[2.35.21]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.21
+[2.35.20]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.20
+[2.35.19]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.19
+[2.35.18]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.18
+[2.35.17]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.17
+[2.35.16]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.16
+[2.35.15]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.15
+[2.35.14]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.14
+[2.35.13]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.13
+[2.35.12]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.12
+[2.35.11]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.11
+[2.35.10]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.10
+[2.35.9]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.9
+[2.35.8]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.8
+[2.35.7]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.7
+[2.35.6]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.6
+[2.35.5]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.5
+[2.35.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.4
+[2.35.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.3
+[2.35.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.2
+[2.35.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.1
+[2.35.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.35.0
+[2.34.5]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.5
+[2.34.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.4
+[2.34.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.3
+[2.34.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.2
+[2.34.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.1
+[2.34.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.34.0
+[2.33.18]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.18
+[2.33.17]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.17
+[2.33.16]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.16
+[2.33.15]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.15
+[2.33.14]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.14
+[2.33.13]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.13
+[2.33.12]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.12
 [2.33.11]: https://github.com/pironjulien/NexusBrowser/compare/v2.33.10...v2.33.11
+[2.33.10]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.10
+[2.33.9]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.9
+[2.33.8]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.8
+[2.33.7]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.7
+[2.33.6]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.6
+[2.33.5]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.5
+[2.33.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.4
+[2.33.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.3
+[2.33.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.33.2
 [2.33.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.32.0...v2.33.0
+[2.32.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.32.0
+[2.31.6]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.6
+[2.31.5]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.5
+[2.31.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.4
+[2.31.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.3
+[2.31.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.2
+[2.31.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.1
+[2.31.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.31.0
+[2.30.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.30.0
+[2.29.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.29.0
+[2.28.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.28.1
+[2.28.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.28.0
+[2.27.0]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.27.0
+[2.26.8]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.8
+[2.26.7]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.7
+[2.26.6]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.6
+[2.26.5]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.5
+[2.26.4]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.4
 [2.26.3]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.3
 [2.26.2]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.2
 [2.26.1]: https://github.com/pironjulien/NexusBrowser/releases/tag/v2.26.1

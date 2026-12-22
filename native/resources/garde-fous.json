@@ -1,5 +1,5 @@
 {
-  "_": "Politique unique des garde-fous des outils de pilotage (bureau, navigateur, téléphone). Tout ce qui n'est pas ici est libre. Chaque outil en embarque une copie identique. Motifs : expressions régulières sur un texte sans accents ni casse, ponctuation ramenée à des espaces.",
+  "_": "Politique des garde-fous du navigateur, dérivée de celle de NexusWindows et adaptée aux pages web ; les cas communs sont vérifiés par SharedGuardCasesTests. Tout ce qui n'est pas ici est libre. Motifs : expressions régulières sur un texte sans accents ni casse, ponctuation ramenée à des espaces.",
   "version": 3,
   "blocage_dur": {
     "_": "Jamais lu ni piloté : pas d'auto-élévation, pas de fuite de secrets. Chaque outil applique les catégories listées pour lui dans « agents ».",

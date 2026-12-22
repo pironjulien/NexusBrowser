@@ -4,7 +4,7 @@
 #   Chrome Web Store package of the extension (nexus-browser-extension-<extension version>.zip), the Claude Desktop
 #   extension for each architecture (nexus-browser-win-x64.mcpb, nexus-browser-win-arm64.mcpb, server type binary),
 #   get.ps1 and SHA256SUMS.txt. product-dev-release attests them (Sigstore: `gh attestation verify <file> --repo
-#   pironjulien/NexusBrowser`, or offline with the attached NexusBrowser-X.Y.Z.intoto.jsonl and `--bundle`) and
+#   pironjulien/NexusBrowser --signer-repo pironjulien/NexusSystem`, or offline with the attached NexusBrowser-X.Y.Z.intoto.jsonl and `--bundle`) and
 #   publishes the pre-release vX.Y.Z-dev.N (NexusSystem's development channel, through NEXUS_RELEASE_TAG).
 # - Stable: right after that build when its version is not released yet, or "Run workflow" (promote: a vX.Y.Z-dev.N,
 #   or empty for the newest), product-promote runs: the SAME files

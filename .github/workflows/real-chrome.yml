@@ -42,7 +42,7 @@ jobs:
       - name: Every task, once, in the current stable Chrome
         shell: pwsh
         run: |
-          $out = npx --yes @puppeteer/browsers@3.2.6 install chrome@stable --path "$env:RUNNER_TEMP\cft" --format "{{path}}"
+          $out = npx --yes @puppeteer/browsers@3.3.3 install chrome@stable --path "$env:RUNNER_TEMP\cft" --format "{{path}}"
           $chrome = ($out | Select-Object -Last 1).Trim()
           $build = Join-Path $HOME '.nexus\build\nexus-browser'
           $run = Join-Path $env:RUNNER_TEMP 'bench'
