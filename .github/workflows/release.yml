@@ -11,7 +11,7 @@
 #   become the release "NexusBrowser X.Y.Z" with the CHANGELOG section, then server.json goes to the official MCP
 #   registry (mcpb package: the attached nexus-browser-win-x64.mcpb, its SHA-256), GitHub OIDC, no token.
 #   registry: only re-send a stable release's server.json. get.ps1 installs from releases/latest.
-# The Chrome Web Store is not sent from here: scripts/publish-store.ps1 sends a stable release's extension on request.
+# The Chrome Web Store is not sent from here: the AI runs scripts/publish-store.ps1 after every stable release.
 # Actions and shared workflows pinned by commit SHA; Dependabot (github-actions) keeps them up to date.
 name: Release
 
