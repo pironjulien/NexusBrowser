@@ -22,8 +22,8 @@ pwsh -NoProfile -File scripts/store-package.ps1 -OutDir dist
   unpacked one (`blcgddmjdkobmgakjffjpgiicjlflgjf`): `fjapmaccbgdfneoccclmlpgknbbfkaco`, already in
   `native/resources/bridge_config.json` (`store_id` and `allowed_origins`, a test checks both), so `install.ps1` declares
   the native host for both IDs and the bridge accepts both. The extension is published (`store_public` is `true`):
-  the installer's last step is "Add to Chrome" on the store page, developer mode only while the store serves an older
-  version.
+  the installer's last step is "Add to Chrome" on the store page, whatever version the
+  store serves.
   Keep only one of the two installed in a Chrome profile (both would connect to the same bridge).
 - `store/assets/`: three screenshots 1280x800, the small promo tile 440x280 and the marquee 1400x560 (PNG); the
   128x128 icon is `extension/icons/icon128.png`.

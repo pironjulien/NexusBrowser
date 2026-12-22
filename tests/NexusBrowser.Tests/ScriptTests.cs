@@ -616,6 +616,19 @@ public sealed class ScriptTests : IDisposable
             : [];
     }
 
+    // 22/12/2026: the guide compared versions and sent to "Load unpacked" when the store lagged; Chrome then lost the copy.
+    [Fact]
+    public void TheExtensionGuideAlwaysUsesThePublishedStorePage()
+    {
+        var config = JsonNode.Parse(File.ReadAllText(Repo.File("native", "resources", "bridge_config.json")))!;
+        Assert.True((bool)config["store_public"]!);
+        string guide = File.ReadAllText(Repo.File("scripts", "guide-extension.ps1"));
+        Assert.Single(Regex.Matches(guide, @"\$storeId = "));  // chosen once, by store_public alone
+        Assert.DoesNotContain("updatecheck", guide, StringComparison.Ordinal);
+        foreach (string skill in new[] { Repo.File("plugin", "skills", "nexus-browser", "SKILL.md"), Repo.File("plugin", "antigravity", "skills", "nexus-browser", "SKILL.md") })
+            Assert.Contains($"https://chromewebstore.google.com/detail/{config["store_id"]}", File.ReadAllText(skill), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task StoreZipIsTheExtensionWithoutKey()
     {

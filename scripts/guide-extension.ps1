@@ -1,8 +1,7 @@
 param([int]$WaitSeconds = 300)
-# Guide for the only manual step of the public installation (install.ps1 -Register): loading the extension in Chrome.
-# Chrome installs an extension from outside the Chrome Web Store only by "Load unpacked" (developer mode): the
-# folder is copied to the clipboard, chrome://extensions opened, then the script waits for the extension to join the
-# bridge (WaitSeconds, 0 = no wait). Its name is a contract: NexusSystem's app and get-nexus.ps1 run it by this path.
+# Guide for the only manual step of the public installation (install.ps1 -Register): adding the extension to Chrome.
+# Its Chrome Web Store page is opened ("Add to Chrome"), then the script waits for the extension to join the bridge
+# (WaitSeconds, 0 = no wait). "Load unpacked" (developer mode) only for a build whose extension is not on the store. Its name is a contract: NexusSystem's app and get-nexus.ps1 run it by this path.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'runtime.ps1')
 $extension = Join-Path $repositoryRoot 'extension'
@@ -30,17 +29,9 @@ if ($exe -and (Invoke-Native $exe @('--refresh-extension', '--wait-ready', '3') 
 
 # Published on the Chrome Web Store (store_public of bridge_config.json): "Add to Chrome", no developer mode.
 $config = Get-Content (Join-Path $repositoryRoot 'native\resources\bridge_config.json') -Raw | ConvertFrom-Json
+# Always the store, even while it serves an older version: Chrome updates that copy by itself, syncs it and puts it back
+# when it resets its extensions; an unpacked one is lost then (22/12/2026).
 $storeId = if ($config.store_public) { $config.store_id } else { $null }
-# The store serves the version Google approved, often several versions behind during review: when it has less than
-# this installation, the unpacked extension is kept (otherwise two copies of different ages).
-if ($storeId) {
-    $local = [version](Get-Content (Join-Path $extension 'manifest.json') -Raw | ConvertFrom-Json).version
-    try {
-        $check = "https://clients2.google.com/service/update2/crx?response=updatecheck&acceptformat=crx3&prodversion=$((Get-Item $chrome).VersionInfo.ProductVersion)&x=id%3D$storeId%26uc"
-        $served = [regex]::Match((Invoke-WebRequest $check -UseBasicParsing -TimeoutSec 15).Content, 'version="(\d+(?:\.\d+){1,3})"').Groups[1].Value
-        if (-not $served -or [version]$served -lt $local) { $storeId = $null }
-    } catch { $storeId = $null }
-}
 Write-Host ''
 Write-Host 'Last step, once: add the NexusBrowser extension to Chrome.' -ForegroundColor Cyan
 if ($storeId) {
@@ -65,7 +56,7 @@ $deadline = (Get-Date).AddSeconds($WaitSeconds)
 do {
     $exe = Get-CurrentExe
     if (-not $exe) { break }
-    if ((Invoke-Native $exe @('--refresh-extension', '--wait-ready', '30') 90).Code -eq 0) {
+    if ((Invoke-Native $exe @('--refresh-extension', '--wait-ready', '30') 90).Code -in 0, 1, 3) {
         Write-Host 'Extension connected: NexusBrowser is ready. Restart your AI app (Claude, Codex or Antigravity) to see its browser tools.' -ForegroundColor Green
         return
     }

@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- The extension is always added from the Chrome Web Store, even while it serves an older version than the one installed:
+  the installer's guide and the skill sent to "Load unpacked" in that case, and Chrome loses such a copy when it resets
+  its extensions.
+
 ## [2.46.1] - 2026-12-22
 
 ### Changed
