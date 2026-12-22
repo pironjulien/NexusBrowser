@@ -265,8 +265,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
 
 > [!WARNING]
 > **`browser_eval` and `browser_cdp_send` are full access to the page, nothing masked**, and they bypass the outward
-> check: the tool descriptions and the server instructions tell the model never to use them for an outward action.
-> Whoever holds the bridge token controls the browser session: keep `~\.nexus\nexus-browser\bridge-token` private.
+> check: the tool descriptions and the server instructions tell the model never to use them for an outward action or a
+> permanent deletion. Whoever holds the bridge token controls the browser session: keep `~\.nexus\nexus-browser\bridge-token` private.
 
 <details>
 <summary><b>All safeguards in detail</b></summary>
@@ -315,7 +315,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
   above covers the dedicated tools, not scripts nor the raw Chrome replies of `browser_cdp_send`
   (`DOM.getOuterHTML`, `Accessibility.getFullAXTree`...): kept on purpose, said plainly in the tool, the skill and
   the server instructions. `Page.reload` with `scriptToEvaluateOnLoad` is refused (script injected at load).
-- **Outward gestures need the user's accord for the exact action** (2.12.0): before a click (`browser_click`),
+- **Outward gestures need the user's accord for the exact action** (2.12.0): before a click (`browser_click`, and
+  `browser_check` when the state would change),
   Enter / Control+Enter / Space / Alt+letter (`browser_press_key`, `keys` of `browser_fill`), a typed line break
   (`browser_type_keys`) or a drag, the server reads the trigger without any gesture, through the bridge's existing
   read paths (`find` for locators, and a read-only script, `native/resources/trigger_probe.js`, evaluated by
@@ -325,7 +326,7 @@ Guard rails are held by the extension and the bridge, not by the agent.
   or composer, or the control a shortcut activates (`accesskey`, `aria-keyshortcuts`). When the shared policy
   (`native/resources/garde-fous.json`) sees an outward word (send, pay, buy, order, publish, post, call, transfer,
   subscribe, book..., in English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Turkish, Russian,
-  Ukrainian, Chinese, Japanese and Korean), the gesture is refused with
+  Ukrainian, Chinese, Japanese and Korean, and common Arabic labels), the gesture is refused with
   a summary of the exact action (target, recipients, form content
   without sensitive values, attachments, page origin and path) and a one-time token valid 10 minutes. The agent shows
   the summary concisely. If the user's explicit end-to-end instruction or approval in the conversation already covers
@@ -339,14 +340,31 @@ Guard rails are held by the extension and the bridge, not by the agent.
   filled composer whose send button has no readable name, and accepting a `confirm` or `prompt` dialog whose text says
   send, pay, publish... A login form (password field), a search, a filter, an empty form or a wizard's Next stay free
   (rule of this
-  browser only: it is the one tool that reads the trigger's form). Neutral links and buttons stay free. The check
+  browser only: it is the one tool that reads the trigger's form). Neutral links and buttons stay free. What the
+  control is counts as much as its words: a link that opens an address (a `#/route` too), a clickable row, a menu or a tab
+  is held only when its label is a command ("Buy now", "Send invoice", not "How to buy a car" nor "Purchase history"), or
+  when the element aimed at inside it says one ("Send" in a row); a switch or an option also picks freely how to pay or
+  what to receive ("Pay with PayPal"), and a box or a radio button is held only when it publishes or orders at once
+  ("Make public", "Pay now"); a link without an address, or with `role=button`, counts as a button. On a link or a row a
+  price alone orders nothing; on a button and in a native `confirm` it is held, except in a filter, a range, a storage
+  size, a delivery mode, "Add to cart", a product with its model number or the deletion of a priced item. "Undo send",
+  "Ne pas envoyer" or "Continue without paying" is free, not "You can't undo a payment". On a page whose title speaks of
+  payment, any confirmation is held ("OK", "Confirm with Face ID"), except in a cookie banner or for choices,
+  preferences, an address, a promo code or a delivery slot. A plain yes (Yes, OK, Continue) in a dialog drawn by the page
+  is judged on its question ("Send this message to everyone?") or on what it announces ("You are about to send..."), as
+  a native `confirm` is; under a mere title ("Buy tickets"), Next, Continue, Apply and Done stay free. Enter or Space
+  after a key that moves the focus (Tab, F6) in the same call is refused with nothing done: sent alone with
+  `browser_press_key`, it is checked on the control that has the focus. A space typed after a letter is text ("Paul",
+  Tab, "Martin Luther" goes through). The same holds after an arrow, Home, End or Page key when the focus is on a button,
+  a tab or a radio button, not in a field, a drop-down list or a menu button. An outward "checked" field of
+  `browser_fill_form` is refused before the first gesture (set it with `browser_check`). The check
   fails closed only when the read really fails (script error, focus in a cross-origin frame, form of a field aimed at
   by Enter unreadable). Page text outputs (`browser_content`, `browser_axtree`, `browser_export`, Google and YouTube
   exports, network bodies) carry `untrusted_note` when the text looks like instructions aimed at an AI (a signal
   only). The check runs in the engine, the same for every MCP client (stdio or the shared HTTP daemon) and for each
   step of `browser_batch`.
 - **Deleting for good needs `confirm=true`**, no token: it stays on the user's side. Refused without it: a button that
-  says it ("Delete forever", "Empty trash"), a link or a clickable row whose whole label is that command, any button but a refusal (No, Cancel, Close) in a dialog of the page
+  says it ("Delete forever", "Empty trash"), a link or a clickable row whose whole label is that command, any button but a refusal (No, Cancel, Close, Keep editing, Save draft) in a dialog of the page
   (`role=dialog`, `alertdialog`, `aria-modal`, `<dialog>`) that asks it in one or two sentences, Enter and Space
   according to the button they activate, accepting such a `confirm` or `prompt`, and a WebMCP tool that says it deletes for
   good. The answer quotes the question. In a panel (its own button names the deletion and it asks no question, or it has
@@ -366,7 +384,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
   change since the check. Descriptions and outputs are page text (`untrusted_note`).
 - **Paths that do not go through the accord**: `browser_eval` and `browser_cdp_send` (`Runtime.evaluate`,
   `Input.dispatch*`) keep full page access by design and can click or submit without this check; the tool
-  descriptions and the server instructions tell the model never to use them for an outward action. Bare coordinates
+  descriptions and the server instructions tell the model never to use them for an outward action or a
+  permanent deletion. Bare coordinates
   of `browser_drag_and_drop` are not read either.
 - **Emergency stop** (`~\.nexus\stop`): the engine watches this file and does not register a hotkey itself;
   writing the file always works. Ctrl+Alt+Shift+Esc writes it when [NexusWindows](https://julienpiron.fr/nexuswindows/)
@@ -436,12 +455,13 @@ Questions or concerns: open an issue on this repository, or see [SECURITY.md](SE
 
 - Windows and Chrome only (Manifest V3, `chrome.debugger`). While the debugger is attached, Chrome shows its "is
   being debugged" banner on the agent tab. Protected pages (`chrome://`, the Web Store) cannot be scripted.
-- Tab ownership is per MCP process: sub-agents of one conversation share it.
+- Tab ownership is per MCP session (see *Tab ownership* in Security): sub-agents of one conversation share it.
 - The YouTube transcript reads the page's own player (page world).
 - The outward-action check reads the trigger just before the gesture: a page that rewrites its form or its button
   in between is not seen. It recognizes `<form>`, dialogs and the blocks holding a field and a button (at most
   3 fields, like a chat composer). A click on an icon without any accessible name is not recognized as a send button,
-  nor is a label in a non-Latin script; recipients shown as custom chips are read only when they carry an `email`
+  nor is a label in a language outside the list given in Security (Greek, Hebrew, Hindi, Thai...); a rich-text editor in a
+  cross-origin frame counts as unread only when its title, name or class says it is an editor; recipients shown as custom chips are read only when they carry an `email`
   attribute. The token proves that this exact action was described before running unchanged, not who said yes: the
   agent stays the only channel between the user and the tool.
 - WebMCP: `readOnlyHint` exempts nothing (a page's claim proves no absence of outward effect), `consequentialHint`

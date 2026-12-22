@@ -149,7 +149,9 @@ public static class GardeFous
     // nouns too ("Delete this post?") count only as verbs.
     private static readonly Regex DialogWordsRegex = new(
         @"\b(submit|soumettre|soumettez|transmettre|transmettez|transferer|transferez|commenter|commentez|partager|partagez|repondre|postuler|" +
-        @"(to|and|then|now|please|you) (post|comment|order|share|reply|forward|bid|donate)|" +
+        @"(to|and|then|now|please|you) (post|comment|order|share|reply|forward|bid|donate|transfer|refund|book|reserve)|" +
+        @"(confirm(er|ez)?|valid(er|ez)|finalis(er|ez)) (la |le |l |votre |ma |mon |your |my |the |this )?(reservation|booking|transfert|transfer|achat)|" +
+        @"regl(er|ez) (la |le |l |votre |ma |cette )?(facture|commande|achat|reservation|montant|solde)|rembours(er|ez)|" +
         @"enviar|enviara|publicar|postar|comprar|pagar|compartir|compartilhar|partilhar|comentar|responder|reenviar|encaminhar|encomendar|donar|doar|transferir|reservar|llamar|telefonar|suscribir(me|te|se)?|" +
         @"(confirmar|realizar|finalizar) (el |la |o |a |su |tu |seu )?(envio|pedido|compra|pago|pagamento)|" +
         @"inviare|invia|pubblicare|pubblica|acquistare|acquista|comprare|pagare|paga|condividere|commentare|rispondere|inoltrare|trasferire|prenotare|chiamare|" +
@@ -158,7 +160,7 @@ public static class GardeFous
         @"verzenden|versturen|indienen|publiceren|plaatsen|reageren|kopen|betalen|overmaken|doorsturen|doneren|delen|boeken|bellen|abonneren)\b|" +
         @"\b(wyslac|opublikowac|zaplacic|kupic|zamowic|przelac|udostepnic|skomentowac|zlozyc zamowienie|potwierdzic (platnosc|zamowienie|zakup|przelew)|" +
         @"gondermek|gonderilsin|gonderelim|yayinlamak|yayinlansin|paylasmak|satin almak|odemek|odeme yapmak|siparis vermek|(siparisi|odemeyi) (onaylamak|tamamlamak))\b|" +
-        @"^(post|share|order|forward|reply)( (this|the|your|my|it|these|to|all|now|a|an|\d+)\b|$)",
+        @"^(post|share|order|forward|reply|transfer|refund|book|reserve)( (this|the|your|my|it|these|to|all|now|a|an|\d+)\b|$)",
         RegexOptions.Compiled);
     private static readonly Regex SearchHintRegex = new(@"\b(search|recherche|rechercher|query|filtre|filter)\b", RegexOptions.Compiled);
     private static readonly HashSet<string> NoDataTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -190,10 +192,14 @@ public static class GardeFous
         public bool In(string flat, string script) => Latin?.IsMatch(flat) == true || Scripts?.IsMatch(script) == true;
     }
     internal sealed record ContextRule(Rule Title, Rule Verbs, string What);
+    /// <summary>What sends, pays or publishes. Anchored: the patterns that already hold a whole label, and the other scripts.
+    /// Open: the words found anywhere, enough on a button, not in the title a link carries. Buttons: whole labels that act on a
+    /// button and only open a page on a link ("Transfer", "Reserve"). Prices are apart: alone, an amount orders nothing.</summary>
+    internal sealed record OutwardRules(Rule Any, Rule Anchored, Regex Open, Regex Buttons);
     internal sealed record DeletionRule(Rule Verb, Rule Permanence, Rule Irreversible, Rule Bin, Rule ToBin, Rule Account, Rule Delay, Rule General, Rule OpenQuestion,
         Rule Refusal, Rule RefusesToKeep, Rule DeniedDeletion, Rule Approval, Rule BinContext, Rule Told, Rule Weak, Rule AboutAction, Rule Acknowledgement);
     internal sealed record PolicyData(
-        Rule Outward,
+        OutwardRules Outward,
         Rule Local,
         Regex? SubmitScripts,
         Regex? DialogScripts,
@@ -232,7 +238,12 @@ public static class GardeFous
             if (locaux.FirstOrDefault(l => !motifs.Contains(l, StringComparer.Ordinal)) is { } stray)
                 throw new InvalidDataException($"local pattern \"{stray}\" is not in confirmation.motifs");
             const string scripts = "confirmation.motifs_ecritures.", good = "confirmation.suppression_definitive.";
-            var outward = motifs.Except(locaux, StringComparer.Ordinal).ToArray();
+            var outward = motifs.Except(locaux, StringComparer.Ordinal).Where(m => !IsPrice(m)).ToArray();
+            static bool IsPrice(string pattern) => pattern.Contains("(eur|", StringComparison.Ordinal);
+            static bool IsAnchored(string pattern) => pattern.StartsWith('^') || pattern.EndsWith('$') || pattern.EndsWith("$)", StringComparison.Ordinal);
+            if (outward.Length == 0) throw new InvalidDataException("section confirmation.motifs has no outward pattern");
+            static Regex Some(IEnumerable<string> patterns, string path) => Words(string.Join("|", patterns.DefaultIfEmpty("(?!)")), path);
+            var otherScripts = Any(scripts + "sortants");
 
             const string where = "confirmation.contextes";
             if (Section(where) is not JsonArray { Count: > 0 } listed) throw new InvalidDataException($"section {where} is empty or not a list");
@@ -252,7 +263,8 @@ public static class GardeFous
 
             if (Section("accord.duree_s") is not JsonValue seconds || seconds.GetValueKind() != JsonValueKind.Number || seconds.GetValue<double>() is not (> 0 and var ttl)) throw new InvalidDataException("accord.duree_s must be positive");
             return new PolicyData(
-                new Rule(outward.Length > 0 ? Words(string.Join("|", outward), "confirmation.motifs") : throw new InvalidDataException("section confirmation.motifs has no outward pattern"), Any(scripts + "sortants")),
+                new OutwardRules(new Rule(Some(outward, "confirmation.motifs"), otherScripts), new Rule(Some(outward.Where(IsAnchored), "confirmation.motifs"), otherScripts),
+                    Some(outward.Where(m => !IsAnchored(m)), "confirmation.motifs"), Some(List("confirmation.motifs_boutons"), "confirmation.motifs_boutons")),
                 new Rule(Words(string.Join("|", locaux), "accord.motifs_locaux"), Any(scripts + "locaux")),
                 Any(scripts + "formulaires"), Any(scripts + "phrases"), contexts,
                 new DeletionRule(Deleting("verbe"), Deleting("permanence"), Deleting("irreversible"), Deleting("corbeille"), Deleting("vers_corbeille"), Deleting("compte"), Deleting("delai"), Deleting("generalites"),
@@ -338,17 +350,30 @@ public static class GardeFous
         return SpacedPair.Replace(label.ToString(), "$1$2");
     }
 
-    private static string ContextWord(string? label, string? title, IEnumerable<ContextRule> contexts)
+    // "Confirm", "OK" or "Valider" on a payment page pays, whatever follows ("Confirm with Face ID"), except one of these objects.
+    private static readonly Regex ConfirmsElse = new(@"^(ok|confirm(er|ez)?|valid(er|ez)|submit|soumettre)( (the|my|your|this|these|l|la|le|les|mon|ma|mes|votre|vos|cette|ce|ces))* " +
+        @"(choices?|choix|preferences?|cookies?( (choices|settings|preferences))?|(delivery |shipping |billing |e ?mail )?address(es)?|adresses?( (de|d) (livraison|facturation|expedition|e ?mail))?|" +
+        @"(promo|coupon|voucher|discount) codes?|coupon|codes? (promo\w*|de reduction|avantage)|(delivery |time )+slots?|creneaux?( (de|d) (livraison|retrait))?|got it)$", RegexOptions.Compiled);
+
+    /// <summary>A generic verb under a title that speaks of it ("Confirm" on a payment page). kind: that of the control, "" for a
+    /// whole window. A link or a row must start with the verb, a box only chooses.</summary>
+    private static string ContextWord(string? label, string? title, IEnumerable<ContextRule> contexts, string kind = "")
     {
-        if (string.IsNullOrEmpty(title)) return "";
+        if (string.IsNullOrEmpty(title) || kind == "choice") return "";
         string flat = Plain(label), script = ScriptLabel(label), heading = Plain(title), headingScript = Script(title);
+        if (kind.Length > 0 && ConfirmsElse.IsMatch(flat)) return "";
         foreach (var ctx in contexts)
         {
-            if (ctx.Verbs.Find(flat, script) is { Length: > 0 } verb && ctx.Title.In(heading, headingScript))
-                return $"{verb} (fenêtre de {ctx.What})";
+            string verb = kind.Length == 0 ? ctx.Verbs.Find(flat, script) : Undenied(label, flat, ctx.Verbs.Latin!) is { Length: > 0 } latin ? latin : ctx.Verbs.Find("", script);
+            if (verb.Length == 0 || !ctx.Title.In(heading, headingScript)) continue;
+            int at = flat.IndexOf(verb, StringComparison.Ordinal);
+            if (kind is "link" or "area" or "setting" or "pick" && at >= 0 && (Words(flat) > 6 || !CommandStart.IsMatch(flat[..at]))) continue;
+            return $"{verb} (fenêtre de {ctx.What})";
         }
         return "";
     }
+
+    private static int Words(string flat) => flat.Length == 0 ? 0 : flat.Count(c => c == ' ') + 1;
 
     /// <summary>A label that sends, pays or publishes, or that destroys something on this side only.</summary>
     public static string ConfirmWord(string? label, string? title = "")
@@ -360,9 +385,207 @@ public static class GardeFous
     /// <summary>A local destruction (accord.motifs_locaux): confirm=true alone, no accord.</summary>
     public static string LocalWord(string? label) => Policy.Local.Find(Plain(label), ScriptLabel(label));
 
-    public static string OutwardWord(string? label, string? title = "") =>
-        Policy.Outward.Find(Plain(label), ScriptLabel(label)) is { Length: > 0 } word ? word
-            : ContextWord(label, title, Policy.Contexts.Where(ctx => ctx.What.Contains("paiement", StringComparison.Ordinal)));
+    /// <summary>What a control's label sends, pays or publishes, "" when it does not. kind, as the page read it: on a "button" (or
+    /// when it could not be read) the word is enough; a "link", a clickable row ("area") or a "setting" (menu, tab, unfolding
+    /// button) carries titles, so its label must be a command ("Buy now", "Send invoice"); an option or a switch ("pick") also
+    /// says how to pay or what to receive ("Pay with PayPal"); a box or a radio button ("choice") only chooses, unless it
+    /// publishes or orders at once ("Make public", "Pay now"); a "pressed" button (aria-pressed) picks a tile. consent: the
+    /// control is in a cookie dialog, where "OK" pays nothing whatever the page's title. Outside controls: a "sentence" of a
+    /// dialog, or a "word" taken out of a longer text.</summary>
+    public static string OutwardWord(string? label, string? title = "", string kind = "button", bool consent = false)
+    {
+        string flat = Plain(label), script = ScriptLabel(label);
+        var rules = Policy.Outward;
+        string word;
+        if (kind is "choice" or "pick" && OnlyPicks.IsMatch(flat + " " + script)) return "";
+        if (kind is "link" or "area" or "setting" or "pick" or "choice")
+        {
+            word = Undenied(label, flat, rules.Anchored.Latin!);
+            if (word.Length == 0) word = rules.Anchored.Find("", script);
+            if (word.Length == 0) word = WholeCommand(label, flat, rules.Open);
+            if (kind == "choice") return AtOnce.IsMatch(flat + " " + script) || AnyAmount.IsMatch(flat) ? word : "";
+            if (word.Length == 0 && Words(flat) <= 9 && AmountOrdered.IsMatch(flat)) word = AnyAmount.Match(flat).Value;
+            if (word.Length == 0 && kind == "area") word = rules.Buttons.Match(flat).Value;
+        }
+        else
+        {
+            word = Undenied(label, flat, rules.Any.Latin!);
+            if (word.Length == 0) word = rules.Any.Find("", script);
+            if (word.Length == 0 && kind is "button" or "sentence") word = rules.Buttons.Match(flat).Value;
+            if (word.Length == 0 && kind != "sentence" && (kind == "word" || !QuotesAmount(label))) word = AnyAmount.Match(flat).Value;
+        }
+        return word.Length > 0 || consent ? word
+            : ContextWord(label, title, Policy.Contexts.Where(ctx => ctx.What.Contains("paiement", StringComparison.Ordinal)), kind);
+    }
+
+    // "Undo send", "Ne pas envoyer", "Continuer sans payer", "Do you want to end the call?": the verb is refused, undone or left.
+    private static readonly Regex Denial = new(@"\b(do not|don t|dont|does not|doesn t|never|without|undo|cancel|leave|(?<!\b(week|back|front|high|low) )end|decline|pas|ne (plus|jamais)|sans|annul(er|ez)|quitt(er|ez)|sin|sem|senza|ohne|zonder|nicht|niet)\b", RegexOptions.Compiled);
+    private static readonly Regex DeniedVerb = new(Denial.ToString() + @"( (the|this|that|my|your|a|any|le|la|l|les|ce|cet|cette|mon|ma|mes|votre|vos|un|une|de|d|du|zu|te|page|screen|s|me|m|vous))* $", RegexOptions.Compiled);
+    // "You can't undo a payment", "Vous ne pourrez pas annuler le virement": the refusal is itself refused.
+    private static readonly Regex Negated = new(@"\b(not|cannot|(can|won|don|couldn) t|never|unable|impossible|no (longer|way)|without|pas|plus|jamais|sans)( \w+){0,6} $", RegexOptions.Compiled);
+    // Ending a subscription is an outward action of its own.
+    private static readonly Regex Subscribed = new(@"\b(trial|essai|subscription|abonnement)\b", RegexOptions.Compiled);
+
+    /// <summary>The first word of a rule in a label, unless a refusal stands right before it in the same clause. "Cancel and send"
+    /// sends: once a label refuses something, it is judged clause by clause.</summary>
+    private static string Undenied(string? label, string flat, Regex words)
+    {
+        string first = words.Match(flat).Value;
+        if (first.Length == 0 || !Denial.IsMatch(flat)) return first;
+        foreach (string clause in Clauses.Split(label ?? "").Select(Plain))
+            foreach (Match m in words.Matches(clause))
+            {
+                string before = clause[Math.Max(0, m.Index - 120)..m.Index];
+                if (DeniedVerb.Match(before) is not { Success: true } denial || Negated.IsMatch(before[..denial.Index]) || Subscribed.IsMatch(m.Value)) return m.Value;
+            }
+        return "";
+    }
+
+    private const string Currency = "(eur|euros?|usd|gbp|jpy|chf)", Amount = @"((\d+ ){1,4}" + Currency + "|" + Currency + @"( \d+){1,4})";
+    // What makes an amount next to it a charge or a transfer ("Withdraw $500 to bank", "Upgrade to Pro for $20/month").
+    private const string AmountVerbs = "(ok|yes|oui|confirm(er|ez)?|valid(er|ez|ate)|accept(er|ez)?|approve|approuver|autoris(er|ez)|authori[sz]e|continu(e|er|ez)|proceed|proceder|submit|finish|complete|finali[sz](e|er|ez)|termin(er|ez)|" +
+        "regl(er|ez)|donn(er|ez)|give|tip|contribut?(e|er|ez)|support|soutenir|(place )?bid|encherir|mis(er|ez)|pari(er|ez)|bet|stake|wager|order(?! \\d)|rent|lou(er|ez)|hire|join|sign up|enrol|enroll|register|souscri(re|vez)|" +
+        "activ(ate|er|ez)|unlock|debloqu(er|ez)|upgrade|renew|renouvel(er|ez)|recharg(e|er|ez)|top up|reload|withdraw|retir(er|ez)|deposit|depos(er|ez)|vers(er|ez)|transfer(er|ez)?|debit(er|ez)?|charge|prelev(er|ez)|" +
+        "get|obten(ir|ez)|switch|boost|invest(ir|issez)?|claim|redeem|lend|borrow|repay|refund|rembours(er|ez)|fund|credit(er|ez)?|collect|spend|depens(er|ez)|sponsor|particip(er|ez)|start|try|essay(er|ez)|pass(er|ez)|play|jouer|spin|vote|voter|(add|ajouter)(?= (funds|\\d|eur|usd|gbp|jpy|chf)))";
+    private static readonly Regex AmountVerb = new($@"\b{AmountVerbs}\b", RegexOptions.Compiled);
+    private static readonly Regex AmountOrdered = new($@"^{AmountVerbs}\b(?! (of|received|from|history)\b)", RegexOptions.Compiled);
+    private static readonly Regex AmountCharged = new(@"\b(charged?|debit(e|er|ed)\w*|prelev\w*|billed?|total|costs?|cout\w*|montant|amount|regl(er|ez)|solde)\b", RegexOptions.Compiled);
+    private static readonly Regex AnyAmount = new($@"\b{Amount}\b", RegexOptions.Compiled);
+    // The labels that only quote an amount: a filter or a sort, a range, a storage size, a delivery mode, a cart, a product with its model number.
+    private static readonly Regex AmountQuoted = new($@"^((filter|filtr(e|er|ez)|sort|tri(er|ez)?) .*|((under|over|below|above|up to|less than|more than|moins de|plus de|jusqu a) {Amount})|((from|between|de|entre) )?{Amount}( (to|and|a|et))? {Amount}|" +
+        $@"\d+ (go|gb|to|tb|mo|mb)( \w+){{0,2}} {Amount}|(livraison|delivery|shipping|expedition)( \w+){{0,3}} {Amount}|(add|ajouter)( \w+){{0,4}} (cart|bag|basket|panier) {Amount}|" +
+        $@"(?!.*\b(pass|packs?|coins?|credits?|plan|premium|forfait|abonnement|tickets?|billets?|mois|month|year|an)\b)(?=(\w+ )*(?=\d*[a-z]+\d)\w{{3,}} )(\w+ ){{3,}}{Amount}( \d+)*( (etoiles?|stars?|avis|reviews?))?)$", RegexOptions.Compiled);
+    private static readonly Regex TakesAmount = new($@"^\w+ {Amount}", RegexOptions.Compiled);
+
+    /// <summary>A label or a question that quotes a price without ordering anything: "Moins de 50 €", "Supprimer cet article ? (12,50 €)".</summary>
+    private static bool QuotesAmount(string? text)
+    {
+        string flat = Plain(text);
+        return !AmountVerb.IsMatch(flat) && !AmountCharged.IsMatch(flat) && (AmountQuoted.IsMatch(flat) || SaysDelete(text) && !TakesAmount.IsMatch(flat));
+    }
+
+    // How a payment is made or what is received ("Payer par carte", "Pay later", "Send me a copy"): beside a box, a switch or an option, a choice.
+    private static readonly Regex OnlyPicks = new(@"\b(pay|payment|payer|paiement|pagar|pago|pagare|bezahlen|zahlen|betalen|betaal|checkout)( \w+){0,2} (by|with|via|par|avec|con|com|met|mit|en \d+)( |$)|" +
+        @"^(pay|payer|payment|paiement) (later|plus tard|in \d+|(in|on|at|sur|a|en) (the |la |le )?(store|person|delivery|pickup|place|livraison|retrait|magasin|caisse))( |$)|^(send|envoyer|envoi) (by|with|via|par|avec) |" +
+        @"\b(subscribe|abonner) (to|a|au|aux) |\b(send|envoyez|envoyer) (me|moi) |(微信|支付宝|支付寶|银联|銀聯|余额|餘額|カード|카드) ?(支付|付款|払い|決済|결제)|оплат\w* (картой|при)", RegexOptions.Compiled);
+    // A box that acts by itself: it publishes, or orders at once.
+    private static readonly Regex AtOnce = new(@"\b(publi(er|ez|sh|car|ceren)|public|pubblica(re)?|veroffentlichen|opublikuj|yayinla|post(er|ez)?|now|maintenant|jetzt|ahora|agora|ora|adesso|nu)\b|发布|發佈|發布|发表|發表|опубл|公開|投稿|게시|نشر|立即|今すぐ", RegexOptions.Compiled);
+    // What a whole command may put before its verb and after it; anything else makes a title ("How to buy a car", "Purchase history").
+    private static readonly Regex CommandStart = new(@"^((yes|oui|ok|please|confirm\w*|valid(er|ez)|finali\w+|complete|finish|secure|express|guest|quick|1|one|click|proceed|proceder|procedez|continue|continuer|go|pass(er|ez)|all(er|ez)|" +
+        @"acced(er|ez)|effectuer|make|start|begin|commenc(er|ez)|demarr(er|ez)|faire|lancer|nouveau|new|an?|une?|get|try|claim|profit(er|ez)|submit|save|enregistrer|review|view|voir|check|don t wait|hurry|n attendez (pas|plus)|cart|panier|bag|basket|and|et|then|puis|to|au|the|la|le|l|my|your|mon|ma|votre|de|\d+|days?|jours?) )*$", RegexOptions.Compiled);
+    private const string Now = "now|today|online|here|again|later|maintenant|plus tard|aujourd hui|en ligne|ici|ahora|agora|ora|jetzt|nu";
+    private static readonly Regex NounEnd = new($@"^( ({Now}|secure|securise|en \d+ fois|(as|without|sans)( \w+){{1,3}}|{Amount}|\d+))*$", RegexOptions.Compiled);
+    private static readonly Regex CommandEnd = new($@"^( ({Now}|all|tout|tous|it|them|us|me|him|her|moi|nous|ctrl|cmd|enter|(my|your|our|the|this|that|these|those|mon|ma|mes|votre|vos|notre|nos|le|la|les|l|ce|cet|cette|ces)( \w+){{1,2}}|" +
+        @"(to|with|without|as|by|via|for|on|from|in|and|a|au|aux|avec|sans|par|pour|sur|en|et|chez)( \w+){1,3}|\d+( \w+){0,2}|" + Currency + @"( \d+)+|" +
+        @"(an? |une? |des )?(messages?|e ?mails?|mails?|courriels?|sms|orders?|commandes?|payments?|paiements?|requests?|demandes?|forms?|formulaires?|comments?|commentaires?|repl(y|ies)|reponses?|posts?|articles?|annonces?|photos?|videos?|" +
+        @"files?|fichiers?|documents?|invit(e|es|ation|ations)|feedback|avis|money|argent|tickets?|billets?|tables?|rooms?|chambres?|places?|seats?|items?|changes|modifications|page|site|support|newsletter)))*$", RegexOptions.Compiled);
+    private static readonly Regex PaidNow = new($"^ {Amount}", RegexOptions.Compiled);
+
+    // A verb and its object: a title goes on, or names a thing ("Purchase history", "Call of Duty").
+    private static readonly Regex ObjectEnd = new(@"^(?! (of|history|informations?|infos?|details?|terms|polic(y|ies)|settings|options|preferences|parametres|methods?|status|summary|guide|tips|conditions|date|center|centre|logs?|recordings?|missed|manque\w*|protection)\b)( \w+){0,3}$", RegexOptions.Compiled);
+    private static readonly Regex Sentence = new(@"[,;:.!?|–—\n\r]", RegexOptions.Compiled);
+
+    private static string WholeCommand(string? label, string flat, Regex open)
+    {
+        string word = WholeCommand(flat, open, true);
+        if (word.Length > 0) return word;
+        bool brief = Words(flat) <= 8;
+        // "Buy now and get 20% off": the first clause. "Not sure? Buy now", "Cancel and send": each one of a short label, or of one that refuses something.
+        var clauses = Clauses.Split(label ?? "").Select(Plain).Where(c => c.Length > 0).ToList();
+        if (clauses.Count > 0 && WholeCommand(clauses[0], open, brief) is { Length: > 0 } first) return first;
+        if (!Denial.IsMatch(flat)) clauses = brief ? [.. Sentence.Split(label ?? "").Select(Plain)] : [];
+        return clauses.Select(c => WholeCommand(c, open, brief)).FirstOrDefault(w => w.Length > 0) ?? "";
+    }
+
+    private static readonly Regex Ends = new("^(cancel|annul(er|ez)|end|stop) ", RegexOptions.Compiled);
+    private static string WholeCommand(string flat, Regex open, bool anyObject)
+    {
+        bool longer = flat.Count(c => c == ' ') >= 8;
+        foreach (Match m in open.Matches(flat))
+        {
+            if (m.Index > 60 || !CommandStart.IsMatch(Subscribed.IsMatch(m.Value) ? Ends.Replace(flat[..m.Index], "") : flat[..m.Index])) continue;
+            string after = flat[(m.Index + m.Length)..];
+            bool noun = m.Value is "payment" or "paiement" or "virement" or "checkout";
+            if (PaidNow.IsMatch(after) || !longer && (noun && !after.StartsWith(" with ", StringComparison.Ordinal) ? NounEnd : CommandEnd).IsMatch(after) || anyObject && !noun && ObjectEnd.IsMatch(after)) return m.Value;
+        }
+        return "";
+    }
+
+    private static readonly Regex ConsentWords = new(@"\b(cookies?|traceurs?|trackers?|gdpr|rgpd)\b", RegexOptions.Compiled);
+    private static readonly Regex PayingWords = new(@"\b(pay(er|ez|ing)?|payment|paiement|(?<!in )order|command(e|er|ez)|purchase|buy|achat|achet(er|ez)|virement|transfer|iban|charged?|debit\w*|subscribe|subscription|abonn\w+|donat\w+|total|checkout|premium)\b", RegexOptions.Compiled);
+    /// <summary>A dialog about cookies, not about paying: it names them, quotes no amount and asks nothing outward.</summary>
+    public static bool AsksForConsent(IEnumerable<string> texts)
+    {
+        var all = texts.ToList();
+        string flat = Plain(string.Join(" ", all));
+        return ConsentWords.IsMatch(flat) && !PayingWords.IsMatch(flat) && !AnyAmount.IsMatch(flat) &&
+            !all.SelectMany(Sentences).Any(s => IsQuestion(s) && !ConsentWords.IsMatch(Plain(s)) && OutwardWord(WithoutAsides(s), kind: "sentence").Length > 0);
+    }
+
+    // What a question says of something else than its own yes: what will no longer be possible, a new sign-in, what the person
+    // receives, what comes later, an age, their data.
+    private static readonly Regex Asides = new(@"\b(not|never|t|no longer) be able to (?!undo|cancel)\w.*$|\b(no longer|cannot|can t) (?!undo|cancel|be )\w.*$|\bne pour\w+ (plus|pas) (?!annul|revenir)\w.*$|" +
+        @"\b(need|have) to ((sign|log) in|login|reconnect|.* again) .*$|\b(devrez|devez|faudra) (vous )?(re)?(connecter|identifier|inscrire) .*$|" +
+        @"\b(send|call|text|e ?mail) you\b|(?<!\b\w+ez )\b(vous|te|t) (envoyer|appeler|ecrire|transmettre)\b|" +
+        @"\bbefore( (you|we|i|it|they))? \w+|\bavant (de |d |que (vous |nous |je )?)\w+|\b\w+( (it|them|this|le|la|les))? (later|plus tard)\b|\b(age|old enough|years old|18 ans|majeure?) .*$|" +
+        @"\b(share|partager|transmettre) (your|my|vos|mes|tes)( \w+)? (data|informations?|infos?|donnees)\b.* (partners?|partenaires|third parties|tiers|us|nous)\b", RegexOptions.Compiled);
+    private static string WithoutAsides(string sentence)
+    {
+        string flat = Plain(sentence), cut = Asides.Replace(flat, " ");
+        return cut == flat ? sentence : Plain(cut);
+    }
+
+    // "Where should we send the code?", "Qui peut vous envoyer des messages ?": a yes does not answer it.
+    private static readonly Regex AsksWhich = new(@"^((a|de|sur|dans|to|in|on) )?(where|who|whom|whose|which|what|ou|qui|que|quel(le)?s?)\b", RegexOptions.Compiled);
+    // "Continue" says yes, "Continue shopping" does not.
+    private static readonly Regex GoesElsewhere = new(@"^(continue|continuer|poursuivre|next|suivant) (?!(and|et|to (pay|order|send|publish)|anyway|quand meme|now|maintenant)\b)", RegexOptions.Compiled);
+    // On a title, a step or a close: "Next" in "Buy tickets" chooses a date.
+    private static readonly Regex Steps = new(@"^(next|done|apply|continue|finish|suivant|continuer|poursuivre|appliquer|termine|weiter|fortfahren|continuar|continua|doorgaan|dalej|kontynuuj|devam)\b", RegexOptions.Compiled);
+    private static readonly Regex Announces = new(@"^((vous allez|vous etes sur le point|tu vas|(you are|you re) about to|you will|(this|it) will|(ceci|cela|cette action) va|your (card|account) will)\b)( (also|now|then|immediately|immediatement|maintenant|be|have to|need to|de|d))* ?", RegexOptions.Compiled);
+    // "You will pay in euros", "Vous allez payer moins cher": nothing is acted on.
+    private static readonly Regex NoObject = new(@"^ (in|on|by|with|via|en|par|avec|sur|dans|only|less|more|again|when|if|once|plus|moins|seulement)\b", RegexOptions.Compiled);
+    // "You will not be able to cancel this payment": said before it is made.
+    private static readonly Regex NoWayBack = new(@"\b(not|t|never) (be able to )?(undo|cancel) |\bne pour\w+ (pas|plus) annuler ", RegexOptions.Compiled);
+    private static readonly Regex TakesMoney = new(@"\b(charged|debit\w*|preleve\w*|billed|costs?|coute\w*)\b", RegexOptions.Compiled);
+
+    /// <summary>"Vous allez virer 500 €", "You are about to publish this page": the outward verb right after the announcement.</summary>
+    private static bool AnnouncesIt(string flat)
+    {
+        if (flat.Length > 200 || Announces.Match(flat) is not { Success: true } start) return false;
+        string rest = flat[start.Length..];
+        bool amount = AnyAmount.IsMatch(rest);
+        if (amount && TakesMoney.IsMatch(rest)) return true;
+        return new[] { Policy.Outward.Any.Latin!, DialogWordsRegex, AmountOrdered }.Select(r => r.Match(rest))
+            .Any(m => m.Success && m.Index == 0 && (amount || m.Length > 0 && !AmountOrdered.IsMatch(m.Value) && !NoObject.IsMatch(rest[m.Length..])));
+    }
+
+    private static readonly Regex PageNoun = new("^(call|purchase|payment|paiement|virement|checkout)$", RegexOptions.Compiled);
+    private static readonly Regex MadeNoun = new(@"^call\b|^(purchase|payment|paiement|virement|checkout)( (now|maintenant|of|de|en|by|par|with|avec|to|a)\b|$)|(\b(to|and|you|now|with|confirm\w*|make|start|submit|send|complete|valid(er|ez)|effectu(er|ez)|proce\w+|autoris(er|ez)|authori[sz]e|approve|lanc(er|ez))( (the|this|your|a|le|ce|votre|au|un))? )(call|purchase|payment|paiement|virement|checkout)\b", RegexOptions.Compiled);
+
+    /// <summary>The sentence a plain yes ("Yes", "OK", "Valider") answers in a dialog drawn by the page, when it says send, pay or
+    /// publish as the text of a native confirm() would: a question, the announcement of the action ("Vous allez virer 500 €") or a title that is the
+    /// command itself. "" for a refusal, a panel of more than 8 buttons, a cookie banner, terms to accept, an information.</summary>
+    public static string ApprovedQuestion(string? pressed, IReadOnlyList<string> texts, IReadOnlyList<string> buttons)
+    {
+        if (!Approves(pressed) || Refuses(pressed) || GoesElsewhere.IsMatch(Plain(pressed)) || buttons.Count > 8 || AsksForConsent(texts)) return "";
+        bool Acknowledges(string? b) => Policy.Deletion.Acknowledgement.In(Plain(b), ScriptLabel(b));
+        if (buttons.Any(b => b != pressed && Acknowledges(b))) return "";
+        int answers = buttons.Append(pressed ?? "").Distinct(StringComparer.Ordinal).Count();
+        // The title of a wizard or a panel is no question: its last button carries it out, "Next" and "Done" do not.
+        bool answersTitle = answers > 1 && !Acknowledges(pressed) && !Steps.IsMatch(Plain(pressed)) && !buttons.Any(b => b != pressed && OutwardWord(b).Length > 0);
+        foreach (string sentence in texts.SelectMany(Sentences))
+        {
+            string asked = WithoutAsides(sentence), flat = Plain(asked), word = DialogWord(asked);
+            bool question = IsQuestion(sentence);
+            if (word.Length == 0 || SaysDelete(word) || question && (AsksWhich.IsMatch(flat) || Policy.Deletion.OpenQuestion.In(flat, Script(sentence)))) continue;
+            if (word == AnyAmount.Match(word).Value && !AmountVerb.IsMatch(flat) && !AmountCharged.IsMatch(flat)) continue; // it only quotes a price
+            if (answers > 1 && NoWayBack.IsMatch(flat)) return sentence;
+            if (PageNoun.IsMatch(word) && !MadeNoun.IsMatch(flat) && !AnyAmount.IsMatch(flat)) continue;
+            if (question || answers > 1 && !Acknowledges(pressed) && AnnouncesIt(flat) ||
+                answersTitle && !Announces.IsMatch(flat) && !PageNoun.IsMatch(flat) && OutwardWord(asked, kind: "link").Length > 0) return sentence;
+        }
+        return "";
+    }
 
     // Where a label or a sentence changes subject: "No, delete everything", "Cancel and delete".
     private static readonly Regex Clauses = new(@"[,;:.!?()&+/、。，–—\n\r]|\s-\s|\b(and|then|but|et|puis|mais|und|aber|y|e|ed|en|maar|ve|i)\b|(?<!\p{L})(и|та|но|але)(?!\p{L})|并|並|而", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -469,6 +692,8 @@ public static class GardeFous
     public static bool ConfirmsPermanentDeletion(string? pressed, IReadOnlyList<string> texts, IReadOnlyList<string> buttons, IReadOnlyList<string>? options = null, string? context = "")
     {
         string name = pressed ?? "";
+        // "Save" beside "Discard" keeps the work.
+        if (SavesWork.IsMatch(Plain(name)) && buttons.Any(b => b != name && SaysDelete(b) && !Refuses(b))) return false;
         var all = buttons.Append(name).Distinct(StringComparer.Ordinal).ToList();
         bool byButton = all.Any(SaysDelete), deletes = SaysDelete(name);
         if (all.Count < 2 && !byButton && !texts.Any(IsQuestion)) return false;
@@ -497,6 +722,8 @@ public static class GardeFous
         return buttons.Count <= 8 && (asked || !named && question) || deletes || unnamed || Approves(name) || CloseAccount.IsMatch(Plain(name));
     }
 
+    private static readonly Regex SavesWork = new(@"^(save|enregistrer|sauvegarder)( (changes|(les |mes )?modifications))?$", RegexOptions.Compiled);
+
     // "Cancel my account" beside "Your data will be permanently deleted": the deletion, in other words.
     private static readonly Regex CloseAccount = new(
         @"^(cancel|close|end|terminate|annuler|resilier|cloturer|fermer|kundigen|schliessen|cancelar|cerrar|encerrar|fechar|annulla|chiudi|opzeggen|sluiten) (my |your |the |this |mon |votre |le |ce |mein |ihr |mi |tu |su |la |a |minha |sua |il |mijn |je )?(account|compte|konto|cuenta|conta|workspace)\b", RegexOptions.Compiled);
@@ -507,9 +734,11 @@ public static class GardeFous
     {
         foreach (string part in (message ?? "").Split(['.', '?', '!', ';', ':', '\n', '\r', '\u00BF', '\u00A1', '。', '？', '！', '；', '؟'], StringSplitOptions.RemoveEmptyEntries).Prepend(message ?? ""))
         {
-            if (OutwardWord(part) is { Length: > 0 } word) return word;
-            if (DialogWordsRegex.Match(Plain(part)) is { Success: true } verb) return verb.Value;
+            if (OutwardWord(part, kind: "sentence") is { Length: > 0 } word) return word;
+            string flat = Plain(part);
+            if (Undenied(part, flat, DialogWordsRegex) is { Length: > 0 } verb) return verb;
         }
+        if (AnyAmount.Match(Plain(message)) is { Success: true } amount && !QuotesAmount(message)) return amount.Value;
         return Policy.DialogScripts?.Match(Script(message)) is { Success: true } other ? other.Value : "";
     }
 
@@ -549,6 +778,7 @@ public static class GardeFous
     {
         string flat = Plain(label);
         var match = SubmitWordsRegex.Match(flat);
+        if (match.Success && Undenied(label, flat, SubmitWordsRegex).Length == 0) return ""; // "Do not submit"
         if (!match.Success && Policy.SubmitScripts is { } scripts) match = scripts.Match(ScriptLabel(label));
         bool composer = false;
         if (!match.Success)
@@ -568,6 +798,8 @@ public static class GardeFous
         if (data is null || formUnknown || !hasForm)
             return $"{match.Value} (form whose contents could not be read)";
 
+        if (data["fieldsUnreadable"] is JsonValue hiddenEditor && hiddenEditor.GetValueKind() == JsonValueKind.True)
+            return $"{match.Value} (form with an editor that could not be read)";
         // In a plain block of the page, only a composer counts for "Comment" and "Share", not a title or a quantity.
         bool composerOnly = composer && data["block"] is JsonValue bv && bv.GetValueKind() == JsonValueKind.True;
         bool entered = (composer && typed) || (data["recipients"] as JsonArray)?.Count > 0 || (data["attachments"] as JsonArray)?.Count > 0;

@@ -2206,6 +2206,11 @@ function richDom(build, {frameOrigin = null} = {}) {
             return ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local',
                 'number', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'].includes(t) ? t : 'text';
         }
+        // Propriétaire d'un contrôle : form="id", sinon le <form> qui l'entoure.
+        get form() {
+            if (!['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(this.tagName)) return undefined;
+            return this.attrs.form !== undefined ? doc.getElementById(this.attrs.form) : this.closest('form');
+        }
         get value() {
             if (this.tagName === 'SELECT') { const o = this.options.find(x => x.selected) || this.options[0]; return o ? o.value : ''; }
             if (this.tagName === 'OPTION') return this.attrs.value !== undefined ? this.attrs.value : this.textContent;
@@ -7870,4 +7875,110 @@ test('sonde : bouton sans bloc lisible (enfant de <body>, section de plus de 3 c
     free((h) => [area(h), h('button', {id: 'b', 'aria-haspopup': 'menu'}, 'Share')]);
     // Un bloc qui a déjà sa zone de texte garde son formulaire.
     assert.deepEqual(read((h) => [area(h), h('div', {}, area(h, {value: ''}), button(h))]), [true, undefined, undefined]);
+});
+
+test('sonde : Entrée vise le bouton que le formulaire possède, même placé dehors avec form="id"', () => {
+    for (const label of ['Envoyer l\'invitation', 'Payer 49 €', 'Delete forever']) {
+        const dom = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'Invite'), h('form', {id: 'x'}, h('input', {id: 'f', type: 'email', value: 'bob@x.fr'})),
+            h('footer', {}, h('button', {type: 'button'}, 'Annuler'), h('button', {id: 'go', type: 'submit', form: 'x'}, label)))]);
+        dom.byId('f').focus();
+        const read = triggerProbeOf(dom)({});
+        assert.deepEqual([read.submits, read.enter.name, !!read.enter.dialog], [[label], label, true]);
+    }
+    // Dans l'ordre du document ; un bouton dedans qui appartient à un autre formulaire n'est pas le sien.
+    const dom = richDom((h) => [h('button', {form: 'x'}, 'First'), h('form', {id: 'x'}, h('input', {id: 'f'}), h('button', {form: 'y'}, 'Other'), h('button', {}, 'Second')), h('form', {id: 'y'}, h('button', {}, 'Third'))]);
+    dom.byId('f').focus();
+    const read = triggerProbeOf(dom)({});
+    assert.deepEqual([read.submits, read.enter.name], [['First', 'Second'], 'First']);
+});
+
+// Un <x-textarea> dont le <textarea> est dans la shadow root.
+const shadowTextarea = (h, value) => {
+    const host = h('x-textarea', {id: 'host'});
+    const area = h('textarea', {value, 'aria-label': 'Your answer'});
+    area.parentNode = null;
+    host.shadowRoot = {nodeType: 11, host, childNodes: [area], querySelectorAll: () => [area]};
+    return host;
+};
+
+test('sonde : le texte d\'une shadow root ou d\'un éditeur en cadre fait partie du formulaire', () => {
+    const go = (h) => h('button', {id: 'go'}, 'Submit');
+    const values = (dom) => { const r = triggerProbeOf(dom)({selector: '#go'}); return [r.form, r.fields.map(f => [f.label, f.type, f.value]), !!r.fieldsUnreadable]; };
+    assert.deepEqual(values(richDom((h) => [h('form', {}, shadowTextarea(h, 'Mon texte complet'), go(h))])), [true, [['Your answer', 'textarea', 'Mon texte complet']], false]);
+    const framed = (attrs, inner, hiddenFrame) => {
+        const dom = richDom((h) => [h('form', {}, h('iframe', {...attrs, ...(hiddenFrame ? {'data-hidden': ''} : {})}), go(h))]);
+        const frame = dom.doc.querySelector('iframe');
+        if (inner) frame.contentDocument = inner.doc;
+        else Object.defineProperty(frame, 'contentDocument', {get() { throw new Error('cross-origin'); }});
+        return values(dom);
+    };
+    const editor = (text, design) => { const e = richDom((h) => [h('p', {}, text)]); if (design) e.doc.designMode = 'on'; else e.doc.body.attrs.contenteditable = 'true'; return e; };
+    for (const design of [false, true]) {
+        assert.deepEqual(framed({title: 'Rich text area'}, editor('Mon texte', design)), [true, [['Rich text area', 'contenteditable', 'Mon texte']], false]);
+    }
+    assert.deepEqual(framed({title: 'Rich text area'}, editor('')), [true, [['Rich text area', 'contenteditable', '']], false]);
+    assert.deepEqual(framed({title: 'Widget'}, richDom((h) => [h('p', {}, 'Hello'), h('input', {value: 'x'})])), [true, [], false]);
+    assert.deepEqual(framed({title: 'Rich text area'}, editor('Old'), true), [true, [], false]); // caché
+    // Autre origine : illisible seulement s'il a l'allure d'un éditeur.
+    for (const attrs of [{title: 'Rich Text Area. Press ALT-0 for help'}, {id: 'body_tinymce_ifr'}, {class: 'cke_wysiwyg_frame'}, {title: 'Éditeur de texte'}]) assert.equal(framed(attrs)[2], true, JSON.stringify(attrs));
+    for (const attrs of [{title: 'reCAPTCHA'}, {id: 'google_ads_iframe_1'}, {title: 'Secure card payment input frame'}, {}]) assert.equal(framed(attrs)[2], false, JSON.stringify(attrs));
+});
+
+test('sonde : Entrée dans l\'éditeur d\'une page ne vise pas le bouton de son en-tête, au-delà de <main>', () => {
+    for (const label of ['Publish', 'Publier', 'Share', 'Partager', 'Comment']) {
+        const page = (main, inside) => {
+            const dom = richDom((h) => [h('div', {id: 'root'}, h('nav', {}, h('a', {href: '/'}, 'Home'), h('button', {}, label), h('button', {}, 'Notifications')),
+                h(...main, h('article', {}, h('div', {id: 'm', contenteditable: 'true', role: 'textbox', 'aria-label': 'Story'}, h('h3', {}, 'Title'), h('p', {}, 'Text'))), ...(inside ? [h('button', {}, label)] : [])))]);
+            dom.byId('m').focus();
+            const read = triggerProbeOf(dom)({});
+            return [read.submits.includes(label), read.composer.enter, read.composer.chord];
+        };
+        assert.deepEqual(page(['main', {}]), [false, false, true], label);
+        assert.deepEqual(page(['div', {role: 'main'}]), [false, false, true], label);
+        // Un bouton dans <main> est encore le sien.
+        assert.equal(page(['main', {}], true)[0], true, label);
+    }
+});
+
+test('sonde : un lien sans adresse, ou qui appelle ou soumet, agit comme un bouton ; une case et son libellé sont un choix, avec leur état', () => {
+    const dom = richDom((h) => [h('a', {id: 'open', href: '/dp/1'}, 'Casque 299 €'), h('a', {id: 'hash', href: '#'}, 'Pay'), h('a', {id: 'js', href: 'javascript:pay()'}, 'Pay'), h('a', {id: 'none', 'data-pointer': ''}, h('span', {id: 'in'}, 'Pay')),
+        h('a', {id: 'role', role: 'button', href: '/pay'}, 'Pay'), h('a', {id: 'post', href: '/pay', 'data-method': 'post'}, 'Pay'), h('a', {id: 'tel', href: 'tel:+33123456789'}, 'Call us'), h('a', {id: 'get', href: '/a', 'data-method': 'get'}, 'A'),
+        h('label', {id: 'lab', 'data-pointer': ''}, h('span', {id: 'txt'}, 'Livraison express 4,99 €'), h('input', {id: 'radio', type: 'radio'})), h('input', {id: 'box', type: 'checkbox', checked: ''}),
+        h('button', {id: 'switch', role: 'switch', 'aria-checked': 'false'}, 'Publier'), h('input', {id: 'toggle', type: 'checkbox', role: 'switch', 'aria-label': 'Publier'}), h('div', {id: 'opt', role: 'option'}, '256 Go — 999 €')]);
+    const read = (id) => triggerProbeOf(dom)({selector: '#' + id});
+    const kinds = Object.fromEntries(['open', 'get', 'hash', 'js', 'none', 'in', 'role', 'post', 'tel'].map(id => [id, read(id).controls[0].kind]));
+    assert.deepEqual(kinds, {open: 'link', get: 'link', hash: 'button', js: 'button', none: 'button', in: 'button', role: 'button', post: 'button', tel: 'button'});
+    assert.deepEqual(['lab', 'txt', 'radio', 'box', 'opt', 'switch', 'toggle', 'open'].map(id => !!read(id).controls[0].choice), [true, true, true, true, false, false, false, false]);
+    assert.deepEqual(['opt', 'switch', 'toggle', 'radio', 'open'].map(id => !!read(id).controls[0].pick), [true, true, true, false, false]);
+    assert.deepEqual(['lab', 'radio', 'box', 'switch', 'toggle', 'open'].map(id => read(id).checked), [false, false, true, false, false, undefined]);
+});
+
+test('sonde : au-delà de <main>, seul le bouton d\'un en-tête est écarté, et seulement pour un document', () => {
+    const fields = {
+        message: (h) => h('div', {id: 'm', contenteditable: 'true', role: 'textbox', 'aria-label': 'Message'}, 'Bonjour'),
+        area: (h) => h('textarea', {id: 'm', 'aria-label': 'Message', value: 'Bonjour'}),
+        text: (h) => h('input', {id: 'm', type: 'text', 'aria-label': 'Message', value: 'Bonjour'}),
+        amount: (h) => h('input', {id: 'm', type: 'number', 'aria-label': 'Amount', value: '50'})
+    };
+    const submits = (build) => { const dom = richDom(build); dom.byId('m').focus(); return triggerProbeOf(dom)({}).submits; };
+    for (const [name, field] of Object.entries(fields)) for (const label of ['Send', 'Pay']) {
+        assert.deepEqual(submits((h) => [h('div', {}, h('main', {}, field(h)), h('footer', {}, h('button', {}, label)))]), [label], name);
+        assert.deepEqual(submits((h) => [h('div', {}, h('header', {}, h('button', {}, label)), h('main', {}, field(h)))]), [label], name);
+    }
+    // Un document : son en-tête non, le bouton placé après lui oui.
+    const story = (h) => h('main', {}, h('div', {id: 'm', contenteditable: 'true', role: 'textbox', 'aria-label': 'Story'}, h('h1', {}, 'Title'), h('p', {}, 'Text')));
+    assert.deepEqual(submits((h) => [h('div', {}, h('header', {}, h('button', {}, 'Publish')), story(h))]), []);
+    assert.deepEqual(submits((h) => [h('div', {}, h('header', {}, h('button', {}, 'Publish')), story(h), h('footer', {}, h('button', {}, 'Send')))]), ['Send']);
+});
+
+test('sonde : route de la page, menuitem avec adresse, tuile, élément visé dans une ligne et bouton qui ouvre une liste', () => {
+    const dom = richDom((h) => [h('a', {id: 'hash', href: '#/transfer'}, 'Transfer'), h('a', {id: 'bang', href: '#!/transfer'}, 'Transfer'), h('a', {id: 'anchor', href: '#transfer'}, 'Transfer'),
+        h('ul', {role: 'menubar'}, h('a', {id: 'item', role: 'menuitem', href: '/transfer'}, 'Transfer'), h('a', {id: 'act', role: 'menuitem', href: '#'}, 'Transfer')), h('button', {id: 'tile', 'aria-pressed': 'false'}, 'Bank transfer'),
+        h('div', {role: 'option'}, h('span', {}, 'Bob Martin'), h('span', {id: 'send'}, h('i', {id: 'icon'}), 'Send')), h('a', {id: 'dp', href: '/dp/1'}, 'Casque ', h('span', {id: 'buy'}, 'Buy now')),
+        h('button', {id: 'combo', role: 'combobox'}, 'France'), h('button', {id: 'menu', 'aria-haspopup': 'menu'}, 'Options'), h('button', {id: 'plain'}, 'OK')]);
+    const read = (id) => triggerProbeOf(dom)({selector: '#' + id});
+    assert.deepEqual(['hash', 'bang', 'anchor', 'item', 'act', 'tile'].map(id => read(id).controls[0].kind), ['link', 'link', 'button', 'link', 'button', 'button']);
+    assert.deepEqual([read('tile').controls[0].pressed, read('plain').controls[0].pressed], [true, undefined]);
+    assert.deepEqual(['send', 'icon', 'buy', 'dp', 'plain'].map(id => read(id).controls[0].own), ['Send', 'Send', 'Buy now', undefined, undefined]);
+    assert.deepEqual(['combo', 'menu', 'plain'].map(id => read(id).popup), [true, true, undefined]);
 });

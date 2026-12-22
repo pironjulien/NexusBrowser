@@ -639,4 +639,35 @@ public sealed class DeletionGuardTests
         var native = new JsonObject { ["type"] = "confirm", ["message"] = message };
         Assert.Equal(outward ? "accord" : "free", (await Call("browser_handle_dialog", Json("""{"tab_id":7,"accept":true}"""), native)).State);
     }
+
+    [Fact]
+    public async Task KeepingTheWorkIsARefusalOfTheDeletion()
+    {
+        foreach (var (texts, deletes) in new[] { (new[] { "Discard changes?", "This can't be undone." }, "Discard"), (["Supprimer le brouillon ?", "Cette action est irréversible."], "Supprimer") })
+        {
+            foreach (string label in new[] { "Continue editing", "Save", "Save draft", "Back to editing", "Return to editor", "Stay on this page", "Stay", "Rester sur la page", "Reprendre", "Continuer la rédaction",
+                "Enregistrer le brouillon", "Enregistrer", "Resume editing", "Save as draft" })
+                Assert.True(await Clicked(label, Dialog(texts, [deletes, label])) == "free", label);
+            foreach (string label in new[] { deletes, "Continue", "Continuer", "Continue and discard", "Save and delete", "OK" })
+                Assert.True(await Clicked(label, Dialog(texts, [deletes, label])) == "confirm", label);
+        }
+        // "Save" that nothing else explains answers the question.
+        Assert.Equal("confirm", await Clicked("Save", Dialog(["Permanently delete the old version?"], ["Save", "Cancel"])));
+    }
+
+    [Fact]
+    public async Task ADeletionBehindATabIsNotPressedUnchecked()
+    {
+        var asks = Dialog(["Permanently delete this project?"], ["Cancel", "Delete"]);
+        var read = new JsonObject { ["success"] = true, ["field"] = true, ["controls"] = new JsonArray(Control("Type the name", asks, "field")), ["enter"] = Control("Cancel", asks) };
+        foreach (string last in new[] { "Space", "Enter" })
+        {
+            using var session = new EngineSession((action, _) => action == "cdp-send" ? new JsonObject { ["result"] = new JsonObject { ["value"] = read.DeepClone() } } : new JsonObject());
+            var args = Json("""{"tab_id":7,"selector":"#n","value":"project","confirm":true}""");
+            args["keys"] = List(["Tab", last]);
+            var answer = Json((string)(await session.CallAsync("browser_fill", args))["content"]![0]!["text"]!);
+            Assert.Equal("not_done", (string?)answer["outcome"]);
+            Assert.DoesNotContain("fill", session.Actions);
+        }
+    }
 }

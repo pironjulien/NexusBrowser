@@ -9,7 +9,9 @@
 // controls : ce que le clic active ({name, kind: button | link | area (ligne ou carte cliquable sans rôle) | setting | field | text}), avec la boîte de dialogue de la page qui
 // l'entoure (dialog : ses textes, ses boutons et ses cases à cocher, bornés ; outer : les boîtes autour de celle-ci) ; enter : ce qu'Entrée active quand le focus n'est pas sur un
 // bouton (bouton par défaut du formulaire) ; shortcutControls : de même pour les raccourcis ;
-// otherDialogs : sans focus, les autres boîtes ouvertes.
+// otherDialogs : sans focus, les autres boîtes ouvertes. choice : une case ou un bouton radio, ou son libellé ; pick : une option ou un
+// interrupteur ; pressed : une tuile (aria-pressed) ; own : le nom de l'élément visé dans un contrôle qui en a un autre ; popup : Entrée après une flèche y choisit une entrée ;
+// checked : l'état lu du contrôle ; fieldsUnreadable : le formulaire a un éditeur dans un cadre d'une autre origine.
 function triggerProbe(spec) {
     const win = typeof window !== "undefined" ? window : globalThis;
     const doc = typeof document !== "undefined" ? document : null;
@@ -162,18 +164,44 @@ function triggerProbe(spec) {
     };
     const isDialog = (n) => tag(n) === "DIALOG" || ["dialog", "alertdialog"].includes(roleOf(n)) || attr(n, "aria-modal") === "true";
     const SETTING_ROLES = new Set(["checkbox", "radio", "switch", "tab", "option", "treeitem", "menuitemcheckbox", "menuitemradio"]);
+    const nearest = (n, selector) => (n && typeof n.closest === "function" ? n.closest(selector) : null);
+    // Un lien ouvre une adresse, route de la page (#/transfer) comprise ; sans adresse, ou quand il appelle ou soumet (tel:, data-method), il agit comme un bouton.
+    const opens = (a) => {
+        const href = String(attr(a, "href") || "").trim();
+        const method = attr(a, "data-method") || attr(a, "data-turbo-method");
+        return !!href && !/^(#(?!!?\/)|javascript:|tel:|sms:|callto:|facetime)/i.test(href) && (!method || /^get$/i.test(method));
+    };
+    // La case ou le bouton radio qu'un <label> active.
+    const boxOf = (n) => {
+        const label = activating(n) ? null : nearest(n, "label");
+        const box = label && label.control;
+        return box && tag(box) === "INPUT" && ["checkbox", "radio"].includes(typeOf(box)) ? box : n;
+    };
+    const isChoice = (n) => {
+        const box = boxOf(n), role = roleOf(box);
+        return ["checkbox", "radio", "menuitemcheckbox", "menuitemradio"].includes(role)
+            || (!role && tag(box) === "INPUT" && ["checkbox", "radio"].includes(typeOf(box)));
+    };
+    const isPick = (n) => ["option", "switch"].includes(roleOf(boxOf(n)));
+    const POPUPS = ["true", "menu", "listbox", "tree", "grid"];
+    const checkedOf = (n) => {
+        const box = boxOf(n), aria = attr(box, "aria-checked");
+        if (aria === "true" || aria === "false") return aria === "true";
+        return tag(box) === "INPUT" && ["checkbox", "radio"].includes(typeOf(box)) && !aria && !box.indeterminate ? !!box.checked : null;
+    };
     const kindOf = (n) => {
         if (!activating(n)) {
             if (isField(n)) return "field";
             const style = styleOf(n);
-            return style && style.cursor === "pointer" && !isDialog(n) ? "area" : "text";
+            if (!style || style.cursor !== "pointer" || isDialog(n)) return "text";
+            const link = nearest(n, "a");
+            return link && !opens(link) ? "button" : "area";
         }
         if (tag(n) === "SUMMARY" || SETTING_ROLES.has(roleOf(n)) || (tag(n) === "INPUT" && ["checkbox", "radio"].includes(typeOf(n)))) return "setting";
         // Un bouton qui déplie ou ouvre un menu ne répond pas à la question.
-        if (attr(n, "aria-expanded") !== null || ["true", "menu", "listbox", "tree", "grid"].includes(attr(n, "aria-haspopup"))) return "setting";
+        if (attr(n, "aria-expanded") !== null || POPUPS.includes(attr(n, "aria-haspopup"))) return "setting";
         if (roleOf(n) === "link" && tag(n) !== "A") return "link";  // ligne d'une messagerie
-        const href = String(attr(n, "href") || "").trim();
-        if (tag(n) === "A" && !["button", "menuitem"].includes(roleOf(n)) && href && !/^(#|javascript:)/i.test(href)) return "link";
+        if (tag(n) === "A" && roleOf(n) !== "button" && opens(n)) return "link";
         return "button";
     };
     // Balises en ligne : « Supprimer <b>notes.txt</b> définitivement ? » est un seul texte.
@@ -254,7 +282,8 @@ function triggerProbe(spec) {
         const [dialog, ...outer] = dialogsOf(n);
         return dialog ? { dialog, ...(outer.length ? { outer } : {}) } : {};
     };
-    const controlOf = (n) => ({ name: nameOf(n), kind: kindOf(n), ...around(n) });
+    const controlOf = (n) => ({ name: nameOf(n), kind: kindOf(n), ...(isChoice(n) ? { choice: true } : isPick(n) ? { pick: true } : {}),
+        ...(attr(n, "aria-pressed") !== null ? { pressed: true } : {}), ...around(n) });
     // Sans élément actif : toutes les boîtes ouvertes, dont un écouteur de la page peut recevoir Entrée (la plus récente dans enter).
     const openDialog = () => {
         const shown = deepDescendants(doc).filter(n => {
@@ -374,28 +403,77 @@ function triggerProbe(spec) {
     // Un champ dans un contrôle (réponse dans un role=treeitem) : la frappe va au champ, son formulaire part de lui.
     const anchor = isField(el) ? el : clickable || el;
     const controls = [anchor, ...others].map(controlOf);
+    // L'élément visé dans une ligne, un lien ou une option porte parfois son propre nom (« Envoyer » dans « Bob Martin »).
+    if (anchor === clickable) for (let n = el; n && n !== clickable && !controls[0].own; n = parentOf(n)) {
+        const own = nameOf(n);
+        if (own && own !== controls[0].name) controls[0].own = own;
+    }
     const fieldsIn = (root) => descendants(root).filter(n => isField(n) && !(n.isContentEditable && parentOf(n) && parentOf(n).isContentEditable));
+    // Les champs dont la valeur est lue : shadow roots et éditeurs dans un cadre (TinyMCE) compris. Un cadre d'une autre origine
+    // n'est « illisible » que s'il a l'allure d'un éditeur : un captcha ou une publicité ne porte aucune saisie.
+    let fieldsUnreadable = false;
+    const EDITOR_FRAME = /\b(rich ?text|text ?area|editors?|editeur|wysiwyg|tinymce|mce|ckeditor|cke|composer)\d*\b/;
+    const isHost = (n) => !!n.isContentEditable && !(parentOf(n) && parentOf(n).isContentEditable);
+    const writtenFields = (root) => {
+        const found = [];
+        for (const n of deepDescendants(root)) {
+            if (isField(n) && (!n.isContentEditable || isHost(n))) { found.push({ f: n }); continue; }
+            if (tag(n) !== "IFRAME" || hidden(n)) continue;
+            let inner = null, size = null;
+            try { size = n.getBoundingClientRect(); } catch (_) {}
+            if (!size || size.width < 2 || size.height < 2) continue;
+            try { inner = n.contentDocument; } catch (_) {}
+            const hints = ["title", "aria-label", "name", "id", "class"].map(a => attr(n, a) || "").join(" ")
+                .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ");
+            if (!inner || !inner.body) { if (EDITOR_FRAME.test(hints)) fieldsUnreadable = true; continue; }
+            const editors = inner.body.isContentEditable || inner.designMode === "on" ? [inner.body]
+                : deepDescendants(inner.body).filter(e => (tag(e) === "TEXTAREA" || isHost(e)) && !hidden(e));
+            for (const f of editors) found.push({ f, label: clip(attr(n, "title") || attr(n, "aria-label"), 160) || "editor", rich: tag(f) !== "TEXTAREA" });
+        }
+        return found;
+    };
     // Formulaire concerné : <form>, sinon boîte de dialogue ou role=form, sinon le plus proche ancêtre qui contient un
     // champ et un bouton, s'il a l'allure d'une zone de rédaction (3 champs au plus : messagerie). Une section plus large
     // (champs et boutons sans lien) n'est pas un formulaire.
     let container = (anchor.form && anchor.form.nodeType === 1 ? anchor.form : null)
         || (typeof anchor.closest === "function" ? anchor.closest("form") : null);
     const isForm = !!container;
+    // Un document en cours d'écriture (haut, titré ou mis en forme), pas un message : le « Publier » de l'en-tête n'est pas son bouton.
+    const isDocument = (n) => {
+        if (!isField(n) || !(n.isContentEditable || tag(n) === "TEXTAREA")) return false;
+        let top = n;
+        while (top.isContentEditable && parentOf(top) && parentOf(top).isContentEditable) top = parentOf(top);
+        let height = 0;
+        try { height = Number(top.getBoundingClientRect().height) || 0; } catch (_) {}
+        return height > 200 || descendants(top).some(c => /^(H[1-6]|FIGURE|TABLE)$/.test(tag(c)))
+            || descendants(nearest(top, "main") || nearest(top, "[role='main']") || top).some(c => roleOf(c) === "toolbar");
+    };
+    const inHeader = (n) => { for (; n; n = parentOf(n)) if (["HEADER", "NAV"].includes(tag(n)) || ["banner", "navigation"].includes(roleOf(n))) return true; return false; };
+    let skipHeader = false;
     let block = false;  // ni formulaire ni boîte de dialogue : un simple bloc de la page
     if (!container && typeof anchor.closest === "function") container = anchor.closest("[role='dialog'], dialog, [role='form']");
     if (!container) {
         for (let n = parentOf(anchor), i = 0; n && n.nodeType === 1 && i < 10; n = parentOf(n), i++) {
             if (tag(n) === "BODY" || tag(n) === "HTML") break;
             const inside = fieldsIn(n).length;
-            if ((inside || isField(anchor)) && descendants(n).some(activating)) { container = inside <= 3 ? n : null; block = !!container; break; }
+            if ((inside || isField(anchor)) && descendants(n).some(c => activating(c) && !(skipHeader && inHeader(c)))) { container = inside <= 3 ? n : null; block = !!container; break; }
+            if (tag(n) === "MAIN" || roleOf(n) === "main") skipHeader = isDocument(anchor);
         }
     }
     const isSubmit = (n) => (tag(n) === "BUTTON" && ["", "submit"].includes(String(attr(n, "type") || "").toLowerCase()))
         || (tag(n) === "INPUT" && ["submit", "image"].includes(typeOf(n)));
-    const buttonsIn = (root) => descendants(root).filter(n => activating(n) && (tag(n) !== "A" || roleOf(n) === "button")
+    const buttonsIn = (root) => descendants(root).filter(n => activating(n) && !(skipHeader && inHeader(n)) && (tag(n) !== "A" || roleOf(n) === "button")
         && !["checkbox", "radio", "switch", "option", "tab", "treeitem"].includes(roleOf(n)));
     // Entrée hors d'un bouton : le bouton par défaut du formulaire (le premier de type submit), sinon un écouteur inconnu.
-    const byDefault = isForm ? descendants(container).find(isSubmit) : null;
+    // Boutons d'envoi que le formulaire possède, dans l'ordre du document : ceux placés dehors avec form="id" compris.
+    const ownedSubmits = () => {
+        const inside = new Set(descendants(container));
+        let root = null;
+        try { root = container.getRootNode(); } catch (_) {}
+        return descendants(root && root.querySelectorAll ? root : docOf(container)).filter(n => isSubmit(n) && (n.form ? n.form === container : inside.has(n)));
+    };
+    const owned = isForm ? ownedSubmits() : [];
+    const byDefault = owned[0] || null;
     const enter = byDefault ? controlOf(byDefault) : { name: "", kind: "button", ...around(anchor) };
     enter.newline = tag(anchor) === "TEXTAREA" || tag(anchor) === "SELECT" || !!anchor.isContentEditable;
     let submits = [];
@@ -404,19 +482,17 @@ function triggerProbe(spec) {
     const attachments = [];
     const RECIPIENT = /(^|[^a-z])(to|cc|bcc|recipients?|destinataires?|emails?|e-mail|mail|phone|tel|mobile|numero)([^a-z]|$)/i;
     if (container) {
-        const buttons = buttonsIn(container);
-        const preferred = isForm ? buttons.filter(isSubmit) : [];
-        submits = (preferred.length ? preferred : buttons).slice(0, 20).map(nameOf).filter(Boolean);
-        for (const f of fieldsIn(container).slice(0, 40)) {
-            const type = typeOf(f) || (f.isContentEditable ? "contenteditable" : tag(f).toLowerCase());
-            const label = nameOf(f) || clip(attr(f, "name") || attr(f, "id"), 80);
+        submits = (owned.length ? owned : buttonsIn(container)).slice(0, 20).map(nameOf).filter(Boolean);
+        for (const { f, label: frame, rich } of writtenFields(container).slice(0, 40)) {
+            const type = rich ? "contenteditable" : typeOf(f) || (f.isContentEditable ? "contenteditable" : tag(f).toLowerCase());
+            const label = frame || nameOf(f) || clip(attr(f, "name") || attr(f, "id"), 80);
             if (sensitive(f)) { fields.push({ label, type, masked: true }); continue; }
             let value;
             if (tag(f) === "SELECT") {
                 const opts = Array.from(f.options || []);
                 const chosen = opts.filter(o => o.selected);
                 value = (chosen.length ? chosen : opts.slice(0, 1)).map(o => clip(o.text !== undefined ? o.text : o.textContent, 120)).join(", ");
-            } else if (f.isContentEditable || (typeof f.value !== "string")) {
+            } else if (rich || f.isContentEditable || (typeof f.value !== "string")) {
                 value = clip(f.innerText !== undefined && f.innerText !== null ? f.innerText : f.textContent, 131072);
             } else {
                 value = clip(f.value, 131072);
@@ -527,6 +603,7 @@ function triggerProbe(spec) {
     }
     let url = "";
     try { url = String(win.location && win.location.href || ""); } catch (_) {}
+    const checked = checkedOf(anchor);
     return {
         success: true,
         tagName: el.tagName || null,
@@ -544,6 +621,9 @@ function triggerProbe(spec) {
         composer,
         ...shortcutsOf(),
         fields,
+        ...(fieldsUnreadable ? { fieldsUnreadable } : {}),
+        ...(checked === null ? {} : { checked }),
+        ...(clickable && anchor === clickable && (roleOf(clickable) === "combobox" || POPUPS.includes(attr(clickable, "aria-haspopup"))) ? { popup: true } : {}),
         recipients: Array.from(new Set(recipients)).slice(0, 50),
         attachments: Array.from(new Set(attachments)).slice(0, 50),
         tabTitle: clip(doc && doc.title, 200),

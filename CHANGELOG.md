@@ -5,6 +5,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.45.1] - 2026-12-22
+
+A second look at the safety rules, from the everyday gestures of real kinds of sites rather than from what had changed.
+
+### Security
+- Enter or Space after Tab, F6, or an arrow on a button, tab or radio button in the same call is refused (`not_done`):
+  the key would press a control nobody checked. Sent alone with `browser_press_key`, it is checked on the real focus.
+- "Yes" or "OK" in a dialog drawn by the page is judged on its question ("Send this message to everyone?"), as a native
+  `confirm()` already was. The steps of a wizard, cookies, saving and leaving stay free.
+- Enter is checked on a submit button placed outside its form (`form="id"`).
+- `browser_check` asks for the accord on a control that publishes or orders at once ("Make public"); `browser_fill_form`
+  refuses such a field before its first gesture.
+- Text in shadow roots and in embedded editors counts as entered data.
+- More transfer, booking, refund, payment and post buttons are recognized in English and French ("Transfer funds",
+  "Confirm booking", "Régler ma commande", "Rembourser").
+
+### Fixed
+- A price alone no longer asks for the accord on product links, mail rows, delivery choices and price filters. A button
+  or a `confirm()` with an amount still does.
+- Links, rows, menus and tabs that only carry a title ("How to buy a car", "Purchase history") are free; commands such
+  as "Buy now" or "Send invoice" still ask.
+- Undoing, refusing or leaving ("Undo send", "Ne pas envoyer") no longer asks; "You can't undo a payment" still does.
+- On a page whose title mentions payment, cookie banners and confirming a choice, an address, a promo code or a delivery
+  slot are free; every other confirmation still asks.
+- Choosing how to pay or what to receive with a radio button, a box or an option is free.
+- "Continue editing", "Save draft" and "Stay on this page" are no longer taken for a permanent deletion.
+- A new line in a page editor is no longer blocked by a "Publish" button in the page header.
+- Documentation: README limits (non-Latin labels, tab ownership), SECURITY.md (permanent deletion), and `browser_eval`
+  and `browser_cdp_send` must not be used for a permanent deletion either.
+- CI: the bench tasks run every week in the current stable Chrome.
+
 ## [2.45.0] - 2026-12-22
 
 Safety rules shared with NexusWindows, adapted to web pages.
@@ -2817,7 +2848,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...HEAD
+[2.45.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...v2.45.1
 [2.45.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...v2.45.0
 [2.44.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...v2.44.0
 [2.43.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...v2.43.2
