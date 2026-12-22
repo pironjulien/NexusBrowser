@@ -24,6 +24,15 @@ public sealed partial class ComInteropTests
     }
 
     [Fact]
+    public void ATaskDeletedWhileItIsReadIsAbsentAndOtherErrorsStillShow()
+    {
+        // 2026-12-22, CI: Windows deleted the expired task between GetTask and get_State.
+        Assert.Null(WindowsTaskStore.UnlessDeleted<string>(() => throw Marshal.GetExceptionForHR(unchecked((int)0x80070002))!));
+        Assert.Equal("Ready", WindowsTaskStore.UnlessDeleted(() => "Ready"));
+        Assert.Throws<UnauthorizedAccessException>(() => WindowsTaskStore.UnlessDeleted<string>(() => throw Marshal.GetExceptionForHR(unchecked((int)0x80070005))!));
+    }
+
+    [Fact]
     public void AnInstalledProductTaskIsReadWithItsDefinitionAndState()
     {
         var tasks = new WindowsTaskStore();

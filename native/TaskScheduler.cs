@@ -46,12 +46,19 @@ internal sealed partial class WindowsTaskStore : ITaskStore
         return task;
     }
 
-    public string? Xml(string name) => Find(name)?.GetXml();
+    /// <summary>Null when the task disappears between its lookup and its reading (Windows deletes an expired task by itself).</summary>
+    internal static T? UnlessDeleted<T>(Func<T> read) where T : class
+    {
+        try { return read(); }
+        catch (Exception ex) when (Missing(ex.HResult)) { return null; }
+    }
+
+    public string? Xml(string name) => Find(name) is { } task ? UnlessDeleted(task.GetXml) : null;
 
     public string State(string name)
     {
         if (Find(name) is not { } task) return "Absent";
-        return task.GetState() switch { 1 => "Disabled", 2 => "Queued", 3 => "Ready", 4 => "Running", _ => "Unknown" };
+        return UnlessDeleted(() => task.GetState() switch { 1 => "Disabled", 2 => "Queued", 3 => "Ready", 4 => "Running", _ => "Unknown" }) ?? "Absent";
     }
 
     public void Register(string name, string xml) =>
