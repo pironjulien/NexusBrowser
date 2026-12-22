@@ -106,8 +106,8 @@
       },
       "Tomlyn": {
         "type": "Transitive",
-        "resolved": "2.11.1",
-        "contentHash": "ePC5kPidQngNoOi7jCDeRo5hbXS5uV3o4CAzz5QaxkDo1IhgM0QtGinuI03tqj8/Dl/FigRG4gRiatUsV3pcrA=="
+        "resolved": "2.11.2",
+        "contentHash": "PRHucSDZJOz2Shuk65FC5SU4m2RnwaLo3shEdOXJv4vNdcSb7nK2JEkGTF1HtQhH0pqAOtq9tpFOiCXDj+giVg=="
       },
       "xunit.analyzers": {
         "type": "Transitive",
@@ -183,7 +183,7 @@
           "Microsoft.DotNet.ILCompiler": "[11.0.1, )",
           "Microsoft.NET.ILLink.Tasks": "[11.0.1, )",
           "SkiaSharp": "[4.159.0, )",
-          "Tomlyn": "[2.11.1, )"
+          "Tomlyn": "[2.11.2, )"
         }
       }
     }

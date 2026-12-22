@@ -26,9 +26,9 @@
       },
       "Tomlyn": {
         "type": "Direct",
-        "requested": "[2.11.1, )",
-        "resolved": "2.11.1",
-        "contentHash": "ePC5kPidQngNoOi7jCDeRo5hbXS5uV3o4CAzz5QaxkDo1IhgM0QtGinuI03tqj8/Dl/FigRG4gRiatUsV3pcrA=="
+        "requested": "[2.11.2, )",
+        "resolved": "2.11.2",
+        "contentHash": "PRHucSDZJOz2Shuk65FC5SU4m2RnwaLo3shEdOXJv4vNdcSb7nK2JEkGTF1HtQhH0pqAOtq9tpFOiCXDj+giVg=="
       },
       "SkiaSharp.NativeAssets.macOS": {
         "type": "Transitive",

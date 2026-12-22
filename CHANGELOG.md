@@ -5,6 +5,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.45.0] - 2026-12-22
+
+Safety rules shared with NexusWindows, adapted to web pages.
+
+### Added
+- Deleting for good needs confirm=true (no token: the destruction stays on the user's side): a button that says it
+  ("Delete forever", "Empty trash"), a link or clickable row whose whole label is that command, any button but a refusal
+  in a page dialog that asks it, Enter and Space on such a button, accepting such a confirm() or prompt(), and a WebMCP
+  tool that says it deletes for good. The answer quotes the question. "Move to trash" stays free, and a text that only
+  mentions a deletion (cookie banner, terms, "deleted after 30 days", a mail's title) blocks nothing.
+- That question is read in English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Turkish, Russian,
+  Ukrainian, Chinese, Japanese, Korean and Arabic.
+- Send, pay, buy, order and publish need the accord in Polish, Turkish, Russian, Ukrainian, Chinese, Japanese and
+  Korean, for common Arabic labels and for more Dutch, German, Spanish and Italian ones: on buttons, in form submissions
+  and in native dialogs. States and menus ("已发送", "送信済み", "Zamówienia") stay free.
+
+### Changed
+- Confirm buttons on payment pages need the accord in all these languages, no longer in French and English only.
+- A safety policy with a missing or invalid section is refused, naming the section: the gestures it guards stop, while
+  the session and the page reads go on.
+- Dependencies: Tomlyn 2.11.2, devtools-protocol 0.0.1770789 (type check only), shared release workflows v1.12.9.
+- README: benchmark table of the latest runs, six tools.
+
+### Fixed
+- A "Comment", "Share", "Forward" or "Submit" button outside any readable block (directly in the page's body, or in a
+  section of many fields) asks for the accord when a filled text box sits just before it, and the summary shows that text.
+
 ## [2.44.0] - 2026-12-21
 
 Fixes from an audit of 2.43.2 (21/12/2026): its code, the December logs and the comparative bench.
@@ -2790,7 +2817,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...HEAD
+[2.45.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...v2.45.0
 [2.44.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...v2.44.0
 [2.43.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.1...v2.43.2
 [2.43.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.0...v2.43.1

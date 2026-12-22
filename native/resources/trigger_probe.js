@@ -6,6 +6,10 @@
 // spec : {mark} | {selector, index} | {text} | {id, tag, point, box} (candidat de l'action find) | {} (élément actif) ;
 // keys (["Alt+S"]) : raccourcis envoyés, dont les contrôles visés sont rendus (accesskey, aria-keyshortcuts) ;
 // shortcutsUnnamed : combien d'entre eux n'ont aucun nom lisible.
+// controls : ce que le clic active ({name, kind: button | link | area (ligne ou carte cliquable sans rôle) | setting | field | text}), avec la boîte de dialogue de la page qui
+// l'entoure (dialog : ses textes, ses boutons et ses cases à cocher, bornés ; outer : les boîtes autour de celle-ci) ; enter : ce qu'Entrée active quand le focus n'est pas sur un
+// bouton (bouton par défaut du formulaire) ; shortcutControls : de même pour les raccourcis ;
+// otherDialogs : sans focus, les autres boîtes ouvertes.
 function triggerProbe(spec) {
     const win = typeof window !== "undefined" ? window : globalThis;
     const doc = typeof document !== "undefined" ? document : null;
@@ -149,6 +153,117 @@ function triggerProbe(spec) {
         }
         return null;
     }
+    // --- Boîte de dialogue de la page autour d'un contrôle, et ce qu'elle demande.
+    const styleOf = (n) => { try { return win.getComputedStyle(n); } catch (_) { return null; } };
+    const hidden = (n) => {
+        if (attr(n, "hidden") !== null) return true;
+        const style = styleOf(n);
+        return !!style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse");
+    };
+    const isDialog = (n) => tag(n) === "DIALOG" || ["dialog", "alertdialog"].includes(roleOf(n)) || attr(n, "aria-modal") === "true";
+    const SETTING_ROLES = new Set(["checkbox", "radio", "switch", "tab", "option", "treeitem", "menuitemcheckbox", "menuitemradio"]);
+    const kindOf = (n) => {
+        if (!activating(n)) {
+            if (isField(n)) return "field";
+            const style = styleOf(n);
+            return style && style.cursor === "pointer" && !isDialog(n) ? "area" : "text";
+        }
+        if (tag(n) === "SUMMARY" || SETTING_ROLES.has(roleOf(n)) || (tag(n) === "INPUT" && ["checkbox", "radio"].includes(typeOf(n)))) return "setting";
+        // Un bouton qui déplie ou ouvre un menu ne répond pas à la question.
+        if (attr(n, "aria-expanded") !== null || ["true", "menu", "listbox", "tree", "grid"].includes(attr(n, "aria-haspopup"))) return "setting";
+        if (roleOf(n) === "link" && tag(n) !== "A") return "link";  // ligne d'une messagerie
+        const href = String(attr(n, "href") || "").trim();
+        if (tag(n) === "A" && !["button", "menuitem"].includes(roleOf(n)) && href && !/^(#|javascript:)/i.test(href)) return "link";
+        return "button";
+    };
+    // Balises en ligne : « Supprimer <b>notes.txt</b> définitivement ? » est un seul texte.
+    const INLINE = new Set(["A", "ABBR", "B", "BDI", "BDO", "CITE", "CODE", "DEL", "DFN", "EM", "FONT", "I", "INS", "KBD", "MARK", "Q", "S", "SAMP",
+        "SLOT", "SMALL", "SPAN", "STRONG", "SUB", "SUP", "TIME", "U", "VAR", "WBR"]);
+    const SKIP_ROLES = new Set(["grid", "listbox", "menu", "menubar", "row", "table", "tablist", "tree", "treegrid"]);
+    // Un texte trop long garde son début et sa fin (« ... cette action est irréversible »).
+    const bounded = (v) => { const t = clip(v, 1e6); return t.length > 500 ? t.slice(0, 300) + " … " + t.slice(-200) : t; };
+    // Un tableau de données a un en-tête ou plus de 3 lignes ; les autres sont de la mise en page, où tient parfois la question.
+    const isDataTable = (n) => !["presentation", "none"].includes(roleOf(n)) && (descendants(n).some(c => tag(c) === "TH" || tag(c) === "CAPTION") || descendants(n).filter(c => tag(c) === "TR").length > 3);
+    // Un <div> cliquable (cursor: pointer, que ses enfants héritent) sert de bouton.
+    const pointer = (n) => { const style = n && n.nodeType === 1 ? styleOf(n) : null; return !!style && style.cursor === "pointer"; };
+    const isPlainButton = (n) => {
+        if (activating(n) || editable(n) || tag(n) === "LABEL" || !pointer(n) || pointer(parentOf(n)) || descendants(n).some(c => activating(c) || editable(c))) return false;
+        const name = nameOf(n);
+        return name.length > 0 && name.length <= 80 && !/[?？]/.test(name);
+    };
+    const readDialog = (dialog) => {
+        const texts = [], buttons = [], options = [], links = [];
+        let line = "", seen = 0;
+        const add = (list, v) => { const t = bounded(v); if (t && !list.includes(t)) list.push(t); };
+        const flush = () => { add(texts, line); line = ""; };
+        const kidsOf = (n) => {
+            if (tag(n) === "SLOT" && typeof n.assignedNodes === "function") { const given = Array.from(n.assignedNodes({ flatten: true })); if (given.length) return given; }
+            if (tag(n) === "IFRAME") { const inner = n.contentDocument; return inner && inner.body ? [inner.body] : []; }
+            return Array.from((n.shadowRoot || n).childNodes || []);
+        };
+        const walk = (n, depth) => {
+            if (!n || depth > 60 || ++seen > 4000) return;
+            if (n.nodeType === 3) { line += String(n.data !== undefined ? n.data : n.textContent || ""); return; }
+            if (n.nodeType !== 1 || SKIP_TEXT.has(tag(n)) || hidden(n)) return;
+            if (n !== dialog) {
+                if (isDialog(n) || SKIP_ROLES.has(roleOf(n)) || (tag(n) === "TABLE" && isDataTable(n))) return;
+                if (isPlainButton(n)) { flush(); buttons.push(clip(nameOf(n), 120)); return; }
+                const box = tag(n) === "LABEL" ? n.control || null : null;
+                if (activating(n) || (box && ["checkbox", "radio"].includes(typeOf(box)))) {
+                    const kind = box ? "setting" : kindOf(n);
+                    if (kind === "link") add(links, clip(nameOf(n), 120));
+                    if (kind === "button" || (kind === "link" && tag(n) !== "A")) { flush(); buttons.push(clip(nameOf(n), 120)); return; }
+                    if (kind === "setting") { flush(); add(options, nameOf(n)); return; }
+                } else if (editable(n)) return;
+            }
+            const block = !INLINE.has(tag(n));
+            if (block) flush();
+            let kids = [];
+            try { kids = kidsOf(n); } catch (_) {}
+            for (const kid of kids) walk(kid, depth + 1);
+            if (block) flush();
+        };
+        add(texts, attr(dialog, "aria-label"));
+        walk(dialog, 0);
+        flush();
+        // Une longue liste sous la question : le début et la fin suffisent.
+        const kept = texts.length > 16 ? texts.slice(0, 10).concat(texts.slice(-6)) : texts;
+        return { texts: kept, buttons, options: options.slice(0, 5), links: links.slice(0, 20) };
+    };
+    const dialogsRead = new Map();
+    // Les boîtes autour d'un contrôle, de la plus proche à la plus large ; une boîte sans texte donne ses boutons à la suivante, et
+    // « own » dit les boutons propres d'une boîte qui en contient une autre.
+    const dialogsOf = (node) => {
+        const found = [];
+        let below = [];
+        for (let n = node, i = 0; n && i < 200; i++) {
+            if (n.nodeType === 1 && isDialog(n)) {
+                if (!dialogsRead.has(n)) dialogsRead.set(n, readDialog(n));
+                const { texts, buttons, options, links } = dialogsRead.get(n);
+                const all = buttons.concat(below);
+                if (texts.length && found.length < 4) found.push({ texts, buttons: all.slice(0, 20), options, ...(links.length ? { links } : {}), ...(found.length ? { own: buttons.slice(0, 20) } : {}) });
+                below = all;
+            }
+            let up = parentOf(n);
+            if (!up) { try { up = docOf(n).defaultView.frameElement; } catch (_) {} }
+            n = up || null;
+        }
+        return found;
+    };
+    const around = (n) => {
+        const [dialog, ...outer] = dialogsOf(n);
+        return dialog ? { dialog, ...(outer.length ? { outer } : {}) } : {};
+    };
+    const controlOf = (n) => ({ name: nameOf(n), kind: kindOf(n), ...around(n) });
+    // Sans élément actif : toutes les boîtes ouvertes, dont un écouteur de la page peut recevoir Entrée (la plus récente dans enter).
+    const openDialog = () => {
+        const shown = deepDescendants(doc).filter(n => {
+            if (!isDialog(n) || (tag(n) === "DIALOG" && attr(n, "open") === null) || hidden(n)) return false;
+            try { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0; } catch (_) { return false; }
+        });
+        const [enter, ...otherDialogs] = shown.reverse().map(n => ({ name: "", kind: "button", ...around(n) })).filter(c => c.dialog);
+        return enter ? { enter, ...(otherDialogs.length ? { otherDialogs } : {}) } : {};
+    };
     // Contrôles que les raccourcis envoyés activent : shortcutFound dès qu'un élément en porte un, shortcuts = leurs noms.
     const combo = (text) => {
         const parts = String(text).toLowerCase().split("+").map(p => (p.trim() === "ctrl" ? "control" : p.trim()));
@@ -162,8 +277,9 @@ function triggerProbe(spec) {
         const aimed = deepDescendants(doc).filter(n =>
             String(attr(n, "accesskey") || "").toLowerCase().split(/\s+/).some(k => k && letters.includes(k))
             || String(attr(n, "aria-keyshortcuts") || "").split(/\s+/).some(k => k && sent.includes(combo(k))));
-        const names = aimed.filter(activating).map(nameOf);
-        return { shortcutFound: aimed.length > 0, shortcuts: names.filter(Boolean).slice(0, 5), shortcutsUnnamed: names.filter(name => !name).length };
+        const active = aimed.filter(activating);
+        const names = active.map(nameOf);
+        return { shortcutFound: aimed.length > 0, shortcutControls: active.slice(0, 5).map(controlOf), shortcuts: names.filter(Boolean).slice(0, 5), shortcutsUnnamed: names.filter(name => !name).length };
     };
     const notFound = (reason) => ({ success: false, notFound: true, reason, ...shortcutsOf(), tabTitle: clip(doc && doc.title, 200) });
     // A target that matched nothing: where to look instead of guessing another selector.
@@ -178,6 +294,7 @@ function triggerProbe(spec) {
     // --- Cible : même règle que les gestes (mark, sélecteur ou mark « #N », texte, candidat de find, élément actif).
     let el = null;
     let alsoLabels = [];
+    let others = [];
     const som = win.__nexus_som_elements;
     if (spec.mark !== undefined && spec.mark !== null) {
         el = som && typeof som.get === "function" ? (som.get(Number(spec.mark)) || null) : null;
@@ -207,7 +324,8 @@ function triggerProbe(spec) {
         pool.sort((a, b) => nameOf(a).length - nameOf(b).length);
         el = pool[0] || null;
         if (!el) return notFound("No element with text " + JSON.stringify(search) + LOOK);
-        alsoLabels = pool.slice(1, 6).map(nameOf).filter(Boolean);
+        others = pool.slice(1, 6);
+        alsoLabels = others.map(nameOf).filter(Boolean);
     } else if (spec.id || spec.point) {
         const wanted = String(spec.tag || "").toUpperCase();
         if (spec.id && doc.getElementById) {
@@ -244,7 +362,7 @@ function triggerProbe(spec) {
             if (!inner || inner === a) break;
             a = inner;
         }
-        if (!a || tag(a) === "BODY" || tag(a) === "HTML") return notFound("No element has focus");
+        if (!a || tag(a) === "BODY" || tag(a) === "HTML") return { ...notFound("No element has focus"), ...openDialog() };
         el = a;
     }
 
@@ -255,6 +373,7 @@ function triggerProbe(spec) {
     }
     // Un champ dans un contrôle (réponse dans un role=treeitem) : la frappe va au champ, son formulaire part de lui.
     const anchor = isField(el) ? el : clickable || el;
+    const controls = [anchor, ...others].map(controlOf);
     const fieldsIn = (root) => descendants(root).filter(n => isField(n) && !(n.isContentEditable && parentOf(n) && parentOf(n).isContentEditable));
     // Formulaire concerné : <form>, sinon boîte de dialogue ou role=form, sinon le plus proche ancêtre qui contient un
     // champ et un bouton, s'il a l'allure d'une zone de rédaction (3 champs au plus : messagerie). Une section plus large
@@ -275,6 +394,10 @@ function triggerProbe(spec) {
         || (tag(n) === "INPUT" && ["submit", "image"].includes(typeOf(n)));
     const buttonsIn = (root) => descendants(root).filter(n => activating(n) && (tag(n) !== "A" || roleOf(n) === "button")
         && !["checkbox", "radio", "switch", "option", "tab", "treeitem"].includes(roleOf(n)));
+    // Entrée hors d'un bouton : le bouton par défaut du formulaire (le premier de type submit), sinon un écouteur inconnu.
+    const byDefault = isForm ? descendants(container).find(isSubmit) : null;
+    const enter = byDefault ? controlOf(byDefault) : { name: "", kind: "button", ...around(anchor) };
+    enter.newline = tag(anchor) === "TEXTAREA" || tag(anchor) === "SELECT" || !!anchor.isContentEditable;
     let submits = [];
     const fields = [];
     const recipients = [];
@@ -314,6 +437,44 @@ function triggerProbe(spec) {
             }
         }
     }
+    // Bouton dont aucun bloc ne donne la zone de rédaction (enfant direct de <body>, section de plus de 3 champs, bloc sans
+    // zone de texte) : near rend la dernière zone de texte remplie placée avant lui, si elle est proche à l'écran et n'est
+    // ni dans un autre formulaire, ni hors de l'élément de liste, de l'en-tête ou du volet du bouton. between : les
+    // boutons qui les séparent (l'un d'eux envoie peut-être déjà ce texte) ; tall : un document plutôt qu'un message.
+    const APART = new Set(["LI", "TR", "ARTICLE", "HEADER", "FOOTER", "NAV", "ASIDE"]);
+    const APART_ROLES = new Set(["listitem", "row", "article", "banner", "contentinfo", "navigation", "complementary", "dialog", "alertdialog"]);
+    const isWriting = (n) => (tag(n) === "TEXTAREA" || (!!n.isContentEditable && !(parentOf(n) && parentOf(n).isContentEditable)))
+        && !activating(n) && !["searchbox", "combobox"].includes(roleOf(n));
+    const writtenIn = (n) => clip(n.isContentEditable ? (n.innerText !== undefined && n.innerText !== null ? n.innerText : n.textContent) : n.value, 131072);
+    const nearComposer = () => {
+        if (anchor !== clickable || controls[0].kind !== "button" || (container && !(block && !descendants(container).some(isWriting)))) return null;
+        const order = deepDescendants(docOf(anchor));
+        const at = order.indexOf(anchor);
+        const boxes = order.slice(0, Math.max(at, 0)).filter(isWriting);
+        if (!boxes.length) return null;
+        const above = (n) => { const up = new Set(); for (let p = parentOf(n); p; p = parentOf(p)) up.add(p); return up; };
+        const mine = above(anchor);
+        const separate = (n) => isDialog(n) || tag(n) === "FORM" || APART.has(tag(n)) || APART_ROLES.has(roleOf(n));
+        const rect = (n) => { try { return n.getBoundingClientRect(); } catch (_) { return null; } };
+        const b = rect(anchor);
+        for (const f of boxes.reverse()) {
+            const r = rect(f);
+            if (!r || !b || r.width < 2 || r.height < 2 || hidden(f)) continue;
+            if (sensitive(f) || f.readOnly || f.disabled || attr(f, "aria-readonly") === "true" || !writtenIn(f)) continue;
+            const down = Math.max(b.y - (r.y + r.height), r.y - (b.y + b.height));
+            const aside = Math.max(b.x - (r.x + r.width), r.x - (b.x + b.width));
+            // Dessous, un bouton passé à la ligne ou aligné de l'autre côté est encore le sien ; à côté, il doit le toucher presque.
+            if (down > 200 || aside > (down < 0 ? 200 : 600)) continue;
+            const its = above(f);
+            if ([...mine].some(n => !its.has(n) && separate(n)) || [...its].some(n => !mine.has(n) && separate(n))) continue;
+            const between = order.slice(order.indexOf(f) + 1, at).filter(n => activating(n) && kindOf(n) === "button").map(nameOf).filter(Boolean);
+            const height = Number(win.innerHeight) || 0;
+            return { label: nameOf(f) === writtenIn(f).slice(0, 160) ? "" : nameOf(f), type: tag(f) === "TEXTAREA" ? "textarea" : "contenteditable",
+                value: writtenIn(f), between: between.slice(-20), tall: r.height > Math.max(400, height * 0.6) };
+        }
+        return null;
+    };
+    const near = nearComposer();
     // Zone de rédaction (messagerie, commentaire) où l'on appuie sur Entrée : le bouton d'envoi peut être un cran plus
     // loin que le premier bouton (« Emoji »), ou une icône sans nom. outer : boutons des blocs qui l'entourent (3 champs et
     // 20 boutons au plus, jamais au-delà de <main>). enter / chord : Entrée, ou Ctrl+Entrée, peut envoyer sans qu'aucun
@@ -371,10 +532,13 @@ function triggerProbe(spec) {
         tagName: el.tagName || null,
         label: nameOf(clickable || el),
         alsoLabels,
+        controls,
+        enter,
         clickable: !!clickable,
         field: isField(el),
         form: !!container,
         block,
+        ...(near ? { near } : {}),
         submits,
         outer: outer.slice(0, 20),
         composer,

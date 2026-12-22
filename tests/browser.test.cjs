@@ -2160,7 +2160,7 @@ function richDom(build, {frameOrigin = null} = {}) {
     const doc = listenable({title: 'Page', activeElement: null, __selection: null});
     const win = {
         dispatchEvent() {}, innerWidth: 1280, innerHeight: 4000, __nexus_som_elements: new Map(),
-        getComputedStyle: (el) => ({display: el.hiddenStyle ? 'none' : (el.inline ? 'inline' : 'block'), visibility: 'visible', paddingLeft: '0', paddingTop: '0'}),
+        getComputedStyle: (el) => ({display: el.hiddenStyle ? 'none' : (el.inline ? 'inline' : 'block'), visibility: 'visible', cursor: el.closest && el.closest('[data-pointer]') ? 'pointer' : 'auto', paddingLeft: '0', paddingTop: '0'}),
         getSelection: () => ({
             removeAllRanges() { doc.__selection = null; },
             addRange(range) { doc.__selection = {el: range.el, all: !range.collapsed}; },
@@ -7714,4 +7714,160 @@ test('2.44.0 WebMCP : le formulaire d\'un outil est lu par source (Chrome 160) c
     assert.deepEqual(await read({origin: 'https://shop.example', window: win}), expected);
     assert.deepEqual(await read({origin: 'https://shop.example'}), ['frame', {unreadable: true}]);
     assert.deepEqual(await read({origin: 'https://ads.example', source: foreign}), ['frame', null]);
+});
+
+// Suppression définitive : ce que la sonde rend de la boîte de dialogue autour du contrôle visé.
+const NOTE_DIALOG = (h, ...more) => h('div', {role: 'dialog', id: 'dlg', 'aria-label': 'Delete note'},
+    h('h2', {}, 'Delete ', h('b', {}, 'notes.txt'), '?'), h('p', {}, 'This can\'t be undone.'), h('p', {'data-hidden': ''}, 'Never shown'),
+    ...more, h('button', {id: 'yes'}, h('span', {id: 'icon'}, 'Delete')), h('button', {id: 'no', type: 'button'}, 'Cancel'));
+
+test('sonde : la question d\'une boîte de la page est rendue avec ses boutons, quel que soit le ciblage ; rien hors d\'une boîte', () => {
+    const dom = richDom((h) => [h('button', {id: 'out'}, 'Bold'), NOTE_DIALOG(h)]);
+    dom.win.__nexus_som_elements.set(3, dom.byId('yes'));
+    const probe = triggerProbeOf(dom);
+    const dialog = {texts: ['Delete note', 'Delete notes.txt?', 'This can\'t be undone.'], buttons: ['Delete', 'Cancel'], options: []};
+    for (const spec of [{selector: '#yes'}, {selector: '#icon'}, {mark: 3}, {id: 'yes', tag: 'button'}]) {
+        assert.deepEqual(probe(spec).controls, [{name: 'Delete', kind: 'button', dialog}], JSON.stringify(spec));
+    }
+    assert.deepEqual(probe({text: 'Cancel'}).controls[0], {name: 'Cancel', kind: 'button', dialog});
+    assert.deepEqual(probe({selector: '#out'}).controls, [{name: 'Bold', kind: 'button'}]);
+    // <dialog>, alertdialog et aria-modal ; une simple zone n'en est pas une.
+    for (const [tag, attrs, found] of [['dialog', {open: ''}, true], ['div', {role: 'alertdialog'}, true], ['div', {'aria-modal': 'true'}, true], ['div', {role: 'group'}, false]]) {
+        const other = richDom((h) => [h(tag, attrs, h('p', {}, 'Delete forever?'), h('button', {id: 'b'}, 'Yes'))]);
+        assert.equal(!!triggerProbeOf(other)({selector: '#b'}).controls[0].dialog, found, JSON.stringify([tag, attrs]));
+    }
+});
+
+test('sonde : liens, cases, menus et textes d\'une boîte distingués de ses boutons ; ni champ ni tableau dans ses textes', () => {
+    const dom = richDom((h) => [NOTE_DIALOG(h, h('a', {id: 'help', href: '/help'}, 'Learn more'), h('a', {id: 'fake', href: '#'}, 'Archive'),
+        h('label', {}, h('input', {id: 'box', type: 'checkbox'}), 'I understand'), h('button', {id: 'more', 'aria-expanded': 'false'}, 'Details'),
+        h('textarea', {id: 'why', value: 'secret'}, 'secret'), h('div', {contenteditable: 'true'}, 'my text'), h('table', {}, h('tr', {}, h('th', {}, 'Name')), h('tr', {}, h('td', {}, 'Permanently delete.txt'))))]);
+    const probe = triggerProbeOf(dom);
+    const kind = (id) => probe({selector: '#' + id}).controls[0].kind;
+    assert.deepEqual(['yes', 'help', 'fake', 'box', 'more', 'why', 'dlg'].map(kind), ['button', 'link', 'button', 'setting', 'setting', 'field', 'text']);
+    const {dialog} = probe({selector: '#yes'}).controls[0];
+    assert.deepEqual(dialog.buttons, ['Archive', 'Delete', 'Cancel']);
+    assert.deepEqual(dialog.options, ['I understand', 'Details']);
+    assert.ok(!/secret|my text|Permanently/.test(JSON.stringify(dialog)));
+});
+
+test('sonde : la question reste entière et bornée sous une longue liste ou un long texte', () => {
+    const dom = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'Delete these files?'), h('ul', {}, ...Array.from({length: 90}, (_, i) => h('li', {}, `file${i}.txt`))),
+        h('p', {}, 'x'.repeat(5000) + ' This cannot be undone.'), h('button', {id: 'yes'}, 'Yes'), ...Array.from({length: 40}, (_, i) => h('button', {}, `b${i}`)))]);
+    const {dialog} = triggerProbeOf(dom)({selector: '#yes'}).controls[0];
+    assert.equal(dialog.texts[0], 'Delete these files?');
+    assert.match(dialog.texts.at(-1), /This cannot be undone\.$/);
+    assert.deepEqual([dialog.texts.length, dialog.buttons.length], [16, 20]);
+    assert.ok(JSON.stringify(dialog).length < 10000);
+});
+
+test('sonde : ce qu\'Entrée active (bouton par défaut, écouteur inconnu, retour à la ligne, boîte ouverte sans focus)', () => {
+    const read = (build, id) => {
+        const dom = richDom(build);
+        if (id) dom.byId(id).focus();
+        return triggerProbeOf(dom)({});
+    };
+    const field = (h, tag = 'input') => h(tag, {id: 'f', 'aria-label': 'Name'});
+    const inForm = read((h) => [h('dialog', {open: ''}, h('form', {}, h('p', {}, 'Delete forever?'), field(h), h('button', {type: 'button'}, 'Help'), h('button', {}, 'Delete')))], 'f');
+    assert.deepEqual([inForm.enter.name, inForm.enter.newline, inForm.enter.dialog.texts], ['Delete', false, ['Delete forever?']]);
+    const loose = read((h) => [NOTE_DIALOG(h, field(h))], 'f');
+    assert.deepEqual([loose.enter.name, !!loose.enter.dialog], ['', true]);
+    assert.equal(read((h) => [NOTE_DIALOG(h, field(h, 'textarea'))], 'f').enter.newline, true);
+    assert.equal(read((h) => [h('p', {}, field(h))], 'f').enter.dialog, undefined);
+    // Aucun élément actif : la boîte ouverte et visible, jamais un <dialog> fermé.
+    const open = read((h) => [NOTE_DIALOG(h)]);
+    assert.deepEqual([open.notFound, open.enter.dialog.buttons], [true, ['Delete', 'Cancel']]);
+    assert.equal(read((h) => [h('dialog', {}, 'Delete forever?', h('button', {}, 'Yes'))]).enter, undefined);
+    // Raccourci : le contrôle qu'il active, avec sa boîte.
+    const keyed = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'Delete forever?'), h('button', {accesskey: 'y'}, 'Yes'))]);
+    assert.deepEqual(triggerProbeOf(keyed)({keys: ['Alt+Y']}).shortcutControls.map(c => [c.name, c.dialog.texts]), [['Yes', ['Delete forever?']]]);
+});
+
+test('sonde : boîte dont le bouton est dans un cadre de même origine ou une shadow root ; cadre d\'une autre origine ignoré sans erreur', () => {
+    const inner = richDom((h) => [h('button', {id: 'in'}, 'Yes')]);
+    const outer = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'Delete forever?'), h('iframe', {id: 'fr'}), h('iframe', {id: 'far'}))]);
+    outer.byId('fr').contentDocument = inner.doc;
+    Object.defineProperty(outer.byId('far'), 'contentDocument', {get() { throw new Error('cross-origin'); }});
+    inner.win.frameElement = outer.byId('fr');
+    assert.deepEqual(triggerProbeOf(outer)({selector: '#in'}).controls[0].dialog, {texts: ['Delete forever?'], buttons: ['Yes'], options: []});
+    // <my-dialog> : la boîte est dans la shadow root, le texte et le bouton dans le DOM clair, rendus par son <slot>.
+    const dom = richDom((h) => [h('my-dialog', {id: 'host'}, h('p', {id: 'q'}, 'Delete forever?'), h('button', {id: 'yes'}, 'Yes'))]);
+    const host = dom.byId('host');
+    const slot = dom.h('slot', {});
+    const box = dom.h('div', {role: 'dialog'}, slot);
+    box.parentNode = null;
+    host.shadowRoot = {nodeType: 11, host, childNodes: [box], querySelectorAll: () => [box, slot]};
+    slot.assignedNodes = () => [dom.byId('q'), dom.byId('yes')];
+    for (const id of ['q', 'yes']) dom.byId(id).assignedSlot = slot;
+    assert.deepEqual(triggerProbeOf(dom)({selector: '#yes'}).controls[0].dialog, {texts: ['Delete forever?'], buttons: ['Yes'], options: []});
+});
+
+test('sonde : question dans un tableau de mise en page, boutons en <div> cliquables', () => {
+    for (const attrs of [{role: 'presentation'}, {role: 'none'}, {}]) {
+        const dom = richDom((h) => [h('div', {role: 'dialog'}, h('table', attrs, h('tr', {}, h('td', {}, 'Delete forever?'))), h('button', {id: 'yes'}, 'Yes'), h('button', {}, 'No'))]);
+        assert.deepEqual(triggerProbeOf(dom)({selector: '#yes'}).controls[0].dialog.texts, ['Delete forever?'], JSON.stringify(attrs));
+    }
+    const dom = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'The 3 selected files will be permanently deleted.'),
+        h('div', {'data-pointer': '', id: 'yes'}, h('span', {}, 'Yes')), h('div', {'data-pointer': ''}, 'No'),
+        h('div', {'data-pointer': ''}, h('button', {}, 'Help')))]);
+    assert.deepEqual(triggerProbeOf(dom)({selector: '#yes'}).controls[0],
+        {name: 'Yes', kind: 'area', dialog: {texts: ['The 3 selected files will be permanently deleted.'], buttons: ['Yes', 'No', 'Help'], options: []}});
+});
+
+test('sonde : entrée de liste (role=link, carte cliquable) distinguée d\'un bouton ; réponses d\'une boîte écrites en liens', () => {
+    const dom = richDom((h) => [h('div', {role: 'link', id: 'mail'}, 'Your files will be permanently deleted'), h('ul', {}, h('li', {'data-pointer': '', id: 'card'}, h('span', {id: 'title'}, 'Recover deleted files'))),
+        h('a', {id: 'trash', href: 'post.php?action=delete'}, 'Delete Permanently'), h('button', {id: 'real'}, 'Delete forever'),
+        h('div', {role: 'dialog'}, h('p', {}, 'Permanently delete this file?'), h('a', {id: 'yes', href: '/files/5/delete'}, 'Yes'), h('a', {href: '/files'}, 'No'), h('span', {role: 'link', id: 'fake'}, 'Cancel'))]);
+    const [kind, dialog] = ['kind', 'dialog'].map(key => (id) => triggerProbeOf(dom)({selector: '#' + id}).controls[0][key]);
+    assert.deepEqual(['mail', 'card', 'title', 'trash', 'real', 'yes', 'fake'].map(kind), ['link', 'area', 'area', 'link', 'button', 'link', 'link']);
+    assert.deepEqual([dialog('yes').buttons, dialog('yes').links], [['Cancel'], ['Yes', 'No', 'Cancel']]);
+});
+
+test('sonde : toutes les boîtes autour du bouton, et toutes les boîtes ouvertes sans focus', () => {
+    const dom = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'The project will be permanently deleted.'), h('button', {}, 'Close'),
+        h('div', {'aria-modal': 'true'}, h('p', {}, 'Please confirm'), h('button', {id: 'yes'}, 'Yes'), h('button', {}, 'No')))]);
+    const [control] = triggerProbeOf(dom)({selector: '#yes'}).controls;
+    assert.deepEqual(control.dialog, {texts: ['Please confirm'], buttons: ['Yes', 'No'], options: []});
+    assert.deepEqual(control.outer, [{texts: ['The project will be permanently deleted.'], buttons: ['Close', 'Yes', 'No'], options: [], own: ['Close']}]);
+    const open = richDom((h) => [h('div', {role: 'dialog', 'aria-modal': 'true'}, h('p', {}, 'Permanently delete this project?'), h('button', {}, 'Yes')),
+        h('div', {role: 'dialog'}, h('p', {}, 'We use cookies.'), h('button', {}, 'OK'))]);
+    const read = triggerProbeOf(open)({});
+    assert.deepEqual([read.enter, ...read.otherDialogs].map(c => c.dialog.texts[0]).sort(), ['Permanently delete this project?', 'We use cookies.']);
+});
+
+test('sonde : bouton sans bloc lisible (enfant de <body>, section de plus de 3 champs) rattaché à la zone de texte remplie juste avant lui', () => {
+    const read = (build, id = 'b') => { const r = triggerProbeOf(richDom(build))({selector: '#' + id}); return [r.form, r.near && r.near.value, r.near && r.near.between]; };
+    const area = (h, attrs = {}) => h('textarea', {'aria-label': 'Comment', value: 'Nice work', ...attrs});
+    const button = (h) => h('button', {id: 'b'}, 'Comment');
+    assert.deepEqual(read((h) => [area(h), button(h)]), [false, 'Nice work', []]);
+    assert.deepEqual(read((h) => [h('div', {}, h('div', {contenteditable: 'true', 'aria-label': 'Comment'}, h('p', {}, 'Nice'))), h('div', {}, h('button', {}, 'Cancel'), button(h))]), [false, 'Nice', ['Cancel']]);
+    const many = (h) => ['a', 'b1', 'c', 'd'].map(id => h('input', {id, value: 'x'}));
+    assert.deepEqual(read((h) => [h('section', {}, ...many(h), area(h), button(h))]), [false, 'Nice work', []]);
+    // Un bloc sans zone de texte (liste de visibilité) à côté du bouton.
+    assert.deepEqual(read((h) => [area(h), h('div', {}, h('select', {}, h('option', {}, 'Public')), button(h))]), [true, 'Nice work', []]);
+    // Rien à rattacher : vide, lecture seule, recherche, champ ordinaire, caché, après le bouton, loin.
+    const free = (build) => assert.equal(read(build)[1], undefined, build.toString());
+    free((h) => [area(h, {value: ''}), button(h)]);
+    free((h) => [area(h, {readonly: ''}), button(h)]);
+    free((h) => [area(h, {disabled: ''}), button(h)]);
+    free((h) => [area(h, {role: 'combobox'}), button(h)]);
+    free((h) => [h('input', {type: 'search', value: 'shoes'}), button(h)]);
+    free((h) => [area(h, {'data-hidden': ''}), button(h)]);
+    free((h) => [button(h), area(h)]);
+    free((h) => [area(h), ...Array.from({length: 9}, (_, i) => h('p', {}, 'Line ' + i)), button(h)]);
+    // Place à l'écran : passé à la ligne sous le champ, rattaché ; dans une autre colonne, non.
+    for (const [rect, near] of [[{x: 10, y: 40, width: 60, height: 20}, 'Nice work'], [{x: 10, y: 10, width: 60, height: 20}, undefined], [{x: 800, y: 240, width: 60, height: 20}, undefined]]) {
+        const dom = richDom((h) => [area(h, {id: 'c'}), button(h)]);
+        dom.byId('c').rect = {x: 500, y: 10, width: 200, height: 20};
+        dom.byId('b').rect = rect;
+        const found = triggerProbeOf(dom)({selector: '#b'}).near;
+        assert.equal(found && found.value, near, JSON.stringify(rect));
+    }
+    // Dans un autre formulaire ou une autre boîte ; bouton d'un élément de liste, d'un en-tête, d'un menu.
+    free((h) => [h('form', {}, area(h), h('button', {}, 'Post')), button(h)]);
+    free((h) => [h('div', {role: 'dialog'}, area(h)), button(h)]);
+    for (const tag of ['li', 'article', 'nav', 'footer']) free((h) => [area(h), h(tag, {}, button(h))]);
+    free((h) => [area(h), h('button', {id: 'b', 'aria-haspopup': 'menu'}, 'Share')]);
+    // Un bloc qui a déjà sa zone de texte garde son formulaire.
+    assert.deepEqual(read((h) => [area(h), h('div', {}, area(h, {value: ''}), button(h))]), [true, undefined, undefined]);
 });

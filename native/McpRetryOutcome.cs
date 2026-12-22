@@ -76,7 +76,7 @@ public sealed partial class McpServer
             failure["outcome"] = "unknown";
             failure["retry_safe"] = false;
         }
-        else if (NotDoneError.IsMatch(error) || GetBool(failure, "accord_required", false))
+        else if (NotDoneError.IsMatch(error) || GetBool(failure, "accord_required", false) || GetBool(failure, "confirm_required", false))
         {
             failure["outcome"] = "not_done";
             failure["retry_safe"] = true;

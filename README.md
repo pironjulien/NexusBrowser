@@ -74,21 +74,24 @@ bridge shared by several agents.
 
 ## 📊 Benchmark
 
-47 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
-downloads, virtualized lists, infinite feeds, comboboxes, drag and drop, network bodies, exports...), each judged by
-the page itself, 3 rounds in each tool's own browser and 3 with the user's tab kept in front of the same browser,
-every browser on an invisible desktop ([method and per-task results](benchmarks/README.md), 2026-12-14):
+54 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
+downloads, virtualized lists, infinite feeds, comboboxes, drag and drop, network bodies, exports, changes a page has not
+saved yet...), each judged by the page itself, in each tool's own browser and with the user's tab kept in front of the
+same browser, every browser on an invisible desktop ([method and per-task results](benchmarks/README.md)):
 
-| Tool | Real effect | False success | Median time | Median response tokens | User's tab hidden |
-|---|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.40.14** | **282/282** | **0** | 348 ms | **236** | **0/141** |
-| Playwright MCP 0.0.87 | 270/282 | 0 | 586 ms | 609 | 3/141 |
-| agent-browser 0.45.0 | 270/282 | 6 | **229 ms** | 287 | 2/2 measured |
-| Chrome DevTools MCP 1.16.0 | 258/282 | 0 | 847 ms | 238 | 3/141 |
+| Tool | Run | Real effect | False success | Median time (own / shared) | Median response tokens | User's tab hidden |
+|---|---|---:|---:|---:|---:|---:|
+| **NexusBrowser 2.44.0** | 2026-12-21, 3 rounds | **306/324** | 18 | 260 / 249 ms | 204 | **0/159** |
+| NexusBrowser 2.43.2 | 2026-12-18, 1 round | 100/106 | 6 | 354 / 358 ms | 204 | 0/52 |
+| Playwright MCP 1.67.0-alpha | 2026-12-18, 1 round | 94/105 | 5 | 591 / 593 ms | 474 | 2/51 |
+| Chrome DevTools MCP 1.17.0 | 2026-12-18, 1 round | 92/105 | 7 | 513 / 455 ms | 189 | 2/51 |
+| agent-browser 0.45.1 | 2026-12-18, 1 round | 91/105 | **1** | **214 / 211 ms** | 83 | 1/2 measured |
+| Playwriter 0.16.0 | 2026-12-18, 1 round | 86/106 | 8 | 2326 / 1815 ms | **21** | 2/52 |
+| browser-use 1.0.12 | 2026-12-18, 1 round | 82/106 | 20 | 318 / 339 ms | 57 | 2/52 |
 
-NexusBrowser is the only one with every task done and the user's tab never hidden; agent-browser is faster, and
-Chrome DevTools MCP answers as briefly. Claude in Chrome cannot be scripted, and browser-use and Stagehand need a
-language model inside the tool: not measured.
+NexusBrowser has the most tasks done and never hid the user's tab. Its only misses are three tasks where the page holds a
+change without sending it or saying so: every tool loses them. agent-browser is faster and answers shorter. Claude in
+Chrome cannot be scripted, and Stagehand needs a language model inside the tool: not measured.
 
 ## 🚀 Quick start
 
@@ -258,6 +261,7 @@ Guard rails are held by the extension and the bridge, not by the agent.
 > that would send, pay, buy, order, publish, post, call, transfer, subscribe or book, the gesture is refused with a
 > summary of the exact action and a one-time token valid 10 minutes. The agent sends it again with `confirm=true` and
 > `accord="<token>"` only when your instruction or approval covers that same operation. Any change voids the token.
+> Deleting for good needs your yes too, with `confirm=true` alone.
 
 > [!WARNING]
 > **`browser_eval` and `browser_cdp_send` are full access to the page, nothing masked**, and they bypass the outward
@@ -320,7 +324,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
   read from its answer. It reads the clicked control (the one around a targeted icon), the submit buttons of the focused field's form
   or composer, or the control a shortcut activates (`accesskey`, `aria-keyshortcuts`). When the shared policy
   (`native/resources/garde-fous.json`) sees an outward word (send, pay, buy, order, publish, post, call, transfer,
-  subscribe, book..., in English, French, German, Spanish, Italian, Portuguese and Dutch), the gesture is refused with
+  subscribe, book..., in English, French, German, Spanish, Italian, Portuguese, Dutch, Polish, Turkish, Russian,
+  Ukrainian, Chinese, Japanese and Korean), the gesture is refused with
   a summary of the exact action (target, recipients, form content
   without sensitive values, attachments, page origin and path) and a one-time token valid 10 minutes. The agent shows
   the summary concisely. If the user's explicit end-to-end instruction or approval in the conversation already covers
@@ -340,6 +345,16 @@ Guard rails are held by the extension and the bridge, not by the agent.
   exports, network bodies) carry `untrusted_note` when the text looks like instructions aimed at an AI (a signal
   only). The check runs in the engine, the same for every MCP client (stdio or the shared HTTP daemon) and for each
   step of `browser_batch`.
+- **Deleting for good needs `confirm=true`**, no token: it stays on the user's side. Refused without it: a button that
+  says it ("Delete forever", "Empty trash"), a link or a clickable row whose whole label is that command, any button but a refusal (No, Cancel, Close) in a dialog of the page
+  (`role=dialog`, `alertdialog`, `aria-modal`, `<dialog>`) that asks it in one or two sentences, Enter and Space
+  according to the button they activate, accepting such a `confirm` or `prompt`, and a WebMCP tool that says it deletes for
+  good. The answer quotes the question. In a panel (its own button names the deletion and it asks no question, or it has
+  more than 8 buttons), only the button that deletes, one without a name and a plain approval (Yes, OK, Continue) are
+  refused. "Move to trash" stays free, and so does a text that only mentions a deletion (a cookie banner, "deleted
+  forever after 30 days"), "I agree" or "Got it" under a statement, and a mail or chat entry whose title tells of a
+  deletion. Where the question cannot be read, the button's own words decide: in a cross-origin frame, for a
+  button placed outside the dialog element, or in a dialog without any of these roles.
 - **WebMCP tools** (sites that expose their own tools to agents through `document.modelContext`, native in Chrome
   149+ for sites in the origin trial): `browser_webmcp_tools` lists them and `browser_webmcp_call` runs one through
   Chrome's own `getTools()` / `executeTool()`, evaluated by `cdp-send` in the extension's isolated world (the page
