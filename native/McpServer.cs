@@ -2014,7 +2014,13 @@ public sealed partial class McpServer : IDisposable
                     string kind = gesture.Split('+')[^1];
                     if (kind is "click" or "drag") { if (clickable || !field) labels.Add(Read(label, pressed)); }
                     // A key goes to the field that has the focus, even inside a clickable tree item or option.
-                    else if (kind is "Enter" or "Space" && clickable && !field) labels.Add(Read(label, pressed));
+                    else if (kind is "Enter" or "Space" && clickable && !field)
+                    {
+                        labels.Add(Read(label, pressed));
+                        // Enter on a box or a radio button presses the form's own button.
+                        if (kind == "Enter" && pressed is not null && ActsAs(pressed) is "radio" or "choice" && GetString(data, "tagName") == "INPUT" && GetBool(data, "form", false) &&
+                            data["enter"] is JsonObject submit && GetString(submit, "name") is { Length: > 0 } button) labels.Add((button, "button", false));
+                    }
                     // Enter in a <textarea> is a new line: "Comment" next to it is not triggered.
                     else if ((kind == "Enter" || sendShortcut) && field)
                         labels.AddRange(Strings(data["submits"]).Concat(Strings(data["outer"])).Where(l => !(newline && gesture is "Enter" or "Shift+Enter" && GardeFous.IsComposerWord(l))).Select(l => (l, "button", false)));

@@ -554,7 +554,7 @@ public static class GardeFous
     private static readonly Regex MakesIt = new(@"^(effectuer|faire|realiser|proceder|passer|valider|confirmer|finaliser|make|place|complete|submit|initiate|confirm|finali[sz]e) ((a|an|au|un|une|the|your|le|la|l|votre|ce|cette|this) )?(\w+ ){0,2}?" +
         @"(virement|paiement|achat|transfert|don|commande|payment|transfer|purchase|booking|reservation|donation|order)\b(?! (method|setup|settings|history|profile|form|page|default|de fichiers?))", RegexOptions.Compiled);
     // "Un virement de 500 € va être effectué", "Your card will be charged $49": it says it is done by itself, with its amount. A refund, a receipt or a delivery takes nothing.
-    private static readonly Regex WillBeDone = new(@"^(un|une|le|la|votre|vos|a|an|the|your) (?!(\w+ )?(remboursement|refund|recu|receipt|facture|invoice|commande|order|colis|parcel)\b)(\w+ ){1,8}(va etre|vont etre|sera|seront|will be) (effectue|debite|preleve|vire|transfere|envoye|transferred|charged|debited|sent|paid|made|placed)", RegexOptions.Compiled);
+    private static readonly Regex WillBeDone = new(@"^(un|une|le|la|votre|vos|a|an|the|your) (?!(\w+ ){0,5}(remboursement|refund)\b)(?!(\w+ )?(recu|receipt|facture|invoice|commande|order|colis|parcel)\b)(\w+ ){1,8}(va etre|vont etre|sera|seront|will be) (effectue|debite|preleve|vire|transfere|envoye|transferred|charged|debited|sent|paid|made|placed)", RegexOptions.Compiled);
     // "Spend $12 more to get free delivery", "Get $10 off": an offer, not an order.
     private static readonly Regex Offers = new(@"^(get|spend|add|depens(er|ez)|ajout(er|ez)|obten(ir|ez))\b.* (off|(more|encore) (for|to (get|unlock|qualify|reach)|pour)|de reduction|for each|to get|pour en profiter)\b", RegexOptions.Compiled);
 

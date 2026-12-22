@@ -692,7 +692,7 @@ public sealed class OutwardGuardTests
                 "You are about to place an order for $120.", "You are about to submit your order.", "You are about to complete your order.", "Vous allez effectuer un transfert de 500 €.", "Vous allez effectuer un don de 50 €.",
                 "Vous allez effectuer une commande de 120 €.", "Vous allez valider votre commande.", "Vous vous apprêtez à effectuer un virement de 500 €.", "Un virement de 500 € va être effectué vers Marie Martin.", "Un montant de 49,99 € sera débité de votre carte.");
             await All(false, Asks, yes, "You are about to complete payment setup.", "You are about to make a payment method default.", "You are about to complete your profile.", "Vous allez valider votre adresse.", "Your order will be delivered on Monday.",
-                "Votre commande sera livrée lundi.", "Cancel your order? / Your refund of $20.00 will be sent to your card within 5 days.", "Annuler la commande ? / Votre remboursement de 20 € sera effectué sous 5 jours.",
+                "Votre commande sera livrée lundi.", "Return item / A $20.00 refund will be sent to your card.", "Cancel your order? / Your refund of $20.00 will be sent to your card within 5 days.", "Annuler la commande ? / Votre remboursement de 20 € sera effectué sous 5 jours.",
                 "Changer d'adresse / Votre commande de 120 € sera envoyée à cette adresse.", "Email receipt / A receipt for $49 will be sent to bob@example.com.", "Your subscription will be available for $5 less.");
             // A top-up is no offer.
             await All(true, Asks, yes, "Add $25 more to your wallet / Visa ending 1234", "Add $50 more to your balance", "Add $100 or more to your wallet");
@@ -915,6 +915,21 @@ public sealed class OutwardGuardTests
         await All(true, l => Held(l, "setting", choice: true, flag: "radio"), "radio", "Make public", "Publish now", "Publier maintenant", "Rendre public", "发布");
         const string box = """{"success":true,"clickable":true,"label":"Make public Anyone with the link can view.","checked":false,"controls":[{"name":"Make public Anyone with the link can view.","own":"Make public","kind":"setting","choice":true}]}""";
         Assert.True((await RunAsync("browser_check", """{"tab_id":7,"selector":"#t","checked":true}""", box)).Asked);
+    }
+
+    [Fact]
+    public async Task EnterOnABoxOrARadioButtonIsJudgedOnTheButtonOfItsForm()
+    {
+        static string Focused(string label, string button, string extra) =>
+            $$"""{"success":true,"clickable":true,"tagName":"INPUT","label":"{{label}}","form":true,"submits":["{{button}}"],"fields":[],"enter":{"name":"{{button}}","kind":"button"},"controls":[{"name":"{{label}}","kind":"setting","choice":true{{extra}}}]}""";
+        const string enter = """{"tab_id":7,"key":"Enter"}""", space = """{"tab_id":7,"key":"Space"}""";
+        foreach (string extra in new[] { ""","radio":true""", "" })
+            foreach (var (label, button) in new[] { ("$25", "Donate"), ("Monthly", "Place your order"), ("Later", "Pay now") })
+            {
+                Assert.True((await RunAsync("browser_press_key", enter, Focused(label, button, extra))).Asked, label + extra);
+                Assert.False((await RunAsync("browser_press_key", space, Focused(label, button, extra))).Asked, label + extra); // it only ticks
+            }
+        Assert.False((await RunAsync("browser_press_key", enter, Focused("Monthly", "Next", ""","radio":true"""))).Asked);
     }
 
     [Fact]

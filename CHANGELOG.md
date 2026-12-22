@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.45.4] - 2026-12-22
+
+### Security
+- Enter on a focused checkbox or radio button is judged on the button of its form, which it presses: since 2.45.3,
+  Enter on "Donate $25" could send the form without the accord.
+
+### Fixed
+- "A $20.00 refund will be sent to your card" in a dialog no longer asks when the amount comes before the word.
+
 ## [2.45.3] - 2026-12-22
 
 ### Security
@@ -2874,7 +2883,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.4...HEAD
+[2.45.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.3...v2.45.4
 [2.45.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...v2.45.3
 [2.45.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...v2.45.2
 [2.45.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...v2.45.1
