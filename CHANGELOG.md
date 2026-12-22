@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- The tests run from a packaged app (a Claude session) remove their throwaway key from the real registry too: every run
+  left one in `HKCU\Software`.
+
 ## [2.46.4] - 2026-12-22
 
 ### Fixed

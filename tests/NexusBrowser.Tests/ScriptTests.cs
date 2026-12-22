@@ -338,10 +338,25 @@ public sealed class ScriptTests : IDisposable
             Assert.True(parsed["ok"]!.GetValue<bool>());
             Assert.Equal(new string?[] { "w", "w", null }, parsed["resultats"]!.AsArray().Select(n => n?.GetValue<string>()).ToArray());
         }
-        finally
+        finally { await RemoveRealKeyAsync(key); }
+    }
+
+    /// <summary>Removes a throwaway key from the real registry, then from the one this process sees: under a packaged app (a
+    /// Claude session) they differ, and the .NET call alone left the key of every run in the real one (114 of them on
+    /// 2026-12-22). Returns "existed,still there" for the real registry, or what the shell said.</summary>
+    private async Task<string> RemoveRealKeyAsync(string key)
+    {
+        string probe = _dir["registry-cleanup.ps1"], cle = Shells.Quote(key);
+        File.WriteAllText(probe, $$"""
+            . {{Shells.Quote(Repo.File("scripts", "registre-reel.ps1"))}}
+            (Invoke-RegistreReelOperations @(@{ action = 'remove'; cle = {{cle}} }, @{ action = 'remove'; cle = {{cle}} })) -join ','
+            """);
+        try
         {
-            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false);
+            var (_, stdout, stderr) = await Shells.FileAsync(Shells.Pwsh, probe, timeoutSeconds: 120);
+            return (stdout + stderr).Trim();
         }
+        finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false); }
     }
 
     [Fact]
@@ -354,6 +369,7 @@ public sealed class ScriptTests : IDisposable
         // value alone on stdout, nothing on stderr, and no task of theirs remains.
         string key = @"HKCU\Software\NexusBrowser.Tests-" + Guid.NewGuid().ToString("N");
         string script = Repo.File("scripts", "registre-reel.ps1");
+        string removed;
         try
         {
             var appels = Enumerable.Range(0, 4).Select(i =>
@@ -376,10 +392,9 @@ public sealed class ScriptTests : IDisposable
             }
             Assert.DoesNotContain(await LeftoverTasks.OfThisRunAsync(), n => n.StartsWith("NexusBrowser-registre-", StringComparison.Ordinal));
         }
-        finally
-        {
-            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false);
-        }
+        finally { removed = await RemoveRealKeyAsync(key); }
+        // The four values were in the real registry, whatever this process sees, and nothing of them stays there.
+        Assert.Equal("True,False", removed);
     }
 
     [Theory]
