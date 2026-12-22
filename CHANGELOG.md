@@ -5,6 +5,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.4] - 2026-12-22
+
+### Fixed
+- `Token refused` (HTTP 401) for Claude or Codex after an installation that replaced an older `NEXUS_MCP_TOKEN`: the
+  shared daemon kept the value of the last sign-in over the token file. The file now wins; an app opened before the
+  installation still has to be restarted. The Antigravity relay does not: refused with the variable's token, it reads
+  `%USERPROFILE%\.nexus\mcp-token.txt` and tries once more. A daemon already refusing them also refuses the updater:
+  that PC takes this version at its next sign-in.
+
 ## [2.46.3] - 2026-12-22
 
 ### Fixed
@@ -2919,7 +2928,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...HEAD
+[2.46.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...v2.46.4
 [2.46.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.2...v2.46.3
 [2.46.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.1...v2.46.2
 [2.46.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.0...v2.46.1

@@ -411,19 +411,25 @@ public sealed partial class McpServer : IDisposable
     // Streamable HTTP Daemon Transport (--http <port>)
     // -------------------------------------------------------------------------
 
+    private const int MinTokenLength = 32;
+
+    /// <summary>The token shared by every Nexus daemon (common rule): the file NEXUS_MCP_TOKEN_FILE, else
+    /// ~\.nexus\mcp-token.txt, else NEXUS_MCP_TOKEN. The file wins: the variable the daemon inherits dates from the logon,
+    /// and can still hold a value the installer has replaced since. A file too short for a token does not count.</summary>
+    internal static string ConfiguredToken()
+    {
+        string file = Environment.GetEnvironmentVariable("NEXUS_MCP_TOKEN_FILE") is { } declared && !string.IsNullOrWhiteSpace(declared)
+            ? declared
+            : Path.Join(BridgeSecurity.HomeDir(), ".nexus", "mcp-token.txt");
+        try { if (File.Exists(file) && File.ReadAllText(file, Encoding.UTF8).Trim() is { Length: >= MinTokenLength } shared) return shared; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Unreadable: the variable. */ }
+        return (Environment.GetEnvironmentVariable("NEXUS_MCP_TOKEN") ?? "").Trim();
+    }
+
     public async Task RunHttpAsync(int port = 16182, CancellationToken ct = default)
     {
-        string token = Environment.GetEnvironmentVariable("NEXUS_MCP_TOKEN") ?? "";
-        if (string.IsNullOrEmpty(token))
-        {
-            // The token shared by every Nexus daemon: NEXUS_MCP_TOKEN_FILE, else ~\.nexus\mcp-token.txt (common rule).
-            var tokenPath = Environment.GetEnvironmentVariable("NEXUS_MCP_TOKEN_FILE") is { Length: > 0 } configured
-                ? configured
-                : Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "mcp-token.txt");
-            if (!string.IsNullOrWhiteSpace(tokenPath) && File.Exists(tokenPath))
-                token = File.ReadAllText(tokenPath, Encoding.UTF8).Trim();
-        }
-        if (token.Length < 32)
+        string token = ConfiguredToken();
+        if (token.Length < MinTokenLength)
         {
             Console.Error.WriteLine("Token missing or too short (NEXUS_MCP_TOKEN or NEXUS_MCP_TOKEN_FILE, at least 32 characters)");
             Environment.Exit(1);

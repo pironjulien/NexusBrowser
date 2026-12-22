@@ -115,7 +115,7 @@ public static class Program
             using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
             using var stdout = Console.OpenStandardOutput();
             return await StdioRelay.RunAsync(stdin, stdout, Console.Error, new Uri(GetArgValue(args, "--url") ?? StdioRelay.DefaultUrl),
-                GetArgValue(args, "--product") ?? StdioRelay.DefaultProduct, StdioRelay.ResolveToken(), handler);
+                GetArgValue(args, "--product") ?? StdioRelay.DefaultProduct, StdioRelay.ResolveToken(), handler, StdioRelay.SharedFileToken);
         }
 
         if (args.Contains("--bridge", StringComparer.OrdinalIgnoreCase))

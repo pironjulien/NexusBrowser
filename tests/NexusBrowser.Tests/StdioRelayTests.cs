@@ -101,6 +101,24 @@ public sealed class StdioRelayTests
     }
 
     [Fact]
+    public async Task ATokenFileChangedAfterTheRelayStartedIsReadAtTheRefusal()
+    {
+        string file = "old";
+        var service = new FakeService((request, _) =>
+        {
+            file = "new"; // an installation writes it while the relay runs
+            return request.Headers.Authorization?.Parameter == "new" ? Reply(HttpStatusCode.OK, "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}") : Reply(HttpStatusCode.Unauthorized);
+        });
+        using var output = new MemoryStream();
+        using var error = new StringWriter();
+        await StdioRelay.RunAsync(new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"), output, error, Url, "NexusBrowser", "old", service, () => file);
+
+        Assert.Equal(["Bearer old", "Bearer new"], service.Requests.Select(r => r.Authorization));
+        Assert.Contains("\"result\"", Encoding.UTF8.GetString(output.ToArray()), StringComparison.Ordinal);
+        Assert.Equal("", error.ToString());
+    }
+
+    [Fact]
     public async Task UnreachableServiceSaysHowToInstallItAndKeepsTheRequestId()
     {
         var service = new FakeService((_, _) => throw new HttpRequestException("outer", new SocketException((int)SocketError.ConnectionRefused)));
@@ -141,6 +159,69 @@ public sealed class StdioRelayTests
                 File.WriteAllText(file, "  from-file \r\n");
                 using (new EnvScope(("NEXUS_MCP_TOKEN", null))) Assert.Equal("from-file", StdioRelay.ResolveToken());
                 using (new EnvScope(("NEXUS_MCP_TOKEN", "from-env"))) Assert.Equal("from-env", StdioRelay.ResolveToken());
+            }
+            finally { File.Delete(file); }
+        }
+
+        [Fact]
+        public void ATokenFileThatHoldsNoTokenLeavesTheVariable()
+        {
+            using var dir = new TempDir();
+            string file = dir["token.txt"], variable = new('v', 64);
+            using var env = new EnvScope(("NEXUS_MCP_TOKEN", $" {variable} "), ("NEXUS_MCP_TOKEN_FILE", file));
+            Assert.Equal(variable, McpServer.ConfiguredToken()); // missing
+            foreach (string text in new[] { " \n", "too-short" })
+            {
+                File.WriteAllText(file, text);
+                Assert.Equal(variable, McpServer.ConfiguredToken());
+            }
+        }
+
+        /// <summary>The token file is the truth, as in NexusAndroid and NexusRelay: the logon task or the supervisor hands the
+        /// daemon the environment of the logon, where NEXUS_MCP_TOKEN can still hold the value an installation has replaced.
+        /// Claude, restarted, sent the new one and was refused until the next logon. The relay of an Antigravity opened
+        /// before that installation is in the opposite case.</summary>
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AStaleVariableNeverWinsOverTheTokenFile(bool declared)
+        {
+            var ct = TestContext.Current.CancellationToken;
+            using var dir = new TempDir();
+            string stale = new('s', 64), current = new('c', 64);
+            string file = Path.Join(TestEnvironment.Home, ".nexus", "mcp-token.txt"), own = dir["declared-token.txt"];
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(own, current + "\r\n");
+            if (!declared) File.WriteAllText(file, current + "\r\n");
+            try
+            {
+                int port = Ports.Free();
+                using var daemon = new ChildProcess(NativeExe.Path, ["--http", port.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                    new Dictionary<string, string?> { ["NEXUS_MCP_TOKEN"] = stale, ["NEXUS_MCP_TOKEN_FILE"] = declared ? own : null, ["NEXUS_SHARED_HOME"] = dir["shared"] });
+                string url = $"http://127.0.0.1:{port}";
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+                var waited = Stopwatch.StartNew();
+                while (true)
+                {
+                    try { await http.GetStringAsync(url + "/health", ct); break; }
+                    catch (HttpRequestException) when (waited.Elapsed < TimeSpan.FromSeconds(10) && !daemon.Process.HasExited) { await Task.Delay(50, ct); }
+                }
+                async Task<HttpStatusCode> With(string token)
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, url + "/mcp?agent=claude")
+                    { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}""", Encoding.UTF8, "application/json") };
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                    using var response = await http.SendAsync(request, ct);
+                    return response.StatusCode;
+                }
+                Assert.Equal(HttpStatusCode.OK, await With(current));
+                Assert.Equal(HttpStatusCode.Unauthorized, await With(stale));
+
+                if (declared) return; // the Marketplace relay only knows the shared file
+                var (code, stdout, stderr) = await ChildProcess.RunAsync(NativeExe.Path, ["--stdio-relay", "--url", url + "/mcp?agent=antigravity"],
+                    new Dictionary<string, string?> { ["NEXUS_MCP_TOKEN"] = stale }, stdin: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n", timeoutSeconds: 30);
+                Assert.True(code == 0 && stderr.Length == 0, stderr);
+                Assert.NotNull(JsonNode.Parse(stdout.Trim())!["result"]);
             }
             finally { File.Delete(file); }
         }

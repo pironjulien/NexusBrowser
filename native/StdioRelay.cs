@@ -29,10 +29,11 @@ public sealed class StdioRelay
     private readonly HttpClient _http;
     private readonly Uri _url;
     private readonly string _product;
-    private readonly string? _token;
+    private readonly Func<string?>? _shared;
+    private volatile string? _token;
     private volatile string? _session;
 
-    private StdioRelay(Stream output, TextWriter error, HttpClient http, Uri url, string product, string? token)
+    private StdioRelay(Stream output, TextWriter error, HttpClient http, Uri url, string product, string? token, Func<string?>? shared)
     {
         _output = output;
         _error = error;
@@ -40,27 +41,35 @@ public sealed class StdioRelay
         _url = url;
         _product = product;
         _token = token;
+        _shared = shared;
     }
 
     /// <summary>The shared Nexus token: NEXUS_MCP_TOKEN, else the file ~\.nexus\mcp-token.txt, else none.</summary>
     public static string? ResolveToken()
     {
         string? token = Environment.GetEnvironmentVariable("NEXUS_MCP_TOKEN");
-        if (!string.IsNullOrWhiteSpace(token)) return token;
+        return string.IsNullOrWhiteSpace(token) ? SharedFileToken() : token;
+    }
+
+    internal static string? SharedFileToken()
+    {
         string home = Environment.GetEnvironmentVariable("USERPROFILE") is { Length: > 0 } profile
             ? profile
             : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string file = Path.Join(home, ".nexus", "mcp-token.txt");
-        return File.Exists(file) ? File.ReadAllText(file).Trim() : null;
+        try { return File.Exists(file) ? File.ReadAllText(file).Trim() : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; /* The service's refusal then says it. */ }
     }
 
-    /// <summary>Relays until stdin ends, then closes the HTTP session. Always returns 0, like the former script.</summary>
+    /// <summary>Relays until stdin ends, then closes the HTTP session. Always returns 0, like the former script.
+    /// <paramref name="shared"/> reads the shared file's token, tried once when the service refuses
+    /// <paramref name="token"/>: read at that moment, an installation may have written it after this relay started.</summary>
     public static async Task<int> RunAsync(TextReader input, Stream output, TextWriter error, Uri url, string product,
-        string? token, HttpMessageHandler handler)
+        string? token, HttpMessageHandler handler, Func<string?>? shared = null)
     {
         using var http = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         using var stop = new CancellationTokenSource();
-        var relay = new StdioRelay(output, error, http, url, product, token);
+        var relay = new StdioRelay(output, error, http, url, product, token, shared);
         var pending = new List<Task>();
         string? line;
         while ((line = await input.ReadLineAsync().ConfigureAwait(false)) is not null)
@@ -90,20 +99,37 @@ public sealed class StdioRelay
         return 0;
     }
 
-    private void Authorize(HttpRequestMessage request)
+    private void Authorize(HttpRequestMessage request) => Authorize(request, _token);
+
+    private void Authorize(HttpRequestMessage request, string? token)
     {
-        if (!string.IsNullOrEmpty(_token)) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _token);
+        if (!string.IsNullOrEmpty(token)) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
         if (_session is { } session) request.Headers.TryAddWithoutValidation("Mcp-Session-Id", session);
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(string message, string? token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, _url) { Content = new StringContent(message, Utf8, "application/json") };
+        request.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+        Authorize(request, token);
+        return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
     }
 
     private async Task ForwardAsync(string message, CancellationToken ct)
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, _url) { Content = new StringContent(message, Utf8, "application/json") };
-            request.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
-            Authorize(request);
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            string? sent = _token;
+            var first = await SendAsync(message, sent, ct).ConfigureAwait(false);
+            // An app opened before an installation keeps the NEXUS_MCP_TOKEN of that time. A refused token means the
+            // service did nothing with the message: it is sent once more with the shared file's.
+            if (first.StatusCode == HttpStatusCode.Unauthorized && _shared?.Invoke() is { Length: > 0 } fresh && fresh != sent)
+            {
+                first.Dispose();
+                first = await SendAsync(message, fresh, ct).ConfigureAwait(false);
+                if (first.StatusCode != HttpStatusCode.Unauthorized) _token = fresh;
+            }
+            using var response = first;
             if (response.Headers.TryGetValues("Mcp-Session-Id", out var ids)) foreach (string id in ids) _session = id;
             if (!response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.Accepted)
             {
