@@ -5,7 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.5] - 2026-12-22
+
+### Changed
+- Tomlyn 2.11.6 reads and writes Codex's configuration.
+
 ### Fixed
+- A scheduled task that Windows deletes while its state is being read counts as absent, instead of failing the
+  installation or the update.
 - The tests run from a packaged app (a Claude session) remove their throwaway key from the real registry too: every run
   left one in `HKCU\Software`.
 
@@ -2932,7 +2939,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...HEAD
+[2.46.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...v2.46.5
 [2.46.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...v2.46.4
 [2.46.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.2...v2.46.3
 [2.46.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.1...v2.46.2
