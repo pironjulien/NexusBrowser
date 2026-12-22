@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.1] - 2026-12-22
+
+### Changed
+- The guide's reading section says in its title that it also covers failures and waits, and the waiting tools are listed
+  once.
+
 ## [2.46.0] - 2026-12-22
 
 ### Added
@@ -2896,7 +2902,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.1...HEAD
+[2.46.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.0...v2.46.1
 [2.46.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.4...v2.46.0
 [2.45.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.3...v2.45.4
 [2.45.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...v2.45.3

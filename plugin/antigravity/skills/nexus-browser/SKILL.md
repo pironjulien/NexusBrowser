@@ -31,7 +31,7 @@ Do not create a question card just to report progress.
 - After a server restart, your old tabs show as `orphan`: `browser_adopt_tab(tab_id)` takes them back.
 - Close your tabs at the end (`browser_close_tab`). Allowed URLs: http, https, data:, about:blank.
 
-## Read cheaply
+## Read cheaply, failures and waits
 - `browser_interactive_map(tab_id)`: visible interactive elements with `mark` numbers (far fewer tokens than HTML).
 - `browser_axtree(tab_id, mode="snapshot")`: the whole page as compact lines (`- button "Send" [#4]`), like
   Playwright MCP's snapshot; each `[#N]` is a mark for `browser_click(mark=N)`, `browser_fill(mark=N)`... Lighter
@@ -90,8 +90,6 @@ Do not create a question card just to report progress.
   the server was seen: never report it as saved, check on the server. Gmail can stop reporting
   the change without sending it (until the next action): `saved=True` then ends in an error; an action in the page
   (its refresh button) sends it. For bulk mail work, a mail connector or API writes at once and is the better tool.
-- Single-page apps: after an action, `browser_wait_for(text=...)` (or `gone=True` for a spinner) instead of a fixed
-  pause; `browser_wait_load` and `browser_wait_network_idle` also exist.
 
 ## The dedicated tool for each need, before `browser_eval`
 `browser_eval` is outside the outward-action check and the secret masking, and the page sees its code. Keep it for
@@ -99,8 +97,8 @@ what no tool does (computing over page data, calling a page API); for everyday n
 - Read: `browser_export` (main content as Markdown), `browser_axtree(mode="snapshot")`, `browser_content(mode="text")`;
   an element's name, value or state (checked, expanded, selected, box): `browser_find(locator)`.
 - Find what to act on: `browser_find(locator)`, `browser_interactive_map`.
-- Wait: `browser_wait_for(text=... or locator=..., gone=True for a spinner)`, `browser_wait_load`,
-  `browser_wait_network_idle`, `browser_wait_download`.
+- Wait: after an action, instead of a fixed pause, `browser_wait_for(text=... or locator=..., gone=True for a
+  spinner)`, `browser_wait_load`, `browser_wait_network_idle`, `browser_wait_download`.
 - Fill: `browser_fill`, `browser_fill_form`, `browser_select_option`, `browser_check`, `browser_type_keys`,
   `browser_upload`.
 - Click and move: `browser_click`, `browser_hover`, `browser_press_key`, `browser_scroll`, `browser_drag_and_drop`.
