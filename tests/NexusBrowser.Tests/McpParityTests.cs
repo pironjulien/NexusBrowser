@@ -385,9 +385,9 @@ public sealed partial class McpParityTests
         {
             if (action != "scroll") return new JsonObject { ["count"] = 0 };
             scrolls++;
-            Thread.Sleep(400);
+            Thread.Sleep(1200); // one second to spare for the first step: a loaded CI runner lost the 0.3 s it had (22/12/2026)
             return new JsonObject { ["success"] = true };
-        }, batchBudgetSeconds: 0.7);
+        }, batchBudgetSeconds: 2.2);
 
         var once = Payload(await session.CallAsync("browser_batch", Args(
             """{"tab_id":5,"steps":[{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}},{"tool":"browser_scroll","args":{}}]}""")));
