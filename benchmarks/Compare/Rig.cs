@@ -28,6 +28,9 @@ internal abstract class Rig : IAsyncDisposable
     [
         "--no-first-run", "--no-default-browser-check", "--disable-features=CalculateNativeWinOcclusion",
         "--window-size=1280,900", "--remote-debugging-port=0", "--disable-search-engine-choice-screen",
+        // More flags for one machine: a CI runner is an administrator, and Chrome started elevated restarts itself without
+        // the rights, on the visible desktop (--do-not-de-elevate).
+        .. (Environment.GetEnvironmentVariable("NEXUS_BENCH_CHROME_ARGS") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries),
     ];
 
     public async Task StartAsync(RigPaths paths)
@@ -119,7 +122,7 @@ internal sealed class NexusRig : Rig
         chromeStart.ArgumentList.Add($"--load-extension={extension}");
         chromeStart.ArgumentList.Add($"chrome-extension://blcgddmjdkobmgakjffjpgiicjlflgjf/pair.html#{secret}");
         chrome = Process.Start(chromeStart)!;
-        var deadline = DateTime.UtcNow.AddSeconds(30);
+        DateTime deadline = DateTime.UtcNow.AddSeconds(60), reopenAt = DateTime.UtcNow.AddSeconds(3);
         while (true)
         {
             await Task.Delay(300);
@@ -129,6 +132,13 @@ internal sealed class NexusRig : Rig
                 if ((status?["connected_clients"]?.GetValue<int>() ?? 0) >= 1 && status?["target"]?["role"]?.ToString() == "service_worker") break;
             }
             catch (HttpRequestException) { }
+            // On a slow machine (a CI runner) Chrome opens the pairing page before it has loaded the extension, and shows an
+            // error page that nothing retries: opened again until the extension answers.
+            if (DateTime.UtcNow > reopenAt)
+            {
+                reopenAt = DateTime.UtcNow.AddSeconds(3);
+                await ReopenFailedPageAsync($"chrome-extension://blcgddmjdkobmgakjffjpgiicjlflgjf/pair.html#{secret}");
+            }
             if (DateTime.UtcNow > deadline)
             {
                 string targets = "";
@@ -164,6 +174,22 @@ internal sealed class NexusRig : Rig
         foreach (var page in await Cdp.PageTargetsAsync())
             if (page?["url"]?.ToString().StartsWith("chrome-extension://") == true)
                 await Cdp.SendAsync("Target.closeTarget", new JsonObject { ["targetId"] = page["targetId"]!.ToString() });
+    }
+
+    async Task ReopenFailedPageAsync(string url)
+    {
+        try
+        {
+            await using var probe = await Cdp.ConnectAsync(Profile, TimeSpan.FromSeconds(2));
+            foreach (var page in await probe.PageTargetsAsync())
+            {
+                var session = (await probe.SendAsync("Target.attachToTarget", new JsonObject { ["targetId"] = page!["targetId"]!.ToString(), ["flatten"] = true }))!["sessionId"]!.ToString();
+                var href = await probe.SendAsync("Runtime.evaluate", new JsonObject { ["expression"] = "location.href", ["returnByValue"] = true }, session);
+                if (href?["result"]?["value"]?.ToString().StartsWith("chrome-error://") == true)
+                    await probe.SendAsync("Page.navigate", new JsonObject { ["url"] = url }, session);
+            }
+        }
+        catch (Exception error) when (error is TimeoutException or OperationCanceledException or InvalidOperationException or IOException or System.Net.WebSockets.WebSocketException) { }
     }
 
     static void CopyDirectory(string from, string to)

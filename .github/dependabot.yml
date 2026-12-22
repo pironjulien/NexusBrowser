@@ -15,7 +15,7 @@ updates:
       actions:
         patterns: ["*"]
   - package-ecosystem: nuget
-    directories: ["/native", "/launcher", "/tests/NexusBrowser.Tests", "/tests/native_lifetime"]
+    directories: ["/native", "/launcher", "/tests/NexusBrowser.Tests", "/tests/native_lifetime", "/benchmarks/Compare"]
     schedule:
       interval: weekly
     cooldown:

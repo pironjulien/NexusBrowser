@@ -25,9 +25,27 @@ internal sealed class Daemon : IDisposable
         Base = baseUrl;
     }
 
+    /// <summary>A free port may be taken by another program before the daemon listens on it (two tests red on 22/12/2026
+    /// beside a busy PC): then, and only then, another port is tried.</summary>
     public static async Task<Daemon> StartAsync(FakeBridge bridge, TempDir dir, string? idleSeconds = null)
     {
-        int port = Ports.Free();
+        for (int attempt = 0; ; attempt++)
+        {
+            int port = Ports.Free();
+            try { return await StartAsync(bridge, dir, idleSeconds, port); }
+            catch (InvalidOperationException) when (attempt < 3 && Taken(port)) { }
+        }
+    }
+
+    private static bool Taken(int port)
+    {
+        using var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, port) { ExclusiveAddressUse = true };
+        try { probe.Start(); return false; }
+        catch (System.Net.Sockets.SocketException) { return true; }
+    }
+
+    private static async Task<Daemon> StartAsync(FakeBridge bridge, TempDir dir, string? idleSeconds, int port)
+    {
         var env = new Dictionary<string, string?>
         {
             ["NEXUS_MCP_TOKEN"] = new string('d', 64),

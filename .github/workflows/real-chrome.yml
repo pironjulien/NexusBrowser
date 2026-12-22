@@ -1,0 +1,69 @@
+name: Real Chrome
+
+# The extension of this commit in a real Chrome (the current stable Chrome for Testing), driven by the engine of this
+# commit: the tasks of benchmarks/Compare, judged by the pages themselves. Every week, so that a new Chrome that breaks a
+# gesture is seen before a user meets it (Chrome 159 refused Runtime.getHeapUsage to extensions, seen only in the logs).
+# Not on every push: a release waits only for the checks of its own commit.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tasks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Engine and bench of this commit
+        shell: pwsh
+        run: |
+          foreach ($project in 'native', 'benchmarks/Compare') {
+            dotnet build $project -c Release
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Every task, once, in the current stable Chrome
+        shell: pwsh
+        run: |
+          $out = npx --yes @puppeteer/browsers@3.2.6 install chrome@stable --path "$env:RUNNER_TEMP\cft" --format "{{path}}"
+          $chrome = ($out | Select-Object -Last 1).Trim()
+          $build = Join-Path $HOME '.nexus\build\nexus-browser'
+          $run = Join-Path $env:RUNNER_TEMP 'bench'
+          $env:NEXUS_BENCH_CHROME_ARGS = '--do-not-de-elevate --enable-logging'
+          # "worker": the bench on the runner's own desktop. On an invisible desktop ("run"), Chrome's network service
+          # crashes in a loop there; nobody's desktop is to be spared on a runner.
+          & "$build\Compare\bin\Release\net11.0-windows\NexusBrowserCompare.exe" worker --rounds 1 --tools nexus --chrome $chrome `
+            --nexus-engine "$build\NexusBrowser\bin\Release\net11.0-windows\NexusBrowser.exe" --out $run
+          $code = $LASTEXITCODE
+          Get-Content "$run\progress.log" -ErrorAction SilentlyContinue
+          if ($code) {
+            # What a bench that did not start saw: the bridge, the processes, Chrome's own log.
+            Get-ChildItem $run -Recurse -File -Include bridge.log, chrome_debug.log | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+            exit 1
+          }
+          Get-Content "$run\summary.md" -TotalCount 14 | Add-Content $env:GITHUB_STEP_SUMMARY
+          # The results themselves, not the exit code. Three tasks hold a change without a sign: every tool loses them.
+          $known = 'save-silent', 'webmail-star', 'webmail-trash'
+          $trials = @((Get-Content "$run\results.json" -Raw | ConvertFrom-Json).trials)
+          $failed = @($trials | Where-Object { -not $_.ok -and $_.scenario -notin $known })
+          $failed | ForEach-Object { Write-Host "::error::$($_.mode) $($_.scenario): $($_.detail) $($_.error)" }
+          Write-Host "$($trials.Count) trials, $($failed.Count) unexpected failures"
+          if ($trials.Count -lt 100) { throw "only $($trials.Count) trials ran" }
+          if ($failed) { exit 1 }
