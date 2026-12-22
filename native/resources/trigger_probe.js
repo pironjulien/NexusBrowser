@@ -115,7 +115,8 @@ function triggerProbe(spec) {
         const byIds = String(attr(n, "aria-labelledby") || "").split(/\s+/).filter(Boolean)
             .map(id => d && d.getElementById ? d.getElementById(id) : null).filter(Boolean).map(x => x.textContent).join(" ");
         const labels = n.labels ? Array.from(n.labels).map(l => l.textContent).join(" ") : "";
-        const buttonValue = tag(n) === "INPUT" && BUTTON_TYPES.has(typeOf(n)) ? n.value : "";
+        // La valeur d'une case ou d'un bouton radio (« on » par défaut) n'est pas son nom : son libellé l'est.
+        const buttonValue = tag(n) === "INPUT" && BUTTON_TYPES.has(typeOf(n)) ? (["checkbox", "radio"].includes(typeOf(n)) ? clip(labels) : n.value) : "";
         let img = null;
         try { img = typeof n.querySelector === "function" ? n.querySelector("img") : null; } catch (_) {}
         const text = n.innerText !== undefined && n.innerText !== null ? n.innerText : n.textContent;

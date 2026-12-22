@@ -675,6 +675,26 @@ public sealed class OutwardGuardTests
     public async Task AYesToAnotherQuestionStaysFree(string text, string pressed) => Assert.False(await Held(pressed, dialog: Box(text, pressed, "Cancel")));
 
     [Fact]
+    public async Task AnAnnouncedTransferATitleOrConfirmezVousIsHeldAsInANativeConfirm()
+    {
+        foreach (var (yes, no) in new[] { ("Confirmer", "Annuler"), ("OK", "Cancel") })
+        {
+            Task<bool> Asks(string text) => Held(yes, title: "Espace client", dialog: new JsonObject { ["texts"] = Texts(text.Split(" / ")), ["buttons"] = Texts(yes, no), ["options"] = Texts() });
+            await All(true, Asks, yes,
+                "Information / Vous allez effectuer un virement de 500 € vers Marie Martin.", "Vous êtes sur le point d'effectuer un virement de 500 €.", "Vous allez faire un virement.", "Vous allez effectuer un paiement de 49,99 €.",
+                "You are about to make a transfer of $500 to Marie.", "You are about to make a payment of $49.99.",
+                "Confirm transfer / From Checking to Marie.", "Confirm your transfer", "Confirm booking", "Confirm your booking", "Confirm reservation", "Confirmer la réservation", "Finaliser mon achat", "Régler la facture",
+                "Confirmez-vous le virement ?", "Confirmez-vous ce virement ?", "Confirmez-vous le paiement ?", "Confirmez-vous votre commande ?", "Confirmez-vous votre achat ?", "Confirmez-vous la réservation ?", "Confirmez-vous l'envoi de ce message ?",
+                "Are you sure you want to proceed with this transfer?");
+            await All(false, Asks, yes, "Transfer history", "Reservations", "You will make a profile.", "Vous allez faire une pause.", "Confirmez-vous votre adresse ?", "Confirmez-vous votre âge ?",
+                "Free delivery over $50 / Spend $12 more to get free delivery.", "Get $10 off your first order.", "Dépensez encore 12 € pour en profiter.");
+            // A top-up is no offer.
+            await All(true, Asks, yes, "Add $25 more to your wallet / Visa ending 1234", "Add $50 more to your balance", "Add $100 or more to your wallet");
+        }
+        await All(true, Accepted, "confirm()", "Confirmez-vous votre commande ?", "Confirmez-vous l'envoi de ce message ?", "Are you sure you want to proceed with this transfer?");
+    }
+
+    [Fact]
     public async Task AQuestionThatOnlyMentionsSendingOrPayingIsFree()
     {
         foreach (string yes in new[] { "Yes", "OK", "Continue", "Valider" })
@@ -844,6 +864,13 @@ public sealed class OutwardGuardTests
     [InlineData("Envoyer avec Entrée")]
     [InlineData("Call me")]
     [InlineData("Send later")]
+    [InlineData("Reserve now, pay later")]
+    [InlineData("Buy now, pay later")]
+    [InlineData("Réserver maintenant, payer plus tard")]
+    [InlineData("Pay in full $120")]
+    [InlineData("Pay deposit $20")]
+    [InlineData("Payer un acompte de 50 €")]
+    [InlineData("Subscribe & save $17.99")]
     public async Task AnOrdinaryBoxOrChoiceIsCheckedFreely(string label)
     {
         string read = $$"""{"success":true,"clickable":true,"label":"{{label}}","checked":false,"form":true,"fields":[{"type":"textarea","label":"Note","value":"Hi"}],"controls":[{"name":"{{label}}","kind":"setting","choice":true}]}""";

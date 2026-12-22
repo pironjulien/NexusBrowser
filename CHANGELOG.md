@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.45.2] - 2026-12-22
+
+### Security
+- A native checkbox or radio button is judged on its label: it was read by its value ("on"), so a box labelled "Make
+  public" or "Publish now" was ticked without the accord by `browser_check`, `browser_click` and `browser_fill_form`.
+- "Confirm" or "Yes" in a dialog drawn by the page asks for the accord when the dialog announces a transfer or a payment
+  with a noun ("Vous allez effectuer un virement de 500 €", "You are about to make a payment of $49.99"), when its title
+  is the command ("Confirm transfer", "Confirmer la réservation"), and on "Confirmez-vous le virement ?" or
+  "Confirmez-vous votre commande ?" (in a native `confirm()` too).
+
+### Fixed
+- "OK" on an offer that quotes an amount ("Spend $12 more to get free delivery") no longer asks.
+
 ## [2.45.1] - 2026-12-22
 
 A second look at the safety rules, from the everyday gestures of real kinds of sites rather than from what had changed.
@@ -2848,7 +2861,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...HEAD
+[2.45.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...v2.45.2
 [2.45.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.0...v2.45.1
 [2.45.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.44.0...v2.45.0
 [2.44.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.43.2...v2.44.0

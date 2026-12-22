@@ -2214,6 +2214,7 @@ function richDom(build, {frameOrigin = null} = {}) {
         get value() {
             if (this.tagName === 'SELECT') { const o = this.options.find(x => x.selected) || this.options[0]; return o ? o.value : ''; }
             if (this.tagName === 'OPTION') return this.attrs.value !== undefined ? this.attrs.value : this.textContent;
+            if (this.tagName === 'INPUT' && ['checkbox', 'radio'].includes(this.type)) return this.attrs.value !== undefined ? this.attrs.value : 'on';  // comme Chrome
             return this._value;
         }
         set value(v) {
@@ -7938,6 +7939,15 @@ test('sonde : Entrée dans l\'éditeur d\'une page ne vise pas le bouton de son 
         // Un bouton dans <main> est encore le sien.
         assert.equal(page(['main', {}], true)[0], true, label);
     }
+});
+
+test('sonde : une case ou un bouton radio porte le nom de son libellé, jamais sa valeur (« on »)', () => {
+    const dom = richDom((h) => [h('input', {id: 'a', type: 'checkbox'}), h('label', {for: 'a'}, 'Make public'),
+        h('input', {id: 'b', type: 'checkbox', role: 'switch', value: '1'}), h('label', {for: 'b'}, 'Publish now'),
+        h('input', {id: 'c', type: 'radio', value: 'now'}), h('label', {for: 'c'}, 'Publier maintenant'),
+        h('input', {id: 'd', type: 'checkbox', title: 'Rendre public'}), h('input', {id: 'e', type: 'submit', value: 'Envoyer'})]);
+    const name = (id) => triggerProbeOf(dom)({selector: '#' + id}).label;
+    assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(name), ['Make public', 'Publish now', 'Publier maintenant', 'Rendre public', 'Envoyer']);
 });
 
 test('sonde : un lien sans adresse, ou qui appelle ou soumet, agit comme un bouton ; une case et son libellé sont un choix, avec leur état', () => {

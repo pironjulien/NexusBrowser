@@ -150,7 +150,7 @@ public static class GardeFous
     private static readonly Regex DialogWordsRegex = new(
         @"\b(submit|soumettre|soumettez|transmettre|transmettez|transferer|transferez|commenter|commentez|partager|partagez|repondre|postuler|" +
         @"(to|and|then|now|please|you) (post|comment|order|share|reply|forward|bid|donate|transfer|refund|book|reserve)|" +
-        @"(confirm(er|ez)?|valid(er|ez)|finalis(er|ez)) (la |le |l |votre |ma |mon |your |my |the |this )?(reservation|booking|transfert|transfer|achat)|" +
+        @"(confirm(er|ez)?|valid(er|ez)|finalis(er|ez)|proceed with) (vous )?(la |le |l |ce |cette |cet |votre |ma |mon |your |my |the |this )?(reservation|booking|transfert|transfer|achat|commande|envoi)|" +
         @"regl(er|ez) (la |le |l |votre |ma |cette )?(facture|commande|achat|reservation|montant|solde)|rembours(er|ez)|" +
         @"enviar|enviara|publicar|postar|comprar|pagar|compartir|compartilhar|partilhar|comentar|responder|reenviar|encaminhar|encomendar|donar|doar|transferir|reservar|llamar|telefonar|suscribir(me|te|se)?|" +
         @"(confirmar|realizar|finalizar) (el |la |o |a |su |tu |seu )?(envio|pedido|compra|pago|pagamento)|" +
@@ -465,7 +465,7 @@ public static class GardeFous
     }
 
     // How a payment is made or what is received ("Payer par carte", "Pay later", "Send me a copy"): beside a box, a switch or an option, a choice.
-    private static readonly Regex OnlyPicks = new(@"\b(pay|payment|payer|paiement|pagar|pago|pagare|bezahlen|zahlen|betalen|betaal|checkout)( \w+){0,2} (by|with|via|par|avec|con|com|met|mit|en \d+)( |$)|" +
+    private static readonly Regex OnlyPicks = new(@"^(book|reserve|buy|reserver|acheter) (now |maintenant )?(pay later|payer plus tard)( |$)|^(subscribe (and )?save|s abonner et economiser)\b|^(pay|payer) ((the|la|le|un|une|a) )?(in full|full|total|totalite|deposit|acompte|solde|minimum|en une fois)\b|\b(pay|payment|payer|paiement|pagar|pago|pagare|bezahlen|zahlen|betalen|betaal|checkout)( \w+){0,2} (by|with|via|par|avec|con|com|met|mit|en \d+)( |$)|" +
         @"^(pay|payer|payment|paiement) (later|plus tard|in \d+|(in|on|at|sur|a|en) (the |la |le )?(store|person|delivery|pickup|place|livraison|retrait|magasin|caisse))( |$)|^(send|envoyer|envoi) (by|with|via|par|avec) |" +
         @"\b(subscribe|abonner) (to|a|au|aux) |\b(send|envoyez|envoyer) (me|moi) |(微信|支付宝|支付寶|银联|銀聯|余额|餘額|カード|카드) ?(支付|付款|払い|決済|결제)|оплат\w* (картой|при)", RegexOptions.Compiled);
     // A box that acts by itself: it publishes, or orders at once.
@@ -548,19 +548,24 @@ public static class GardeFous
     private static readonly Regex NoWayBack = new(@"\b(not|t|never) (be able to )?(undo|cancel) |\bne pour\w+ (pas|plus) annuler ", RegexOptions.Compiled);
     private static readonly Regex TakesMoney = new(@"\b(charged|debit\w*|preleve\w*|billed|costs?|coute\w*)\b", RegexOptions.Compiled);
 
+    // "Vous allez effectuer un virement", "You are about to make a payment": the noun after a verb that only carries it.
+    private static readonly Regex MakesIt = new(@"^(effectuer|faire|realiser|proceder|make|complete|submit|initiate) ((a|an|au|un|une|the|your|le|la|l|votre|ce|this) )?(virement|paiement|achat|payment|transfer|purchase|booking|reservation)\b", RegexOptions.Compiled);
+    // "Spend $12 more to get free delivery", "Get $10 off": an offer, not an order.
+    private static readonly Regex Offers = new(@"^(get|spend|add|depens(er|ez)|ajout(er|ez)|obten(ir|ez))\b.* (off|(more|encore) (for|to (get|unlock|qualify|reach)|pour)|de reduction|for each|to get|pour en profiter)\b", RegexOptions.Compiled);
+
     /// <summary>"Vous allez virer 500 €", "You are about to publish this page": the outward verb right after the announcement.</summary>
     private static bool AnnouncesIt(string flat)
     {
         if (flat.Length > 200 || Announces.Match(flat) is not { Success: true } start) return false;
         string rest = flat[start.Length..];
         bool amount = AnyAmount.IsMatch(rest);
-        if (amount && TakesMoney.IsMatch(rest)) return true;
+        if (amount && TakesMoney.IsMatch(rest) || MakesIt.IsMatch(rest)) return true;
         return new[] { Policy.Outward.Any.Latin!, DialogWordsRegex, AmountOrdered }.Select(r => r.Match(rest))
             .Any(m => m.Success && m.Index == 0 && (amount || m.Length > 0 && !AmountOrdered.IsMatch(m.Value) && !NoObject.IsMatch(rest[m.Length..])));
     }
 
     private static readonly Regex PageNoun = new("^(call|purchase|payment|paiement|virement|checkout)$", RegexOptions.Compiled);
-    private static readonly Regex MadeNoun = new(@"^call\b|^(purchase|payment|paiement|virement|checkout)( (now|maintenant|of|de|en|by|par|with|avec|to|a)\b|$)|(\b(to|and|you|now|with|confirm\w*|make|start|submit|send|complete|valid(er|ez)|effectu(er|ez)|proce\w+|autoris(er|ez)|authori[sz]e|approve|lanc(er|ez))( (the|this|your|a|le|ce|votre|au|un))? )(call|purchase|payment|paiement|virement|checkout)\b", RegexOptions.Compiled);
+    private static readonly Regex MadeNoun = new(@"^call\b|^(purchase|payment|paiement|virement|checkout)( (now|maintenant|of|de|en|by|par|with|avec|to|a)\b|$)|(\b(to|and|you|now|with|confirm\w*|make|start|submit|send|complete|valid(er|ez)|effectu(er|ez)|proce\w+|autoris(er|ez)|authori[sz]e|approve|lanc(er|ez))( vous)?( (the|this|your|a|le|ce|votre|au|un))? )(call|purchase|payment|paiement|virement|checkout)\b", RegexOptions.Compiled);
 
     /// <summary>The sentence a plain yes ("Yes", "OK", "Valider") answers in a dialog drawn by the page, when it says send, pay or
     /// publish as the text of a native confirm() would: a question, the announcement of the action ("Vous allez virer 500 €") or a title that is the
@@ -580,9 +585,9 @@ public static class GardeFous
             if (word.Length == 0 || SaysDelete(word) || question && (AsksWhich.IsMatch(flat) || Policy.Deletion.OpenQuestion.In(flat, Script(sentence)))) continue;
             if (word == AnyAmount.Match(word).Value && !AmountVerb.IsMatch(flat) && !AmountCharged.IsMatch(flat)) continue; // it only quotes a price
             if (answers > 1 && NoWayBack.IsMatch(flat)) return sentence;
-            if (PageNoun.IsMatch(word) && !MadeNoun.IsMatch(flat) && !AnyAmount.IsMatch(flat)) continue;
+            if (PageNoun.IsMatch(word) && !MadeNoun.IsMatch(flat) && !AnyAmount.IsMatch(flat) && !AnnouncesIt(flat)) continue;
             if (question || answers > 1 && !Acknowledges(pressed) && AnnouncesIt(flat) ||
-                answersTitle && !Announces.IsMatch(flat) && !PageNoun.IsMatch(flat) && OutwardWord(asked, kind: "link").Length > 0) return sentence;
+                answersTitle && !Announces.IsMatch(flat) && !PageNoun.IsMatch(flat) && !Offers.IsMatch(flat) && OutwardWord(asked, kind: "area").Length > 0) return sentence;
         }
         return "";
     }
