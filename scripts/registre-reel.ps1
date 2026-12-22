@@ -97,11 +97,12 @@ function Test-RegistreEmpaquete {
 
 # Removes the one-shot task and checks it is gone. A single silent Unregister-ScheduledTask could fail for an instant (task
 # still stopping, or the scheduler busy with other tasks) and leave the task behind for good: six were left on 2026-12-01
-# by one afternoon of workstation syncs. A few short retries; whatever still fails is left to the sync's cleanup.
+# by one afternoon of workstation syncs. A few short retries; a task that still stays is reported on stderr, never on
+# stdout (the caller reads the value there) nor as an error (the registry work is done), and expires by itself.
 function Remove-RegistreTache([string]$Nom) {
     for ($essai = 0; $essai -lt 10; $essai++) {
         Stop-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $Nom -Confirm:$false -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $Nom -Confirm:$false -ErrorAction SilentlyContinue -ErrorVariable erreurs
         Start-Sleep -Milliseconds 200
         # Gone only when two reads agree: the same passing scheduler error also answers "not found" for a live task.
         if (-not (Get-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue)) {
@@ -109,6 +110,7 @@ function Remove-RegistreTache([string]$Nom) {
             if (-not (Get-ScheduledTask -TaskName $Nom -ErrorAction SilentlyContinue)) { return }
         }
     }
+    [Console]::Error.WriteLine("Real registry out of package: task $Nom not removed after $essai attempts ($($erreurs -join ' ; ')); Windows deletes it when it expires.")
 }
 
 function Invoke-RegistreHorsPaquet([object[]]$Operations, [string]$Fichier) {
@@ -116,6 +118,9 @@ function Invoke-RegistreHorsPaquet([object[]]$Operations, [string]$Fichier) {
     # Outside %AppData% / %LocalAppData% (virtualized as well for a packaged app), so the task sees these files.
     $dossier = Join-Path $HOME ".nexus"
     [IO.Directory]::CreateDirectory($dossier) | Out-Null
+    # Files of a call killed before its cleanup (its task has expired by itself).
+    Get-ChildItem -LiteralPath $dossier -Filter "NexusBrowser-registre-*" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
     $script = Join-Path $dossier "$nom.ps1"
     $requete = Join-Path $dossier "$nom.request.json"
     $reponse = Join-Path $dossier "$nom.json"
@@ -125,8 +130,15 @@ function Invoke-RegistreHorsPaquet([object[]]$Operations, [string]$Fichier) {
     # conhost --headless: no console window shown during the task's instant.
     $action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument ("--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " +
         "`"$script`" -NexusRegistreRequete `"$requete`" -NexusRegistreReponse `"$reponse`"")
-    $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
-    Register-ScheduledTask -TaskName $nom -Action $action -Settings $reglages -Force | Out-Null
+    # Own expiry: a caller killed before its finally (a test run stopped on 2026-12-22) left the task behind for good. Windows
+    # deletes a task once its trigger has ended; this trigger's start is already past, so it never starts the task itself.
+    $maintenant = [DateTime]::UtcNow
+    $expiration = New-ScheduledTaskTrigger -Once -At $maintenant
+    $expiration.StartBoundary = $maintenant.AddMinutes(-1).ToString("s") + "Z"
+    $expiration.EndBoundary = $maintenant.AddMinutes(5).ToString("s") + "Z"
+    $reglages = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden -ExecutionTimeLimit (New-TimeSpan -Minutes 2) `
+        -DeleteExpiredTaskAfter (New-TimeSpan -Seconds 0)
+    Register-ScheduledTask -TaskName $nom -Action $action -Trigger $expiration -Settings $reglages -Force | Out-Null
     try {
         Start-ScheduledTask -TaskName $nom
         # The answer file appears in one rename once the work is done. A busy PC can delay a task start by tens of seconds.

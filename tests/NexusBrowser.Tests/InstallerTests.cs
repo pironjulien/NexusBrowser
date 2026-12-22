@@ -14,8 +14,12 @@ internal sealed class FakeTasks : ITaskStore
     public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Started { get; } = [];
     public Action<string>? OnRun { get; set; }
+    public Action<string>? OnDelete { get; set; }
 
-    public string? Xml(string name) => Definitions.GetValueOrDefault(name);
+    /// <summary>False: the task is answered as not found.</summary>
+    public Func<string, bool>? OnXml { get; set; }
+
+    public string? Xml(string name) => OnXml?.Invoke(name) == false ? null : Definitions.GetValueOrDefault(name);
 
     public string State(string name)
     {
@@ -30,7 +34,11 @@ internal sealed class FakeTasks : ITaskStore
         Definitions[name] = xml;
     }
 
-    public void Delete(string name) => Definitions.Remove(name);
+    public void Delete(string name)
+    {
+        OnDelete?.Invoke(name);
+        Definitions.Remove(name);
+    }
 
     public void Run(string name)
     {
@@ -815,6 +823,23 @@ public sealed class InstallerTests : IDisposable
     }
 
     [Fact]
+    public async Task WindowsDeletesATaskThatCarriesItsOwnExpiry()
+    {
+        // What a killed installer leaves of its one-shot registry task: started once on demand, never by its trigger.
+        var store = new WindowsTaskStore();
+        string name = "NexusBrowser.Tests-" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            store.Register(name, TaskXml.Build(new TaskXml.Options("NexusBrowser test task.", NativeExe.Path, "--version", _dir.Path,
+                System.Security.Principal.WindowsIdentity.GetCurrent().Name, ExpiresAfter: TimeSpan.FromSeconds(8))));
+            Assert.Equal("Ready", store.State(name));
+            store.Run(name);
+            await LeftoverTasks.WaitUntilExpiredAsync(store, name);
+        }
+        finally { store.Delete(name); }
+    }
+
+    [Fact]
     public void TheRealRegistryWritesInPlaceOrThroughItsOutOfPackageWorker()
     {
         // Out of a package the .NET API writes here; under a packaged app (a Claude session) a one-shot task runs this
@@ -842,6 +867,27 @@ public sealed class InstallerTests : IDisposable
             Assert.Single(tasks.Started);
             Assert.Empty(tasks.Definitions);
             Assert.Empty(Directory.EnumerateFiles(exchange));
+
+            // A passing scheduler error on the removal is retried and never hides the answer. The files of a call killed
+            // long ago go too, never those of a call that may still run.
+            string old = Path.Join(exchange, "NexusBrowser-registry-0ld00000.json"), live = Path.Join(exchange, "NexusBrowser-registry-1ive0000.json");
+            File.WriteAllText(old, "");
+            File.WriteAllText(live, "");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddHours(-2));
+            int refusals = 0;
+            tasks.OnDelete = _ => { if (refusals++ < 2) throw new IOException("scheduler busy"); };
+            Assert.Equal(new string?[] { "w" }, packaged.Apply([new("get", key + @"\worker")]));
+            Assert.Equal(3, refusals);
+            Assert.Empty(tasks.Definitions);
+            Assert.Equal([live], Directory.EnumerateFiles(exchange));
+
+            // A removal refused for good: the answer still comes back, and the task left carries its own expiry.
+            tasks.OnDelete = _ => throw new UnauthorizedAccessException("denied");
+            Assert.Equal(new string?[] { "w" }, packaged.Apply([new("get", key + @"\worker")]));
+            var stuck = XDocument.Parse(Assert.Single(tasks.Definitions).Value).Root!;
+            Assert.Equal("PT0S", stuck.Element(TaskXml.Ns + "Settings")!.Element(TaskXml.Ns + "DeleteExpiredTaskAfter")?.Value);
+            var end = System.Xml.XmlConvert.ToDateTimeOffset(stuck.Descendants(TaskXml.Ns + "EndBoundary").Single().Value);
+            Assert.InRange(end, DateTimeOffset.UtcNow.AddMinutes(3), DateTimeOffset.UtcNow.AddMinutes(5));
             _ = RealRegistry.HasPackagedAncestor();  // reads this process's ancestors without failing
         }
         finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false); }

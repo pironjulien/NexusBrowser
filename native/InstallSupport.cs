@@ -308,7 +308,8 @@ internal static class TaskXml
     public static readonly XNamespace Ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
     public sealed record Options(string Description, string Execute, string Arguments, string WorkingDirectory, string UserId,
-        bool Enabled = true, bool LogonTrigger = false, int RestartCount = 0, TimeSpan? ExecutionTimeLimit = null, bool StartWhenAvailable = false);
+        bool Enabled = true, bool LogonTrigger = false, int RestartCount = 0, TimeSpan? ExecutionTimeLimit = null, bool StartWhenAvailable = false,
+        TimeSpan? ExpiresAfter = null);
 
     private static string Duration(TimeSpan span) => span == TimeSpan.Zero ? "PT0S" : System.Xml.XmlConvert.ToString(span);
 
@@ -331,11 +332,21 @@ internal static class TaskXml
             new XElement(Ns + "Priority", "7"));
         if (o.RestartCount > 0)
             settings.Add(new XElement(Ns + "RestartOnFailure", new XElement(Ns + "Interval", "PT1M"), new XElement(Ns + "Count", o.RestartCount)));
+        XElement? expiry = null;
+        if (o.ExpiresAfter is { } lifetime)
+        {
+            // Windows deletes the task by itself once its trigger has ended. The trigger's start is already past, so it never
+            // starts the task: only Run does.
+            static string Utc(DateTime time) => time.ToString("s", CultureInfo.InvariantCulture) + "Z";
+            expiry = new XElement(Ns + "TimeTrigger", new XElement(Ns + "StartBoundary", Utc(DateTime.UtcNow.AddMinutes(-1))),
+                new XElement(Ns + "EndBoundary", Utc(DateTime.UtcNow + lifetime)), new XElement(Ns + "Enabled", "true"));
+            settings.Add(new XElement(Ns + "DeleteExpiredTaskAfter", "PT0S"));
+        }
         var task = new XElement(Ns + "Task", new XAttribute("version", "1.2"),
             new XElement(Ns + "RegistrationInfo", new XElement(Ns + "Description", o.Description)),
             new XElement(Ns + "Triggers", o.LogonTrigger
                 ? new XElement(Ns + "LogonTrigger", new XElement(Ns + "Enabled", "true"), new XElement(Ns + "UserId", o.UserId))
-                : null),
+                : null, expiry),
             new XElement(Ns + "Principals", new XElement(Ns + "Principal", new XAttribute("id", "Author"),
                 new XElement(Ns + "UserId", o.UserId), new XElement(Ns + "LogonType", "InteractiveToken"), new XElement(Ns + "RunLevel", "LeastPrivilege"))),
             settings,
@@ -447,12 +458,15 @@ internal sealed partial class RealRegistry(ITaskStore tasks, string workerExe, s
         string name = "NexusBrowser-registry-" + Guid.NewGuid().ToString("N")[..8];
         // Outside %AppData% and %LocalAppData% (virtualized for a packaged app as well), so the task sees these files.
         Directory.CreateDirectory(exchangeFolder);
+        // Files of a call killed before its cleanup (its task has expired by itself).
+        foreach (string left in Directory.EnumerateFiles(exchangeFolder, "NexusBrowser-registry-*"))
+            if (File.GetLastWriteTimeUtc(left) < DateTime.UtcNow.AddHours(-1)) TryDeleteFile(left);
         string request = Path.Join(exchangeFolder, name + ".request.json"), response = Path.Join(exchangeFolder, name + ".json");
         var array = new JsonArray([.. operations.Select(o => (JsonNode)new JsonObject { ["action"] = o.Action, ["key"] = o.Key, ["value"] = o.Value })]);
         File.WriteAllText(request, array.ToJsonString(), new UTF8Encoding(false));
         string user = userId ?? System.Security.Principal.WindowsIdentity.GetCurrent().Name;
         tasks.Register(name, TaskXml.Build(new TaskXml.Options("NexusBrowser: real HKCU registry write, removed at once.", workerExe,
-            $"--registry-worker --request \"{request}\" --response \"{response}\"", exchangeFolder, user, ExecutionTimeLimit: TimeSpan.FromMinutes(2))));
+            $"--registry-worker --request \"{request}\" --response \"{response}\"", exchangeFolder, user, ExecutionTimeLimit: TimeSpan.FromMinutes(2), ExpiresAfter: TimeSpan.FromMinutes(5))));
         try
         {
             tasks.Run(name);
@@ -466,9 +480,33 @@ internal sealed partial class RealRegistry(ITaskStore tasks, string workerExe, s
         }
         finally
         {
-            tasks.Delete(name);
-            foreach (string file in new[] { request, response, response + ".tmp" }) { try { File.Delete(file); } catch (IOException) { } }
+            RemoveTask(name);
+            foreach (string file in new[] { request, response, response + ".tmp" }) TryDeleteFile(file);
         }
+    }
+
+    /// <summary>The scheduler can refuse for an instant: a few short retries. A task that still stays is reported, never an
+    /// error (the registry work is done, or its own error matters more), and expires by itself.</summary>
+    private void RemoveTask(string name)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try { tasks.Delete(name); return; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or COMException)
+            {
+                if (attempt == 10)
+                {
+                    Console.Error.WriteLine($"Real registry out of package: task {name} not removed after {attempt} attempts ({e.Message}); Windows deletes it when it expires.");
+                    return;
+                }
+                Thread.Sleep(200);
+            }
+        }
+    }
+
+    private static void TryDeleteFile(string file)
+    {
+        try { File.Delete(file); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* still open: a later call */ }
     }
 
     /// <summary>--registry-worker --request F --response F: the out-of-package side, then one atomic rename.</summary>

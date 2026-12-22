@@ -354,10 +354,6 @@ public sealed class ScriptTests : IDisposable
         // value alone on stdout, nothing on stderr, and no task of theirs remains.
         string key = @"HKCU\Software\NexusBrowser.Tests-" + Guid.NewGuid().ToString("N");
         string script = Repo.File("scripts", "registre-reel.ps1");
-        static string[] Taches() => [.. Shells.Lines(System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("schtasks.exe", "/query /fo csv /nh")
-            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!.StandardOutput.ReadToEnd())
-            .Select(l => l.Split(',')[0].Trim('"').TrimStart('\\')).Where(n => n.StartsWith("NexusBrowser-registre-", StringComparison.Ordinal))];
-        var avant = Taches().ToHashSet();
         try
         {
             var appels = Enumerable.Range(0, 4).Select(i =>
@@ -378,12 +374,117 @@ public sealed class ScriptTests : IDisposable
                 Assert.True(code == 0 && stderr.Trim().Length == 0, stdout + stderr);
                 Assert.Equal([$"get=[v{i}]"], Shells.Lines(stdout));
             }
-            Assert.DoesNotContain(Taches(), n => !avant.Contains(n));
+            Assert.DoesNotContain(await LeftoverTasks.OfThisRunAsync(), n => n.StartsWith("NexusBrowser-registre-", StringComparison.Ordinal));
         }
         finally
         {
             Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key[5..], false);
         }
+    }
+
+    [Theory]
+    [InlineData(Shells.WindowsPowerShell)]
+    [InlineData(Shells.Pwsh)]
+    public async Task AnOutOfPackageCallKilledBeforeItsCleanupLeavesATaskThatWindowsDeletes(string shell)
+    {
+        // 2026-12-22: a test run stopped just after the answer never reached the finally, and the task stayed for good. Here
+        // the shell kills itself at that very moment.
+        string script = Shells.Quote(Repo.File("scripts", "registre-reel.ps1"));
+        string probe = _dir["registry-killed.ps1"];
+        File.WriteAllText(probe, $$"""
+            . {{script}}
+            function Remove-RegistreTache([string]$Nom) { [Console]::Out.WriteLine("task=$Nom"); [Console]::Out.Flush(); Stop-Process -Id $PID -Force }
+            Invoke-RegistreHorsPaquet @(@{ action = 'get'; cle = 'HKCU\Software\NexusBrowser.Tests-none' }) {{script}}
+            """);
+        var (code, stdout, stderr) = await Shells.FileAsync(shell, probe);
+        Assert.True(code != 0, "not killed: " + stdout + stderr);
+        string name = Assert.Single(Shells.Lines(stdout))["task=".Length..];
+        var store = new WindowsTaskStore();
+        try
+        {
+            Assert.Contains(name, await LeftoverTasks.OfThisRunAsync());
+            var task = System.Xml.Linq.XDocument.Parse(store.Xml(name)!).Root!;
+            Assert.Equal("PT0S", task.Element(TaskXml.Ns + "Settings")!.Element(TaskXml.Ns + "DeleteExpiredTaskAfter")?.Value);
+            var trigger = Assert.Single(task.Element(TaskXml.Ns + "Triggers")!.Elements());
+            DateTimeOffset Boundary(string edge) => System.Xml.XmlConvert.ToDateTimeOffset(trigger.Element(TaskXml.Ns + edge)!.Value);
+            Assert.True(Boundary("StartBoundary") < DateTimeOffset.UtcNow, "the trigger would start the task");
+            Assert.InRange(Boundary("EndBoundary"), DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(5));
+            // The same definition with its end brought closer: Windows itself deletes it.
+            trigger.Element(TaskXml.Ns + "EndBoundary")!.Value = DateTime.UtcNow.AddSeconds(5).ToString("s") + "Z";
+            store.Register(name, task.ToString());
+            await LeftoverTasks.WaitUntilExpiredAsync(store, name);
+        }
+        finally { store.Delete(name); }
+    }
+
+    [Theory]
+    [InlineData(Shells.WindowsPowerShell)]
+    [InlineData(Shells.Pwsh)]
+    public async Task AnOutOfPackageCallClearsTheFilesOfAnOldKilledCallOnly(string shell)
+    {
+        string home = _dir["home"], exchange = Path.Join(home, ".nexus");
+        Directory.CreateDirectory(exchange);
+        foreach (string file in new[] { "NexusBrowser-registre-0ld00000.ps1", "NexusBrowser-registre-0ld00000.json.tmp", "NexusBrowser-registre-1ive0000.json", "other.json" })
+            File.WriteAllText(Path.Join(exchange, file), "x");
+        foreach (string file in new[] { "NexusBrowser-registre-0ld00000.ps1", "NexusBrowser-registre-0ld00000.json.tmp", "other.json" })
+            File.SetLastWriteTimeUtc(Path.Join(exchange, file), DateTime.UtcNow.AddHours(-2));
+        string script = Shells.Quote(Repo.File("scripts", "registre-reel.ps1"));
+        string probe = _dir["registry-sweep.ps1"];
+        // Registration stops the call: no real task. The module comes first: loaded later, it would replace the stand-in.
+        File.WriteAllText(probe, $$"""
+            . {{script}}
+            Import-Module ScheduledTasks
+            Set-Variable HOME {{Shells.Quote(home)}} -Force
+            function Register-ScheduledTask { [CmdletBinding()] param($TaskName, $Action, $Trigger, $Settings, [switch]$Force) throw 'stop here' }
+            try { Invoke-RegistreHorsPaquet @(@{ action = 'get'; cle = 'HKCU\Software\NexusBrowser.Tests-none' }) {{script}} } catch { "$_" }
+            """);
+        var (code, stdout, stderr) = await Shells.FileAsync(shell, probe);
+        Assert.True(code == 0, stdout + stderr);
+        Assert.Equal(["stop here"], Shells.Lines(stdout));
+        string[] kept = [.. Directory.EnumerateFiles(exchange).Select(f => Path.GetFileName(f)!)];
+        Assert.DoesNotContain(kept, f => f.Contains("0ld00000", StringComparison.Ordinal));
+        Assert.Contains("NexusBrowser-registre-1ive0000.json", kept);
+        Assert.Contains("other.json", kept);
+    }
+
+    [Fact]
+    public void TheLeftoverCheckOutlastsAPassingSchedulerErrorAndTriesEveryTask()
+    {
+        string Definition(string folder) => TaskXml.Build(new TaskXml.Options("d", "x.exe", $"\"{folder}\\a.json\"", "", @"PC\tester"));
+        var tasks = new FakeTasks();
+        tasks.Definitions["mine"] = Definition(TestEnvironment.Root);
+        tasks.Definitions["other"] = Definition(@"C:\elsewhere\nb-tests-1");
+        var passing = new Queue<Exception?>([null, new FileNotFoundException()]);  // "not found", then an error, then the answer
+        tasks.OnXml = _ => passing.TryDequeue(out var error) ? error is null ? false : throw error : true;
+        Assert.True(LeftoverTasks.PointsHere(tasks, "mine"));
+        Assert.Empty(passing);
+        Assert.False(LeftoverTasks.PointsHere(tasks, "other"));
+        Assert.False(LeftoverTasks.PointsHere(tasks, "gone"));
+
+        tasks.OnDelete = name => { if (name == "other") throw new UnauthorizedAccessException("denied"); };
+        Assert.Equal(["other (NOT removed: denied)", "mine (now removed)"], LeftoverTasks.Remove(tasks, ["other", "mine"]));
+        Assert.Equal(["other"], tasks.Definitions.Keys);
+    }
+
+    [Theory]
+    [InlineData(Shells.WindowsPowerShell)]
+    [InlineData(Shells.Pwsh)]
+    public async Task ATaskThatCannotBeRemovedIsReportedOnStderrOnly(string shell)
+    {
+        // Stand-ins for the scheduler's commands: no real task.
+        string probe = _dir["registry-stuck.ps1"];
+        File.WriteAllText(probe, $$"""
+            . {{Shells.Quote(Repo.File("scripts", "registre-reel.ps1"))}}
+            function Stop-ScheduledTask { [CmdletBinding()] param($TaskName) }
+            function Unregister-ScheduledTask { [CmdletBinding()] param($TaskName, [switch]$Confirm) Write-Error 'scheduler busy' }
+            function Get-ScheduledTask { [CmdletBinding()] param($TaskName) $TaskName }
+            function Start-Sleep { param($Milliseconds) }
+            Remove-RegistreTache 'NexusBrowser-registre-stuck'
+            """);
+        var (code, stdout, stderr) = await Shells.FileAsync(shell, probe);
+        Assert.True(code == 0, stdout + stderr);
+        Assert.Empty(stdout.Trim());
+        Assert.Contains("NexusBrowser-registre-stuck not removed after 10 attempts (scheduler busy)", stderr);
     }
 
     [Theory]

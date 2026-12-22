@@ -3,10 +3,14 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using NexusBrowser.Native;
 using Xunit;
+
+[assembly: AssemblyFixture(typeof(NexusBrowser.Tests.LeftoverTasks))]
 
 namespace NexusBrowser.Tests;
 
@@ -47,6 +51,68 @@ internal static class TestEnvironment
         {
             try { Directory.Delete(Root, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best-effort cleanup */ }
         };
+    }
+}
+
+/// <summary>
+/// End of the run: a scheduled task left by these tests is removed and fails the run. Only a task whose action names this
+/// run's own disposable folder counts, never one of another run or of the real profile. (A run killed outright never gets
+/// here: the one-shot tasks of registre-reel.ps1 expire by themselves.)
+/// </summary>
+public sealed class LeftoverTasks : IAsyncDisposable
+{
+    public async ValueTask DisposeAsync()
+    {
+        string[] left = await OfThisRunAsync();
+        if (left.Length > 0) throw new InvalidOperationException($"Scheduled tasks left by the tests: {string.Join(", ", Remove(new WindowsTaskStore(), left))}");
+    }
+
+    /// <summary>Tries every task, whatever fails on another one; returns each name with what became of it.</summary>
+    internal static string[] Remove(ITaskStore store, IEnumerable<string> names) => [.. names.Select(name =>
+    {
+        try { store.Delete(name); return $"{name} (now removed)"; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException) { return $"{name} (NOT removed: {ex.Message})"; }
+    })];
+
+    /// <summary>Windows deletes an expired task by itself, a moment after its end.</summary>
+    internal static async Task WaitUntilExpiredAsync(ITaskStore store, string name)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (store.State(name) != "Absent")
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"{name} still there 60 s later: {store.State(name)}");
+            await Task.Delay(500);
+        }
+    }
+
+    internal static async Task<string[]> OfThisRunAsync()
+    {
+        (int Code, string Stdout, string Stderr) listing;
+        int attempt = 0;
+        // The listing can fail for an instant while other tasks are registered or removed.
+        while ((listing = await ChildProcess.RunAsync("schtasks.exe", ["/query", "/fo", "csv", "/nh"])).Code != 0)
+        {
+            if (++attempt == 5) throw new InvalidOperationException("schtasks /query: " + listing.Stderr);
+            await Task.Delay(500);
+        }
+        var store = new WindowsTaskStore();
+        return [.. Shells.Lines(listing.Stdout).Select(l => l.Split(',')[0].Trim('"').TrimStart('\\'))
+            .Where(n => n.StartsWith("NexusBrowser", StringComparison.Ordinal)).Distinct().Where(n => PointsHere(store, n))];
+    }
+
+    /// <summary>The task was just listed: "not found" or an error counts only once repeated, since the scheduler also answers
+    /// so for an instant about a live task. Still not found: removed meanwhile by its own run.</summary>
+    internal static bool PointsHere(ITaskStore store, string name)
+    {
+        string? xml = null;
+        for (int attempt = 1; xml is null && attempt <= 3; attempt++)
+        {
+            if (attempt > 1) Thread.Sleep(200);
+            try { xml = store.Xml(name); }
+            catch (Exception ex) when (attempt < 3 && ex is IOException or COMException) { /* asked again */ }
+        }
+        return xml is not null && XDocument.Parse(xml).Root!.Element(TaskXml.Ns + "Actions")!.Value
+            .Contains(Path.GetFileName(TestEnvironment.Root), StringComparison.OrdinalIgnoreCase);
     }
 }
 

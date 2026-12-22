@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.3] - 2026-12-22
+
+### Fixed
+- Installing from a packaged app (a Claude session): the one-shot scheduled task that writes the real registry, in the
+  engine and in `scripts/registre-reel.ps1`, now expires by itself after five minutes. A caller killed before its
+  cleanup, such as a stopped install or test run, left it behind for good; the files it left are removed by a later call.
+- A passing Task Scheduler error while that task is removed no longer fails an install whose registry work succeeded:
+  the removal is retried, and a task that still stays is reported on stderr.
+- The tests remove any scheduled task they leave and fail the run; only tasks pointing into their own folder count.
+
 ## [2.46.2] - 2026-12-22
 
 ### Fixed
@@ -2909,7 +2919,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...HEAD
+[2.46.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.2...v2.46.3
 [2.46.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.1...v2.46.2
 [2.46.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.0...v2.46.1
 [2.46.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.4...v2.46.0
