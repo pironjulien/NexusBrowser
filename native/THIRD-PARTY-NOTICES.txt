@@ -2736,7 +2736,7 @@ mozzconf.h is distributed under the MPL 1.1/GPL 2.0/LGPL 2.1 tri-license.
 ################################################################################
 
 
-Tomlyn 2.11.2 - https://github.com/xoofx/Tomlyn
+Tomlyn 2.11.6 - https://github.com/xoofx/Tomlyn
 Copyright (c) 2019-2026, Alexandre Mutel
 All rights reserved.
 

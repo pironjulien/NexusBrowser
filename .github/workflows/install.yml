@@ -54,12 +54,12 @@ jobs:
           path: dist
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
       - name: AI clients a user may have (Claude Code and Codex CLIs, Antigravity and Claude Desktop folders)
         shell: pwsh
         run: |
-          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.347 @openai/codex@0.177.4
+          npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.355 @openai/codex@0.179.0
           New-Item -ItemType Directory -Force "$HOME\.gemini\antigravity", "$env:APPDATA\Claude", "$HOME\.codex" | Out-Null
       - name: Chrome for Testing with the extension (the user's "Load unpacked")
         shell: pwsh
