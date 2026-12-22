@@ -435,7 +435,9 @@ its model provider under its own privacy policy.
   format of the Nexus tools: one line per tool call with the calling AI, the action, the outcome, the duration, the
   technique, the registrable domain of the tab (`google.com`, never the address) and the error's type and start,
   cleaned (no address, path, quoted text or token, 80 characters at most); an AI other than the three is written
-  under `unknown`. Never page text, typed value, title or image. Nothing is sent anywhere; months are kept until you
+  under `unknown`. For a few weeks (since 2.46.0), the line of a click or a key also says whether the page's structure
+  would have asked for the accord (`garde`: `none`, `words`, `structure` or `both`; `signaux`: fixed words such as
+  `text`, `card` or `post`): it only measures, the answer does not change. Never page text, typed value, title or image. Nothing is sent anywhere; months are kept until you
   delete them: delete the `browser` folder (or single month files) at any time. `browser_logs(scope="tool")` lets
   the AI read these logs itself (its own journal, `bridge.log`, `engine.log`, `install.log`) to find a failure.
 - **Removing it**: remove the extension from Chrome, delete the scheduled tasks `NexusBrowser Bridge`,

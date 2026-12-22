@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -1240,6 +1241,11 @@ public sealed partial class McpServer : IDisposable
                     is { } ep ? JsonValue.Create(ep) : null,
             };
             AddJournalDetail(ligne, failed ? null : answer, rawError);
+            if (_measures.TryGetValue(arguments, out var measure))
+            {
+                ligne["garde"] = measure[0];
+                ligne["signaux"] = measure[1];
+            }
             Journal.Ecrire(identity.Agent, ligne);
         }
         catch (Exception caught) when (Boundary.Recoverable(caught))
@@ -2043,6 +2049,7 @@ public sealed partial class McpServer : IDisposable
                      blindShortcut || ((sendShortcut || gestures.Any(g => g is "Control+Enter" or "Meta+Enter")) && GetBool(composer, "chord", false))))
                     outward = GetBool(composer, "readable", false) && !blindShortcut ? "message box where this key may send by itself (no button near it says send)"
                         : "composer without a readable send button";
+                MeasureStructure(args, data, gestures, typed.Trim().Length > 0, outward is not null);
                 if (outward is null)
                 {
                     if (!GetBool(args, "confirm", false)) CheckPermanentDeletion(data, gestures);
@@ -2062,6 +2069,30 @@ public sealed partial class McpServer : IDisposable
             }
         }
         return null;
+    }
+
+    // The silent measurement of a structure-based guard (StructureMeasure), kept by a call's own arguments until its journal line.
+    private readonly ConditionalWeakTable<JsonObject, string[]> _measures = [];
+
+    private void MeasureStructure(JsonObject args, JsonObject data, List<string> gestures, bool typed, bool words)
+    {
+        try
+        {
+            var pressed = ActivatedControls(data, gestures).Where(c => ActsAs(c) == "button" && !GardeFous.Refuses(GetString(c, "name"))).ToList();
+            bool enterMaySend = data["composer"] is JsonObject composer && gestures.Contains("Enter") && GetBool(composer, "enter", false) && (typed || GetBool(composer, "filled", false));
+            string signals = StructureMeasure.Signals(data, pressed, enterMaySend, typed);
+            // Several elements may match one call (both ends of a drag): what any of them asks counts.
+            if (_measures.TryGetValue(args, out var before))
+            {
+                words |= before[0] is "words" or "both";
+                signals = StructureMeasure.Merge(before[1], signals);
+            }
+            _measures.AddOrUpdate(args, [StructureMeasure.Verdict(words, signals), signals]);
+        }
+        catch (Exception caught) when (Boundary.Recoverable(caught))
+        {
+            // Deliberate boundary: a measurement never changes a gesture
+        }
     }
 
     /// <summary>What a control is for the outward check (GardeFous.OutwardWord): "radio", "choice", "pick", "pressed", "link", "area" or
@@ -2295,7 +2326,7 @@ public sealed partial class McpServer : IDisposable
             if (GetBool(form, "dialogOpened", false)) return [form];
             if (GetBool(form, "success", false))
             {
-                foreach (var key in new[] { "form", "block", "near", "submits", "outer", "composer", "shortcutFound", "shortcuts", "shortcutsUnnamed", "fields", "fieldsUnreadable", "checked", "popup", "recipients", "attachments", "tabUrl", "tabTitle", "controls", "shortcutControls", "enter" }) data[key] = form[key]?.DeepClone();
+                foreach (var key in new[] { "form", "block", "near", "submits", "outer", "composer", "shortcutFound", "shortcuts", "shortcutsUnnamed", "fields", "fieldsUnreadable", "shape", "checked", "popup", "recipients", "attachments", "tabUrl", "tabTitle", "controls", "shortcutControls", "enter" }) data[key] = form[key]?.DeepClone();
                 data["formUnknown"] = false;
                 // The name Chrome computed, for a button the page's own reading leaves without one.
                 if (clickable && (data["controls"] as JsonArray)?.FirstOrDefault() is JsonObject first && string.IsNullOrEmpty(GetString(first, "name"))) first["name"] = GetString(candidate, "name") ?? "";

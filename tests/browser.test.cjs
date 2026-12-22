@@ -7618,6 +7618,26 @@ test('2.44.0 sonde : titre, tâche ou note aux boutons lisibles qui n\'envoient 
     assert.deepEqual([newline(['Comment']), newline(['Comment', '']), newline([''])], [true, false, false]);
 });
 
+test('2.46.0 sonde : la forme de ce qui part (mesure silencieuse), sans un mot de la page', () => {
+    const shape = (attrs, kids, selector = '#go') => triggerProbeOf(richDom((h) => [h('form', attrs, ...kids(h))]))({selector}).shape;
+    const go = (h, attrs = {}) => h('button', {id: 'go', ...attrs}, 'Zorglub');
+    const none = {form: true, submit: true, post: false, search: false, card: false};
+    assert.deepEqual(shape({}, h => [go(h)]), none);
+    assert.deepEqual(shape({method: 'POST'}, h => [go(h)]), {...none, post: true});
+    assert.deepEqual(shape({method: 'post'}, h => [go(h, {type: 'button'})]), {...none, submit: false, post: true});
+    assert.deepEqual(shape({role: 'search'}, h => [go(h)]), {...none, search: true});
+    assert.deepEqual(shape({}, h => [h('input', {autocomplete: 'cc-number', value: '4970'}), go(h)]), {...none, card: true});
+    for (const name of ['ccnumber', 'ccnum', 'cryptogramme', 'numcb', 'cardnumber']) assert.equal(shape({}, h => [h('input', {name, value: '4970'}), go(h)]).card, true, name);
+    assert.equal(shape({}, h => [h('label', {for: 'x1'}, 'Numéro de carte'), h('input', {id: 'x1', value: '4970'}), go(h)]).card, true);
+    assert.deepEqual(shape({}, h => [h('input', {autocomplete: 'cc-number'}), go(h)]), none);
+    assert.deepEqual(shape({}, h => [h('input', {type: 'password', name: 'pwd', value: 'x'}), go(h)]), none);
+    assert.deepEqual(shape({}, h => [h('iframe', {allow: 'payment *'}), go(h)]), {...none, card: true});
+    assert.equal(shape({}, h => [h('input', {type: 'checkbox', id: 'c'}), go(h)], '#c').submit, true);
+    assert.equal(shape({}, h => [h('input', {id: 'f'})], '#f').submit, true);
+    const alone = triggerProbeOf(richDom((h) => [go(h)]))({selector: '#go'}).shape;
+    assert.deepEqual([alone.form, alone.post, alone.card], [false, false, false]);
+});
+
 test('2.44.0 sonde : champ de réponse dans un élément d\'arbre, une option ou un onglet : son bouton d\'envoi est lu', () => {
     for (const role of ['treeitem', 'option', 'tab', 'button']) {
         const dom = richDom((h) => [h('div', {role, 'aria-label': 'Bob: hi'}, h('div', {id: 'f', role: 'textbox', contenteditable: 'true', 'aria-label': 'Reply to Bob'}, 'Hello'),

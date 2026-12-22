@@ -694,6 +694,16 @@ public sealed class OutwardGuardTests
             await All(false, Asks, yes, "You are about to complete payment setup.", "You are about to make a payment method default.", "You are about to complete your profile.", "Vous allez valider votre adresse.", "Your order will be delivered on Monday.",
                 "Votre commande sera livrée lundi.", "Return item / A $20.00 refund will be sent to your card.", "Cancel your order? / Your refund of $20.00 will be sent to your card within 5 days.", "Annuler la commande ? / Votre remboursement de 20 € sera effectué sous 5 jours.",
                 "Changer d'adresse / Votre commande de 120 € sera envoyée à cette adresse.", "Email receipt / A receipt for $49 will be sent to bob@example.com.", "Your subscription will be available for $5 less.");
+            // A repayment is taken, a refund to a customer leaves; one received stays free, wherever its amount stands.
+            await All(true, Asks, yes, "Le montant du remboursement anticipé de 5 000 € sera débité de votre compte.", "Votre remboursement anticipé de 5 000 € sera débité de votre compte.", "Votre remboursement de prêt de 300 € sera prélevé demain.",
+                "Le remboursement de votre crédit de 300 € sera effectué demain.", "Votre paiement de 20 € sans remboursement sera débité.", "Un remboursement de 49 € sera effectué à l'acheteuse.",
+                "Your loan refund of $300 will be debited from your account.", "Refund order / A $49.00 refund will be sent to the customer.", "Un remboursement de 49 € sera envoyé au client.");
+            await All(false, Asks, yes, "A $49.00 refund will be sent to your credit card.", "Un remboursement de 49,00 € sera effectué sur votre carte.", "Your partial refund of $20 will be sent to your card.", "Your $1,249.00 refund will be made within 5 days.",
+                "Your $20 refund will be sent to the card originally charged.", "A $49.00 refund will be made to the card that was charged.", "Your refund of $20 will be sent to your card and you will not be charged again.",
+                "Votre remboursement de 20 € sera effectué sur le compte débité.", "Votre remboursement de 20 € sera effectué sur votre compte client.", "Your refund of $20 will be sent by our customer service within 5 days.",
+                "A $20 refund will be sent to your customer account.", "Your estimated total refund of $20 will be sent to your card.", "The amount of your refund, $20.00, will be sent to your card.",
+                "Le montant de votre remboursement de 20 € sera viré sur votre compte.", "Your store credit refund of $20 will be sent to your card.",
+                "Votre remboursement de crédit d'impôt de 500 € sera effectué.", "Your refund credit of $20 will be sent.", "Your refund request of $30 will be sent to our customer support team.", "Your refund of $20 will be sent and no fee will be charged.");
             // A top-up is no offer.
             await All(true, Asks, yes, "Add $25 more to your wallet / Visa ending 1234", "Add $50 more to your balance", "Add $100 or more to your wallet");
         }

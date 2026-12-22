@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.0] - 2026-12-22
+
+### Added
+- A silent measurement, for a few weeks: beside the words that decide, the local journal notes whether the page's
+  structure (a form carrying a text, a recipient, a file or a card, a dialog with an amount) would have asked for the
+  accord. Fixed words only, never page text; nothing is sent anywhere and no answer changes.
+  `scripts/guard-measure.ps1` sums it up.
+
+### Security
+- "Confirm" in a dialog drawn by the page asks for the accord when an early repayment will be debited ("Le montant du
+  remboursement anticipé de 5 000 € sera débité") and when it names the customer a refund will be sent to. A refund
+  you receive still does not ask.
+
 ## [2.45.4] - 2026-12-22
 
 ### Security
@@ -2883,7 +2896,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.0...HEAD
+[2.46.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.4...v2.46.0
 [2.45.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.3...v2.45.4
 [2.45.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.2...v2.45.3
 [2.45.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.45.1...v2.45.2

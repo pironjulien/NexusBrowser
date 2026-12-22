@@ -575,6 +575,25 @@ function triggerProbe(spec) {
         return null;
     };
     const near = nearComposer();
+    // Mesure silencieuse (2.46.0) : la forme de ce qui part, sans un mot de la page. form : un vrai <form> ; submit : le contrôle
+    // l'envoie ; post : par POST ; search : une recherche ; card : une carte ou un IBAN saisi, ou un cadre de paiement.
+    const shapeOf = () => {
+        const sender = anchor === clickable && !isChoice(anchor) ? anchor : byDefault;  // Entrée sur une case envoie son formulaire
+        const CARD = /cc[-_ ]?(num|no|csc|cvc|cvv|exp|name)|card|carte|\bcb\b|(num(ero)?|no)[-_ ]?cb\b|c[vs]c|cvv|ccv|cvn|cryptogramme|iban/i;
+        const entered = (f) => typeOf(f) !== "password" && !!clip(f.value) && sensitive(f) && CARD.test(["autocomplete", "name", "id", "aria-label"].map(a => attr(f, a) || "")
+            .concat(f.labels ? Array.from(f.labels).map(l => l.textContent) : []).join(" "));
+        const method = isForm ? String((sender && isSubmit(sender) && attr(sender, "formmethod")) || attr(container, "method") || "").toLowerCase() : "";
+        const inside = container ? descendants(container) : [];
+        return {
+            form: isForm,
+            submit: sender ? isSubmit(sender) : isForm && isField(anchor),  // sans bouton, Entrée dans le champ envoie
+            post: method === "post",
+            search: !!nearest(anchor, "[role='search'], search"),
+            card: inside.some(n => (tag(n) === "INPUT" && entered(n)) || (tag(n) === "IFRAME" && /\bpayment\b/.test(attr(n, "allow") || "") && !hidden(n)))
+        };
+    };
+    let shape = null;
+    try { shape = shapeOf(); } catch (_) {}
     // Zone de rédaction (messagerie, commentaire) où l'on appuie sur Entrée : le bouton d'envoi peut être un cran plus
     // loin que le premier bouton (« Emoji »), ou une icône sans nom. outer : boutons des blocs qui l'entourent (3 champs et
     // 20 boutons au plus, jamais au-delà de <main>). enter / chord : Entrée, ou Ctrl+Entrée, peut envoyer sans qu'aucun
@@ -639,6 +658,7 @@ function triggerProbe(spec) {
         field: isField(el),
         form: !!container,
         block,
+        ...(shape ? { shape } : {}),
         ...(near ? { near } : {}),
         submits,
         outer: outer.slice(0, 20),

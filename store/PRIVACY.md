@@ -1,7 +1,7 @@
 # NexusBrowser privacy policy
 
 Applies to the Chrome extension "NexusBrowser" and the rest of NexusBrowser (local bridge, native host, MCP
-server). Last updated: 2026-10-25.
+server). Last updated: 2026-12-22.
 
 ## In short
 
@@ -41,8 +41,9 @@ On your PC only:
   1 MB), the install log, screenshots (at most 50, each kept under 24 hours), the exports you ask for and, when the
   Gmail counter is on, the unread number;
 - under `~/.nexus/journal/browser/`: one line per tool call (calling AI, action, outcome, duration, the
-  registrable domain of the tab such as `google.com`, never the address), never page text, typed value, title or
-  image.
+  registrable domain of the tab such as `google.com`, never the address, and for a click or a key, for a few weeks,
+  fixed words saying what kind of form or dialog it answered, such as `text` or `card`), never page text, typed value,
+  title or image.
 
 ## Removing it
 
