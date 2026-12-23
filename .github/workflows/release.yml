@@ -9,7 +9,7 @@
 # - Stable: right after that build when its version is not released yet, or "Run workflow" (promote: a vX.Y.Z-dev.N,
 #   or empty for the newest), product-promote runs: the SAME files
 #   become the release "NexusBrowser X.Y.Z" with the CHANGELOG section, then server.json goes to the official MCP
-#   registry (mcpb package: the attached nexus-browser-win-x64.mcpb, its SHA-256), GitHub OIDC, no token.
+#   registry (mcpb packages: the attached x64 and ARM64 .mcpb, their SHA-256), GitHub OIDC, no token.
 #   registry: only re-send a stable release's server.json. get.ps1 installs from releases/latest.
 # The Chrome Web Store is not sent from here: the AI runs scripts/publish-store.ps1 after every stable release.
 # Actions and shared workflows pinned by commit SHA; Dependabot (github-actions) keeps them up to date.
@@ -64,8 +64,8 @@ jobs:
           $found = [ordered]@{
             'native/BridgeSecurity.cs' = [regex]::Match((Get-Content native/BridgeSecurity.cs -Raw), 'Version = "([^"]+)"').Groups[1].Value
             'server.json' = $server.version
-            'server.json packages[0]' = $server.packages[0].version
           }
+          foreach ($package in $server.packages) { $found["server.json $(Split-Path $package.identifier -Leaf)"] = $package.version }
           foreach ($file in 'mcpb/manifest.json', 'plugin/plugin.json', 'plugin/.claude-plugin/plugin.json', 'plugin/.codex-plugin/plugin.json', 'gemini-extension.json') {
             $found[$file] = (Get-Content $file -Raw | ConvertFrom-Json).version
           }
@@ -129,5 +129,5 @@ jobs:
       # Promoted only once these workflows and every other check of the build's commit are green.
       required-workflows: tests.yml security.yml codeql.yml install.yml scorecard.yml
       registry-only: ${{ inputs.registry }}
-      mcp-package: nexus-browser-win-x64.mcpb
+      mcp-registry: true
 

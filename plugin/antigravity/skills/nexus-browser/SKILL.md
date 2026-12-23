@@ -83,10 +83,12 @@ Do not create a question card just to report progress.
   zooms on an area to read small text. A view unchanged since the last image sent says `unchanged` and attaches
   nothing (`force=True` resends it). `full_page=True` is always written to a file (refused with `inline=True`).
   `browser_vision_inspect(tab_id, inline=True)` draws numbered markers with their `image_box`.
-- A change that must reach the site's server (Gmail: delete, archive, star; any web app): a click or key after which
-  the page still holds it unsaved answers `unsaved` (the page's own warning). Gmail holds such a change from 3 s to
-  over a minute in a background tab, and a reload or close loses it. Wait with `browser_wait_for(saved=True)` before
-  saying it is done, reloading or closing the tab, then check the result after a reload. `saved: null` means no write to
+- A change that must reach the site's server (Gmail: delete, archive, star; any web app): in Gmail, a click, key
+  or drag after which the page still holds it unsaved answers `unsaved` (the page's own warning). Gmail holds such a
+  change from 3 s to over a minute in a background tab, and a reload or close loses it. Wait with
+  `browser_wait_for(saved=True)` before saying it is done, reloading or closing the tab, then check the result after a
+  reload. Other sites never answer `unsaved`: when a change there matters, call `browser_wait_for(saved=True)` yourself
+  (it asks the page as Chrome does before closing it, which may cut a live chat's connection for a while). `saved: null` means no write to
   the server was seen: never report it as saved, check on the server. Gmail can stop reporting
   the change without sending it (until the next action): `saved=True` then ends in an error; an action in the page
   (its refresh button) sends it. For bulk mail work, a mail connector or API writes at once and is the better tool.

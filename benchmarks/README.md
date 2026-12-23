@@ -112,14 +112,19 @@ Three tasks added after the Gmail failure of 17/12/2026 (a click answered succes
 [`results/2026-12-18-persistence-nexusbrowser-2.41.1`](results/2026-12-18-persistence-nexusbrowser-2.41.1/summary.md).
 The server judges: the change counts only if it reached the server before the reload.
 
+The results of this section and the next were measured before NexusBrowser 2.46.6, when a click answered `unsaved` on
+any site. Since 2.46.6 it does so in Gmail only: on these local pages the bench's agent now calls
+`browser_wait_for(saved=True)` itself before every reload or close, as the tool's guide says. These tasks have not been
+measured again since.
+
 | Task | NexusBrowser 2.41.1 | Playwright MCP 0.0.87 | Chrome DevTools MCP 1.16.0 | agent-browser 0.45.0 |
 |---|---|---|---|---|
 | `save-pending` | **2/2**, 3.8 s, 266 tokens | 2/2, 5.2 s, 1,395 tokens | 0/2 | 0/2 |
 | `save-silent` | 0/2 | 0/2 | 0/2 | 0/2 |
 | `user-tab-session` | **2/2**, 0.35 s | 0/2 | 2/2, 0.51 s | 0/2 |
 
-- `save-pending`: NexusBrowser's click answers `unsaved` (the page's own "not saved" warning, read without leaving the
-  page) and the agent waits with `browser_wait_for(saved=True)` before reloading. Playwright MCP reports the
+- `save-pending`: NexusBrowser's click answered `unsaved` (the page's own "not saved" warning, read without leaving the
+  page) and the agent waited with `browser_wait_for(saved=True)` before reloading. Playwright MCP reports the
   `beforeunload` dialog when the reload is tried; the agent answers "stay", waits and tries again (10 calls against 6,
   five times the tokens). Chrome DevTools MCP accepts the dialog itself and says so after the change is lost.
   agent-browser's daemon stops answering while the dialog is open (30 s timeouts, then the next task too).
@@ -152,10 +157,10 @@ only while a request is really in flight.
 
 - `webmail-star` and `webmail-trash`: every tool loses the change, and answers success (14 false successes in 16
   trials; agent-browser's close fails instead). Nothing in the page says the change is held (no request yet, so no `beforeunload`): NexusBrowser's
-  click does not answer `unsaved`, and the reload or the close drops the batch. This is `save-silent` on a webmail,
+  click did not answer `unsaved`, and the reload or the close dropped the batch. This is `save-silent` on a webmail,
   and the Gmail case still open: no tool sees a change a page holds without any sign.
 - `webmail-refresh`: the page's own Refresh sends the held batch, and all four tools keep it. NexusBrowser's Refresh
-  click answers `unsaved` (the request is in flight) and the agent waits with `browser_wait_for(saved=True)` before
+  click answered `unsaved` (the request was in flight) and the agent waited with `browser_wait_for(saved=True)` before
   reloading; Playwright MCP's click waits for the page's requests to settle (1.4 s), so its reload comes after the
   answer; Chrome DevTools MCP reloads at once and accepts the `beforeunload` dialog itself (the request had already
   reached the server, so nothing is lost here); agent-browser's reload never answers once the `beforeunload` dialog is open (two 30 s timeouts, its daemon stuck

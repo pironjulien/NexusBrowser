@@ -523,6 +523,49 @@ public sealed class BridgeUpdateTests : IDisposable
         Assert.Equal("idle", (string?)body["state"]);
     }
 
+    [Theory]
+    [InlineData(true, "idle")]
+    [InlineData(false, "deferred")]
+    public async Task ADeferredUpdateEndsOnceTheRunningVersionIsTheLatest(bool installed, string state)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(StatusFile)!);
+        // Checked just now: the bridge reads the stored version, without the network.
+        File.WriteAllText(StatusFile, new JsonObject
+        {
+            ["latest"] = installed ? BridgeSecurity.Version : "99.0.0",
+            ["state"] = "deferred",
+            ["message"] = "NexusSystem maintenance requested",
+            ["checked_at"] = DateTimeOffset.UtcNow.ToString("O"),
+        }.ToJsonString());
+        await using var bridge = StartBridge();
+        await bridge.CheckUpdateAsync(TestContext.Current.CancellationToken);
+        var (_, body) = await UpdateAsync(bridge, HttpMethod.Get, _token);
+        Assert.Equal(state, (string?)body["state"]);
+        Assert.Equal(installed ? null : "NexusSystem maintenance requested", (string?)body["message"]);
+    }
+
+    /// <summary>Answered before any hand-over: neither NexusSystem's maintenance (which would leave "deferred" for good)
+    /// nor the refusal of a developer checkout, which comes after it.</summary>
+    [Fact]
+    public async Task PostWhenTheRunningVersionIsTheLatestEndsIdleWithoutAHandOver()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(StatusFile)!);
+        File.WriteAllText(StatusFile, new JsonObject
+        {
+            ["latest"] = BridgeSecurity.Version,
+            ["state"] = "deferred",
+            ["message"] = "NexusSystem maintenance requested",
+            ["checked_at"] = DateTimeOffset.UtcNow.ToString("O"),
+        }.ToJsonString());
+        await using var bridge = StartBridge();
+        var (code, posted) = await UpdateAsync(bridge, HttpMethod.Post, _token);
+        Assert.Equal(HttpStatusCode.OK, code);
+        Assert.Equal("idle", (string?)posted["state"]);
+        var (_, read) = await UpdateAsync(bridge, HttpMethod.Get, _token);
+        Assert.Equal("idle", (string?)read["state"]);
+        Assert.Contains("is the latest version", (string?)read["message"]);
+    }
+
     [Fact]
     public async Task PostOnADeveloperCheckoutIsRefusedWithConflict()
     {

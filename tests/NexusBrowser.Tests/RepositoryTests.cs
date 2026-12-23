@@ -31,7 +31,7 @@ public sealed class RepositoryTests
         Assert.Equal(Version, (string?)Json("gemini-extension.json")["version"]);
         var server = Json("server.json");
         Assert.Equal(Version, (string?)server["version"]);
-        Assert.Equal(Version, (string?)server["packages"]![0]!["version"]);
+        Assert.All(server["packages"]!.AsArray(), package => Assert.Equal(Version, (string?)package!["version"]));
         // extension/manifest.json has its own version: the extension is released only when it changes.
     }
 
@@ -57,13 +57,17 @@ public sealed class RepositoryTests
     }
 
     [Fact]
-    public void RegistryPackageIsTheReleasedMcpb()
+    public void RegistryPackagesAreTheReleasedMcpbOfBothArchitectures()
     {
-        var package = Json("server.json")["packages"]![0]!;
-        Assert.Equal("mcpb", (string?)package["registryType"]);
-        Assert.EndsWith($"/v{Version}/nexus-browser-win-x64.mcpb", (string?)package["identifier"]);
-        Assert.StartsWith("https://github.com/pironjulien/NexusBrowser/releases/download/", (string?)package["identifier"]);
-        Assert.Equal("stdio", (string?)package["transport"]?["type"]);
+        var packages = Json("server.json")["packages"]!.AsArray();
+        Assert.Equal(new[] { "x64", "arm64" }.Select(architecture =>
+                $"https://github.com/pironjulien/NexusBrowser/releases/download/v{Version}/nexus-browser-win-{architecture}.mcpb"),
+            packages.Select(package => (string?)package!["identifier"]));
+        Assert.All(packages, package =>
+        {
+            Assert.Equal("mcpb", (string?)package!["registryType"]);
+            Assert.Equal("stdio", (string?)package["transport"]?["type"]);
+        });
     }
 
     [Fact]

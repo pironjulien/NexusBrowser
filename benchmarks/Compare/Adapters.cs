@@ -47,25 +47,27 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
         await Call("browser_wait_load", Args([]));
     }
 
-    /// <summary>Its own instruction: a gesture answered with "unsaved" (the page says its change is not saved yet) is
-    /// followed by browser_wait_for(saved=True) before the agent calls the task done, reloads or closes.</summary>
-    async Task<ToolResult> Saved(ToolResult r)
-    {
-        if (Data(r)?["unsaved"] is not null) await Call("browser_wait_for", Args(new JsonObject { ["saved"] = true, ["timeout_ms"] = 20000 }));
-        return r;
-    }
+    /// <summary>Its own instruction: outside Gmail no gesture answers "unsaved" (2.46.6), so the agent asks for itself,
+    /// with browser_wait_for(saved=True), before the reload or the close that would lose a change that matters. Only the
+    /// persistence tasks reload or close, always after such a change.</summary>
+    async Task WaitSaved() => await Call("browser_wait_for", Args(new JsonObject { ["saved"] = true, ["timeout_ms"] = 20000 }));
 
     public override async Task ReloadAsync()
     {
+        await WaitSaved();
         await Call("browser_reload", Args([]));
         await Call("browser_wait_load", Args([]));
     }
 
-    public override async Task CloseAsync() => await Call("browser_close_tab", Args([]));
+    public override async Task CloseAsync()
+    {
+        await WaitSaved();
+        await Call("browser_close_tab", Args([]));
+    }
 
     public override async Task ClickAsync(El t)
     {
-        try { await Saved(await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) })); }
+        try { await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) }); }
         catch (ToolError error) when (Regex.IsMatch(error.Message, "covered|intercept|obscur", RegexOptions.IgnoreCase))
         {
             // The same recovery as for every tool: read the page, close the cover with its own button, retry once.
@@ -74,7 +76,7 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
                 if (Regex.IsMatch(snap, $@"button \\?""{Regex.Escape(name)}\\?"""))
                 {
                     await Outward("browser_click", new JsonObject { ["locator"] = Loc(new El("button", name)) });
-                    await Saved(await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) }));
+                    await Outward("browser_click", new JsonObject { ["locator"] = Loc(t) });
                     return;
                 }
             throw;
@@ -86,7 +88,7 @@ internal sealed class NexusAgent(Rig rig) : Agent("nexus", rig)
     public override async Task SelectAsync(El t, string o) => await Call("browser_select_option", Args(new JsonObject { ["locator"] = Loc(t), ["text"] = o }));
     public override async Task CheckAsync(El t) => await Call("browser_check", Args(new JsonObject { ["locator"] = Loc(t), ["checked"] = true }));
     public override async Task HoverAsync(El t) => await Call("browser_hover", Args(new JsonObject { ["locator"] = Loc(t) }));
-    public override async Task PressAsync(string key) => await Saved(await Outward("browser_press_key", new JsonObject { ["key"] = key }));
+    public override async Task PressAsync(string key) => await Outward("browser_press_key", new JsonObject { ["key"] = key });
 
     async Task<string> SelectorOf(El t)
     {

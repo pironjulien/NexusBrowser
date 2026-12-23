@@ -41,14 +41,6 @@ public sealed class BridgeServer : IAsyncDisposable
     /// <summary>The bridge's answer when no extension is connected (Chrome closed), whatever follows its first words.</summary>
     public static bool IsNoExtension(string message) => message.Contains("No Chrome browser extension connected", StringComparison.Ordinal);
 
-    private static readonly string[] DefaultAllowedOrigins =
-    [
-        "chrome-extension://dbeaibllngdhojonbbnpdebdjfdfngmf",
-        "chrome-extension://blcgddmjdkobmgakjffjpgiicjlflgjf",
-        "chrome-extension://fjapmaccbgdfneoccclmlpgknbbfkaco",
-        "chrome-extension://bfajgfgbnfljjebgdcndkgoacdkmlgpo",
-    ];
-
     private static readonly HashSet<string> ReservedActions = new(StringComparer.Ordinal)
     {
         "emergency_stop",
@@ -1869,7 +1861,7 @@ public sealed class BridgeServer : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or JsonException or ArgumentException) { return false; }
     }
 
-    private async Task CheckUpdateAsync(CancellationToken ct, bool force = false)
+    internal async Task CheckUpdateAsync(CancellationToken ct, bool force = false)
     {
         await _updateLock.WaitAsync(ct);
         try
@@ -1881,6 +1873,7 @@ public sealed class BridgeServer : IAsyncDisposable
                 status["state"] = "deferred";
                 status["message"] = "Maintenance requested; loaded companion and extension still require activation verification.";
             }
+            bool failed = false;
             bool stale = force || !DateTimeOffset.TryParse(TryGetString(status, "checked_at"), out var checkedAt) || DateTimeOffset.UtcNow - checkedAt >= TimeSpan.FromDays(1);
             if (stale)
             {
@@ -1899,10 +1892,17 @@ public sealed class BridgeServer : IAsyncDisposable
                 catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
                 {
                     if (ct.IsCancellationRequested) return;
+                    failed = true;
                     status["message"] = $"Update check failed: {ex.Message}";
                 }
             }
-            if (Version.TryParse(TryGetString(status, "latest"), out var latest) && latest <= Version.Parse(BridgeSecurity.Version)) status["latest"] = BridgeSecurity.Version;
+            if (Version.TryParse(TryGetString(status, "latest"), out var latest) && latest <= Version.Parse(BridgeSecurity.Version))
+            {
+                // Up to date: a requested update is done, whatever installed it (NexusSystem maintenance reports nothing here).
+                status["latest"] = BridgeSecurity.Version;
+                status["state"] = "idle";
+                if (!failed) status.Remove("message");
+            }
             else if (latest is not null && TryGetString(status, "state") == "idle")
                 status["message"] = PublicInstallation() ? $"Version {latest} is available: POST /api/update installs it." : $"Version {latest} is available: this is a developer checkout, update it with git.";
             WriteUpdateStatus(status);
@@ -1920,6 +1920,15 @@ public sealed class BridgeServer : IAsyncDisposable
             var status = ReadUpdateStatus();
             if (TryGetString(status, "state") == "updating") return (202, status);
             status["version"] = BridgeSecurity.Version;
+            // Up to date, read on github.com just now: nothing to hand over. Maintenance would install nothing, so this
+            // bridge would not restart and nothing would end the "deferred" state.
+            bool justChecked = DateTimeOffset.TryParse(TryGetString(status, "checked_at"), out var checkedAt) && DateTimeOffset.UtcNow - checkedAt < TimeSpan.FromMinutes(1);
+            if (justChecked && Version.TryParse(TryGetString(status, "latest"), out var known) && known <= Version.Parse(BridgeSecurity.Version))
+            {
+                status["state"] = "idle"; status["message"] = $"{BridgeSecurity.Version} is the latest version.";
+                WriteUpdateStatus(status);
+                return (200, status);
+            }
             // The ecosystem owns its one maintenance schedule. A product request delegates to that existing task.
             if (NexusSystemMaintenanceInstalled(BridgeSecurity.HomeDir()) &&
                 await RunUpdateTaskAsync("NexusSystem Update", queryFirst: true, ct))

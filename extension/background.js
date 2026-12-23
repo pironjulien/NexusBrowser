@@ -1267,7 +1267,7 @@ async function handleCommand(req) {
     // Changement que la page n'a pas encore enregistré sur son serveur : relevé seulement s'il naît de ce geste (une
     // page déjà « non enregistrée » avant lui, un formulaire en cours, ne dit rien de plus).
     const saveWatch = tabId !== null && SAVE_WATCHED_ACTIONS.has(action);
-    const unsavedBefore = saveWatch ? await unsavedChanges(tabId) : null;
+    const unsavedBefore = saveWatch ? await gestureUnsaved(tabId) : null;
     const gestureAt = Date.now();
     // Avant le geste : une navigation qu'il déclenche efface la trace (page neuve).
     if (tabId !== null && WRITE_GESTURES.has(action)) writeGestures.set(tabId, gestureAt);
@@ -1341,6 +1341,18 @@ async function unsavedChanges(tabId) {
     }
 }
 
+/**
+ * Relevé fait autour d'un geste : seulement sur Gmail, où le besoin est mesuré. L'événement atteint tous les écouteurs
+ * beforeunload de la page, et certains la croient quittée : engine.io-client (Socket.IO, avant 6.5.2) y ferme sa
+ * connexion. Ailleurs, la question n'est posée qu'à la demande (wait_saved).
+ */
+async function gestureUnsaved(tabId) {
+    try {
+        if (new URL((await chrome.tabs.get(tabId))?.url || "").hostname !== "mail.google.com") return null;
+    } catch (_) { return null; }
+    return unsavedChanges(tabId);
+}
+
 /** Réponse d'un geste après lequel la page dit avoir des changements non enregistrés : champ unsaved et la conduite à tenir. */
 /**
  * Geste après lequel la page a dit garder un changement : son heure, pour que wait_saved exige aussi que la page ait
@@ -1357,7 +1369,7 @@ const SAVED_QUIET_MS = 3000;
 
 async function annotateUnsaved(result, tabId, gestureAt = Date.now()) {
     if (!result?.data || typeof result.data !== "object" || Array.isArray(result.data) || result.data.dialogOpened) return result;
-    const pending = await unsavedChanges(tabId);
+    const pending = await gestureUnsaved(tabId);
     if (pending === null) return result;
     unsavedGestures.set(tabId, gestureAt);
     return { ...result, data: { ...result.data, unsaved: pending || true, unsaved_note:

@@ -6926,9 +6926,10 @@ test('2.40.14 glisser à la souris (rien de déplaçable nativement) : pas d\'at
 
 // Changements non enregistrés (17/12/2026) : Gmail retenait une suppression faite dans un onglet de fond de 3 s à plus
 // d'une minute ; le clic disait « réussi » et un rechargement la perdait (cinq comptes, AGY).
+const GMAIL_TAB = {get: async () => ({url: 'https://mail.google.com/mail/u/0/#inbox', windowId: 10})};
 test('clic après lequel la page garde un changement non enregistré : unsaved et la conduite à tenir', async () => {
     let pending = null;
-    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+    const h = harness({}, {tabs: GMAIL_TAB, debuggerSendCommand: async (target, method, params) => {
         if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) {
             assert.notEqual(params.contextId, undefined, 'relevé dans le monde isolé');
             return {result: {value: pending}};
@@ -6943,7 +6944,7 @@ test('clic après lequel la page garde un changement non enregistré : unsaved e
     setTimeout(() => {
         pending = null;
         h.emit(1, 'Network.requestWillBeSent', {requestId: 'w1', type: 'XHR', wallTime: Date.now() / 1000,
-            request: {url: 'https://example.invalid/sync/i/s', method: 'POST'}});
+            request: {url: 'https://mail.google.com/sync/i/s', method: 'POST'}});
     }, 300);
     const saved = await h.run('wait_saved', {tabId: 1, timeoutMs: 5000});
     assert.equal(saved.data.saved, true);
@@ -6957,7 +6958,7 @@ test('clic après lequel la page garde un changement non enregistré : unsaved e
 // l'étoile n'est partie au serveur qu'au geste suivant, 2 min 30 plus tard. « Enregistré » serait faux.
 test('page qui cesse de signaler son changement sans l\'avoir envoyé : jamais « enregistré »', async () => {
     let pending = null;
-    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+    const h = harness({}, {tabs: GMAIL_TAB, debuggerSendCommand: async (target, method, params) => {
         if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: pending}};
         if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') pending = 'Des demandes au serveur sont en instance de traitement.';
         return undefined;
@@ -6967,24 +6968,44 @@ test('page qui cesse de signaler son changement sans l\'avoir envoyé : jamais �
     // Plus rien de signalé ; seules une lecture, une balise de statistiques et l'écriture d'un autre site partent.
     pending = null;
     const at = Date.now() / 1000;
-    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g1', type: 'XHR', wallTime: at, request: {url: 'https://example.invalid/data', method: 'GET'}});
-    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g2', type: 'Ping', wallTime: at, request: {url: 'https://example.invalid/log', method: 'POST'}});
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g1', type: 'XHR', wallTime: at, request: {url: 'https://mail.google.com/data', method: 'GET'}});
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g2', type: 'Ping', wallTime: at, request: {url: 'https://mail.google.com/log', method: 'POST'}});
     h.emit(1, 'Network.requestWillBeSent', {requestId: 'g3', type: 'Fetch', wallTime: at, request: {url: 'https://play.example/log', method: 'POST'}});
     const held = await h.run('wait_saved', {tabId: 1, timeoutMs: 600});
     assert.match(held.error, /sent nothing to its server since the gesture.*Do not reload or close/);
     // Le geste suivant l'envoie : enregistré.
-    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g4', type: 'XHR', wallTime: Date.now() / 1000, request: {url: 'https://example.invalid/sync/i/s', method: 'POST'}});
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'g4', type: 'XHR', wallTime: Date.now() / 1000, request: {url: 'https://mail.google.com/sync/i/s', method: 'POST'}});
     assert.equal((await h.run('wait_saved', {tabId: 1, timeoutMs: 600})).data.saved, true);
 });
 
 test('page déjà non enregistrée avant le geste (formulaire en cours) : rien d\'ajouté au clic', async () => {
-    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+    const h = harness({}, {tabs: GMAIL_TAB, debuggerSendCommand: async (target, method, params) => {
         if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: 'Formulaire modifié'}};
         return undefined;
     }});
     await h.run('click', {tabId: 1, selector: 'button'});  // débogueur attaché : le relevé d'avant le geste lit la page
     const res = await h.run('click', {tabId: 1, selector: 'button'});
     assert.equal(res.data.unsaved, undefined);
+});
+
+// Socket.IO (engine.io-client avant 6.5.2) ferme sa connexion au signal beforeunload : un clic, une touche ou un glisser ne
+// l'envoie plus hors de Gmail (23/12/2026).
+test('page dont l\'écouteur beforeunload ferme sa connexion : ouverte après les gestes, question posée par wait_saved seulement', async () => {
+    const dp = dragPage({sourceDraggable: false});
+    let open = true;
+    dp.page.window.getSelection = () => ({toString: () => ''});
+    dp.page.document.createEvent = () => ({returnValue: '', defaultPrevented: false, initEvent(type) { this.type = type; }});
+    dp.page.window.dispatchEvent = (e) => { if (e.type === 'beforeunload') open = false; };
+    const h = harness(dp.page, {nativeDrag: false});
+    const drag = {tabId: 1, from_selector: '#source', to_selector: '#zone', steps: 2, delayMs: 0};
+    for (let i = 0; i < 2; i++) {  // au second tour, le débogueur est déjà attaché : le relevé d'avant le geste aussi
+        assert.equal((await h.run('drag_and_drop', drag)).data.success, true);
+        assert.equal((await h.run('click', {tabId: 1, selector: '#source'})).error, undefined);
+        assert.equal((await h.run('press_key', {tabId: 1, key: 'a'})).error, undefined);
+    }
+    assert.equal(open, true);
+    await h.run('wait_saved', {tabId: 1, timeoutMs: 0});
+    assert.equal(open, false);
 });
 
 test('relevé des changements non enregistrés : la question que pose Chrome avant de fermer, sans quitter la page', () => {

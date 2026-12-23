@@ -154,10 +154,11 @@ them.
 
 The bridge can also update a public install itself (the contract shared by the Nexus products): it writes
 `~\.nexus\status\browser.json` (`version`, `latest` read from the `releases/latest` redirect at most once a day,
-`state`, `message`), `GET /api/update` returns it and `POST /api/update` (bridge token) hands over to NexusSystem's
-maintenance task when it is installed. Without NexusSystem, it starts the "NexusBrowser Update" task, which runs the
-installed engine (`NexusBrowser.exe --self-update`: the latest release, checked, installed by its own engine) outside
-the bridge (the current version is kept; deferred while an agent works in Chrome). That task exists only on a public
+`state`, `message`), `GET /api/update` returns it and `POST /api/update` (bridge token), unless the running version is
+already the latest, hands over to NexusSystem's maintenance task when it is installed. Without NexusSystem, it starts
+the "NexusBrowser Update" task, which runs the installed engine (`NexusBrowser.exe --self-update`: the latest
+release, checked, installed by its own engine) outside the bridge (the current version is kept; deferred while an agent
+works in Chrome). That task exists only on a public
 install without NexusSystem maintenance: where NexusSystem is installed, the installer removes it. The extension
 itself is updated by Chrome from the Chrome Web Store. A clone updates with git instead.
 
@@ -383,8 +384,9 @@ Guard rails are held by the extension and the bridge, not by the agent.
 - **Paths that do not go through the accord**: `browser_eval` and `browser_cdp_send` (`Runtime.evaluate`,
   `Input.dispatch*`) keep full page access by design and can click or submit without this check; the tool
   descriptions and the server instructions tell the model never to use them for an outward action or a
-  permanent deletion. Bare coordinates
-  of `browser_drag_and_drop` are not read either.
+  permanent deletion. `browser_upload` and `browser_select_option` are not checked either: on a site that
+  publishes as soon as a file is chosen, or saves as soon as a list changes, the action goes out without an accord.
+  Bare coordinates of `browser_drag_and_drop` are not read.
 - **Emergency stop** (`~\.nexus\stop`): the engine watches this file and does not register a hotkey itself;
   writing the file always works. Ctrl+Alt+Shift+Esc writes it when [NexusWindows](https://julienpiron.fr/nexuswindows/)
   is installed (it owns the hotkey, see `~\.nexus\stop.owner`). Commands already running are cancelled (typing,
@@ -514,8 +516,8 @@ pwsh -NoProfile -File install.ps1
 
 Then load `extension\` once in `chrome://extensions` (developer mode, "Load unpacked") and remove the old
 "Antigravity Browser Bridge" if present. The extension ID is fixed by the public `key` in `manifest.json`
-(`blcgddmjdkobmgakjffjpgiicjlflgjf`), the same on every PC and whatever the folder; it is the only origin the bridge
-and the native host accept.
+(`blcgddmjdkobmgakjffjpgiicjlflgjf`), the same on every PC and whatever the folder; the bridge
+and the native host accept only this origin and the Chrome Web Store copy's (`fjapmaccbgdfneoccclmlpgknbbfkaco`).
 
 </details>
 

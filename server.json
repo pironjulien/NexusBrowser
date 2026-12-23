@@ -3,7 +3,7 @@
   "name": "io.github.pironjulien/nexus-browser",
   "title": "NexusBrowser",
   "description": "Your real Chrome in background tabs (Windows; needs the NexusBrowser bridge and extension).",
-  "version": "2.46.5",
+  "version": "2.46.6",
   "websiteUrl": "https://julienpiron.fr/nexusbrowser/",
   "icons": [
     {
@@ -28,8 +28,25 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/pironjulien/NexusBrowser/releases/download/v2.46.5/nexus-browser-win-x64.mcpb",
-      "version": "2.46.5",
+      "identifier": "https://github.com/pironjulien/NexusBrowser/releases/download/v2.46.6/nexus-browser-win-x64.mcpb",
+      "version": "2.46.6",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "NEXUS_BROWSER_AGENT",
+          "description": "Agent name used for the tab group (Claude, Codex, Antigravity...)",
+          "isRequired": false,
+          "format": "string"
+        }
+      ]
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/pironjulien/NexusBrowser/releases/download/v2.46.6/nexus-browser-win-arm64.mcpb",
+      "version": "2.46.6",
       "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "transport": {
         "type": "stdio"

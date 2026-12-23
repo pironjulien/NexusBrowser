@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.6] - 2026-12-23
+
+### Changed
+- The `unsaved` answer after a click, a key or a drag is now given in Gmail only. Elsewhere, `browser_wait_for(saved=True)`
+  asks the page on request.
+- The MCP registry lists the ARM64 package next to the x64 one.
+- The documentation names two more tools that do not go through the accord, `browser_upload` and
+  `browser_select_option`, and both extension IDs the bridge accepts (unpacked and Chrome Web Store).
+- The comparative bench's NexusBrowser agent calls `browser_wait_for(saved=True)` itself before a reload or a close: its
+  pages are not Gmail, so a click no longer answers `unsaved` there. Its published results are older and unchanged.
+
+### Fixed
+- A click, a key or a drag no longer makes a page believe it is being left. The check for unsaved changes sent it a
+  `beforeunload` event on every site: a chat or a dashboard on Socket.IO (engine.io-client before 6.5.2) closed its live
+  connection until its next reconnection, and a page could stay on its "Loading..." screen.
+- `/api/update` no longer stays on `deferred` after the update is installed: when the bridge starts and the running version
+  is the latest, the state goes back to `idle` and the old message is removed. A `POST` that finds the running version
+  already the latest answers so at once, instead of asking NexusSystem for a maintenance with nothing to install.
+
+### Removed
+- An unused list of extension origins in the bridge, two of them unknown. It never granted any access.
+
 ## [2.46.5] - 2026-12-22
 
 ### Changed
@@ -2939,7 +2961,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...HEAD
+[2.46.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...v2.46.6
 [2.46.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...v2.46.5
 [2.46.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...v2.46.4
 [2.46.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.2...v2.46.3
