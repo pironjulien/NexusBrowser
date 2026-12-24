@@ -461,6 +461,9 @@ public sealed class OutwardGuardTests
     {
         Assert.Equal("~", Journal.Issue(Json("""{"status":"success","data":{"status":"timeout"}}"""), false));
         Assert.Equal("✓", Journal.Issue(Json("""{"status":"success","data":{"status":"idle"}}"""), false));
+        // A box read back unchanged after its click is not "already done".
+        Assert.Equal("~", Journal.Issue(Json("""{"status":"success","data":{"changed":false,"verified":false}}"""), false));
+        Assert.Equal("=", Journal.Issue(Json("""{"status":"success","data":{"changed":false,"verified":true}}"""), false));
     }
 
     [Fact]

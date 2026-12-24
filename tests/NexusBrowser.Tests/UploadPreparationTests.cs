@@ -82,6 +82,9 @@ public sealed class UploadPreparationTests : IDisposable
         var outcome = (JsonObject)JsonNode.Parse(McpServer.WithOutcome(answer, idempotent: false))!;
         Assert.Equal("unknown", (string?)outcome["outcome"]);
         Assert.Equal(answer, McpServer.EvalTimeoutNote(answer));
+        // Cut on this side first (busy PC): the page may still run it too.
+        string cut = McpServer.EvalTimeoutNote(new JsonObject { ["status"] = "error", ["error"] = McpServer.NoBridgeAnswer + " for 'eval': the command may have run." }.ToJsonString());
+        Assert.Contains("Still running, do not resend", cut, StringComparison.Ordinal);
         string ok = new JsonObject { ["status"] = "success", ["data"] = 1 }.ToJsonString();
         Assert.Equal(ok, McpServer.EvalTimeoutNote(ok));
     }

@@ -3161,6 +3161,7 @@ public sealed partial class McpServer : IDisposable
         }
     }
 
+    internal const string NoBridgeAnswer = "No response from the NexusBrowser bridge";
     internal const string EvalStillRunning =
         "Still running, do not resend: the script keeps running in the page. Read the page state; sending the identical " +
         "script again is refused while it runs and returns its result once it has finished (it never runs twice).";
@@ -3173,7 +3174,7 @@ public sealed partial class McpServer : IDisposable
     {
         if (JsonNode.Parse(answer) is not JsonObject failure || GetString(failure, "status") != "error") return answer;
         string error = GetString(failure, "error") ?? "";
-        if (!error.Contains("timed out after", StringComparison.OrdinalIgnoreCase) || error.Contains(EvalStillRunning, StringComparison.Ordinal))
+        if (!(error.Contains("timed out after", StringComparison.OrdinalIgnoreCase) || error.Contains(NoBridgeAnswer, StringComparison.Ordinal)) || error.Contains(EvalStillRunning, StringComparison.Ordinal))
             return answer;
         failure["error"] = $"{error.TrimEnd()} {EvalStillRunning}";
         return failure.ToJsonString(CompactJson);
@@ -3278,7 +3279,7 @@ public sealed partial class McpServer : IDisposable
             if (pid.HasValue) request.Headers.TryAddWithoutValidation(BridgeSecurity.PidHeader, pid.Value.ToString(CultureInfo.InvariantCulture));
             if (PendingGone(identity.Agent, identity.Id) is { } goneIds) request.Headers.TryAddWithoutValidation(BridgeSecurity.GoneHeader, goneIds);
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeout + 2));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Min(timeout + 5, MaxTransportSeconds + 2)));
             HttpResponseMessage response;
             sent = true;
             try { response = await _httpClient.SendAsync(request, timeoutCts.Token); }
@@ -3292,7 +3293,7 @@ public sealed partial class McpServer : IDisposable
             catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) && !ct.IsCancellationRequested)
             {
                 if (retry && BridgeSecurity.IsReadOnlyAction(action) && await EnsureBridgeRunningAsync(ct)) return await Send(false);
-                throw new InvalidOperationException($"No response from the NexusBrowser bridge for '{action}': the command may have run. It is not resent automatically; check the page state before running it again.", ex);
+                throw new InvalidOperationException($"{NoBridgeAnswer} for '{action}': the command may have run. It is not resent automatically; check the page state before running it again.", ex);
             }
             using (response)
             {

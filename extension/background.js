@@ -1670,6 +1670,13 @@ function dialogInterruption(dialog) {
     };
 }
 
+function dialogAlreadyOpen(dialog) {
+    return {
+        ...dialogInterruption(dialog),
+        message: `A ${describeDialog(dialog)} is already open: the page answers nothing until it is closed. Read the message, then answer with browser_handle_dialog(accept, prompt_text, tab_id).`
+    };
+}
+
 async function routeCommand(req, client = null) {
     const action = normalizedAction(req);
     const rawParams = req.params || req.payload || {};
@@ -7254,18 +7261,32 @@ async function deliverCapture(target, params, until, stuck) {
                 pending++;
                 settled = Promise.all([settled, area.then(done)]).then(() => {});
             }
-            try {
-                await chrome.debugger.sendCommand(target, "Page.startScreencast", RENDERING_SCREENCAST);
-            } catch (error) {
-                swallowed("screencast asked again during a capture", error);
-                break;
-            }
+            // Refusé : la capture et son déblocage sont attendus quand même.
+            await askDrawing(target).catch(error => swallowed("screencast asked again during a capture", error));
         }
     }
     const image = await shot;
     await settled;
     return { image: unblocking ? null : image };
 }
+/**
+ * Le flux de target redemandé : c'est la demande qui fait dessiner Chrome. Depuis Chrome 159, une seconde demande est refusée
+ * tant que le flux tourne (« Screencast is already active ») : il est alors arrêté puis redemandé.
+ */
+async function askDrawing(target) {
+    if (!screencastStopsFirst) {
+        try {
+            await chrome.debugger.sendCommand(target, "Page.startScreencast", RENDERING_SCREENCAST);
+            return;
+        } catch (error) {
+            if (!/already active/i.test(String(error?.message || error))) throw error;
+            screencastStopsFirst = true;
+        }
+    }
+    await chrome.debugger.sendCommand(target, "Page.stopScreencast");
+    await chrome.debugger.sendCommand(target, "Page.startScreencast", RENDERING_SCREENCAST);
+}
+let screencastStopsFirst = false;
 const hasChildFrames = (tabId) => [...(childSessions.get(tabId)?.values() || [])].some(info => info.type === "iframe");
 const CAPTURE_NUDGE_MS = 16;
 // Une capture normale arrive en 0,6 s au plus, écran éteint.
@@ -8708,17 +8729,25 @@ async function setChecked(params = {}) {
         kind: "click", locate, button: "left", clickCount: 1, timeoutMs
     });
     if (click.error || click.data?.dialogOpened) return click;
-    const after = await editOperation(params, locate, "check", {}, 0);
-    const checked = after.data ? after.data.checked : null;
+    // Une page qui tient elle-même sa case la met à jour un peu après le clic : relue, sinon une case cochée était annoncée vide.
+    let checked = null;
+    for (const until = Date.now() + CHECK_SETTLE_MS; ; await sleepMs(CHECK_REREAD_MS)) {
+        const after = await editOperation(params, locate, "check", {}, 0);
+        if (after.data?.dialogOpened) return after;
+        checked = after.data ? after.data.checked : null;
+        if (checked === wanted || Date.now() >= until) break;
+    }
     const data = {
         ...click.data,
         checked,
         changed: checked !== before.data.checked,
         verified: checked === wanted
     };
-    if (!data.verified) data.warning = `State read back ${JSON.stringify(checked)}, expected ${wanted} after the click (radio button, checkbox controlled by the page?).`;
+    if (!data.verified) data.warning = `State read back ${JSON.stringify(checked)}, expected ${wanted} after the click (radio button, checkbox controlled by the page?). Read the box again before any other click: a second one could undo the first.`;
     return { data };
 }
+const CHECK_SETTLE_MS = 700;
+const CHECK_REREAD_MS = 50;
 
 /**
  * Candidats d'un localisateur dans tous les cadres (aucune action) : rôle, nom, état, valeur, boîte dans le repère du
@@ -8728,6 +8757,20 @@ async function findElements(params = {}) {
     const locator = parseLocator(params.locator);
     if (!locator) return { error: "Missing locator (ex. {\"role\":\"button\",\"name\":\"Valider\"})" };
     const tabId = await resolveTargetTab(params);
+    // Boîte de dialogue ouverte, déjà là ou pendant la recherche : la page ne répond à rien (attentes de 17 et 20 s, 22/12).
+    const open = pendingDialogs.get(tabId);
+    if (open) return { data: dialogAlreadyOpen(open) };
+    const watch = waitForDialog(tabId);
+    try {
+        const search = findInPage(tabId, locator, params);
+        search.catch(() => {});  // boîte dite d'abord : son échec tardif n'apprend rien
+        return await Promise.race([search, watch.promise.then(dialog => ({ data: dialogInterruption(dialog) }))]);
+    } finally {
+        watch.cancel();
+    }
+}
+
+async function findInPage(tabId, locator, params) {
     const target = await ensureDebugger(tabId);
     // Attente d'un contenu (browser_wait_for) : la page d'un onglet de fond ne dessine aucune image, donc ce qui
     // apparaît au bout d'une animation (requestAnimationFrame) ou d'un IntersectionObserver n'apparaissait jamais

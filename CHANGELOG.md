@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.47.3] - 2026-12-24
+
+### Fixed
+- Chrome 159 refuses to start a tab's screencast again while it runs ("Screencast is already active"), which is how a screenshot has
+  asked Chrome to draw since 2.47.0. A capture asked for no more drawing after that refusal, and one blocked by a frame from
+  another site was no longer unblocked after 1 s. The screencast is now stopped, then started again, and a refusal no longer
+  ends the wait. Seen in the logs: 38 captures out of 38 met the refusal; most still took 0.2 to 0.6 s, the slowest 12.7 s.
+  The bench had not shown it: it ran on Chromium 151.
+- `browser_find` and `browser_wait_for` waited until their limit (17 and 20 s in the logs) when a dialog was already open in the
+  tab. They now answer at once and name the dialog, also when it opens during the search.
+- `browser_check` read the box once, right after the click: a box that the page updates a little later was reported unchecked although it
+  was checked. It is now read again for up to 0.7 s, and the warning says to read the box before any other click.
+- A `browser_eval` that got no answer from the bridge in time now says that the script may still be running, like one cut by its own
+  timeout. The engine leaves the bridge 5 s more than the command's limit, instead of 2: on a busy PC it gave up before the bridge's own answer.
+
 ## [2.47.2] - 2026-12-24
 
 ### Changed
@@ -3050,7 +3065,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...HEAD
+[2.47.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...v2.47.3
 [2.47.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...v2.47.2
 [2.47.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...v2.47.1
 [2.47.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...v2.47.0

@@ -1448,6 +1448,9 @@ public static class Journal
         {
             if (data["dialogOpened"] is JsonValue dg && dg.GetValueKind() == JsonValueKind.True)
                 return "~";
+            // Read back differently from what was asked: unknown, even when nothing seems to have changed.
+            if (data["verified"] is JsonValue unproven && unproven.GetValueKind() == JsonValueKind.False)
+                return "~";
             if ((data["changed"] is JsonValue ch && ch.GetValueKind() == JsonValueKind.False) ||
                 (data["already"] is JsonValue al && al.GetValueKind() == JsonValueKind.True))
             {
@@ -1455,8 +1458,6 @@ public static class Journal
             }
             // browser_wait_network_idle that never saw the network idle: answered, not reached.
             if (GardeFous.Text(data["status"]) == "timeout")
-                return "~";
-            if (data["verified"] is JsonValue vf && vf.GetValueKind() == JsonValueKind.False)
                 return "~";
             if (data.TryGetPropertyValue("trusted_click", out JsonNode? trusted) && (trusted is not JsonValue tc || tc.GetValueKind() != JsonValueKind.True))
                 return "~";

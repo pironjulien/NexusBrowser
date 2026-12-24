@@ -7596,6 +7596,79 @@ test('2.47.0 capture : le flux est redemandé tant que Chrome ne livre pas l\'im
     assert.equal(atob((await h.run('screenshot', {tabId: 1})).data.dataUrl.split(',')[1]), 'fresh');
 });
 
+test('2.47.3 capture : Chrome 159 refuse un flux déjà ouvert, il est arrêté puis redemandé ; le déblocage part toujours', async () => {
+    const refusing = (deliverAt) => {
+        const state = {on: false, streams: 0, deliver: null};
+        state.answer = (method) => {
+            if (method === 'Page.startScreencast') {
+                if (state.on) throw new Error('{"code":-32000,"message":"Screencast is already active"}');
+                state.on = true;
+                if (++state.streams === deliverAt && state.deliver) state.deliver({data: btoa('fresh')});
+            }
+            if (method === 'Page.stopScreencast') state.on = false;
+        };
+        return state;
+    };
+    const s = refusing(4);
+    const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        s.answer(method);
+        if (method === 'Page.captureScreenshot') return new Promise(resolve => { s.deliver = resolve; });
+    }});
+    for (let i = 0; i < 2; i++) {
+        s.streams = 0;
+        const start = h.evalInContext('Date.now()');
+        const res = await h.run('screenshot', {tabId: 1});
+        assert.equal(atob(res.data.dataUrl.split(',')[1]), 'fresh');
+        assert.ok(h.evalInContext('Date.now()') - start < 200, `${h.evalInContext('Date.now()') - start} ms`);
+        assert.equal(s.on, false);
+    }
+    // Refus sans issue : la capture figée par un cadre d'un autre site est débloquée quand même.
+    let blocked = null, shots = 0;
+    const o = crossOriginHarness({oopif: true, chrome: {virtualTime: true}, onCommand: (target, method, params) => {
+        if (method === 'Page.startScreencast' && blocked) throw new Error('refused');
+        if (method !== 'Page.captureScreenshot') return undefined;
+        if (params.clip) { blocked({data: btoa('area')}); return {data: btoa('area')}; }
+        return ++shots === 1 ? new Promise(resolve => { blocked = resolve; }) : {data: btoa('page')};
+    }});
+    await o.attach();
+    assert.equal(atob((await o.h.ctx.captureScreenshot({tabId: 1}, {format: 'png'})).data), 'page');
+});
+
+test('2.47.3 case tenue par la page, mise à jour après le clic : relue, jamais annoncée vide à tort', async () => {
+    for (const [delay, verified] of [[200, true], [5000, false]]) {
+        const dom = richDom(formPage);
+        const h = harness(dom.page, {virtualTime: true});
+        const box = dom.byId('accept');
+        let shown = false;
+        Object.defineProperty(box, 'checked', {configurable: true, get: () => shown, set: (value) => { h.ctx.setTimeout(() => { shown = value; }, delay); }});
+        const res = await h.run('check', {tabId: 1, locator: {role: 'checkbox', name: "J'accepte"}});
+        assert.equal(res.data.verified, verified, JSON.stringify(res));
+        if (!verified) assert.match(res.data.warning, /Read the box again/);
+    }
+});
+
+test('2.47.3 boîte déjà ouverte : find et wait répondent aussitôt en la nommant, sans rien demander à la page', async () => {
+    const dom = richDom(formPage);
+    let busy = false;
+    const h = harness(dom.page, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        if (busy && !method.startsWith('Page.handle')) return new Promise(() => {});
+    }});
+    assert.equal((await h.run('find', {tabId: 1, locator: {label: 'Ville'}})).data.count, 1);
+    busy = true;
+    await h.emit(1, 'Page.javascriptDialogOpening', {type: 'beforeunload', message: ''});
+    const calls = h.calls.length;
+    const res = await h.run('find', {tabId: 1, locator: {label: 'Ville'}});
+    assert.equal(res.data.dialogOpened, true, JSON.stringify(res));
+    assert.match(res.data.message, /already open/);
+    assert.equal(h.calls.length, calls);
+    // Ouverte pendant la recherche : dite aussi.
+    const late = harness(dom.page, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.getFrameTree') { setImmediate(() => late.emit(1, 'Page.javascriptDialogOpening', {type: 'alert', message: 'Stop'})); return new Promise(() => {}); }
+    }});
+    const during = await late.run('find', {tabId: 1, locator: {label: 'Ville'}});
+    assert.equal(during.data.dialog.message, 'Stop', JSON.stringify(during));
+});
+
 test('2.47.0 capture jamais livrée : les demandes de flux s\'arrêtent à l\'échéance, l\'onglet perdu rend son erreur', async () => {
     let fail = null;
     const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method) => {
