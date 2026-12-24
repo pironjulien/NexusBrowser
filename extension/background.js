@@ -3330,7 +3330,7 @@ async function mousePageCall(target, spec, contextId) {
     let result = kitWorlds.has(world)
         ? await call(`typeof globalThis.__nexusBrowserKit === "function" ? globalThis.__nexusBrowserKit(${args}) : "${KIT_MISSING}"`) : null;
     if (!result || result.result?.value === KIT_MISSING) {
-        result = await call(`(globalThis.__nexusBrowserKit = (spec) => (${MOUSE_KIT_SOURCE})(spec, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})()))(${args})`);
+        result = await call(`${KIT_INSTALL}(${args})`);
         kitWorlds.add(world);
     }
     if (result?.__dialog) return result;
@@ -3340,6 +3340,8 @@ async function mousePageCall(target, spec, contextId) {
 
 const kitWorlds = new Set();  // mondes isolés (session et contexte) qui ont déjà reçu le kit
 const KIT_MISSING = "nexus-browser-kit-missing";
+// Range le kit dans le monde isolé et le rend : code fixe, les données de la phase ne sont que son argument (JSON).
+const KIT_INSTALL = `(globalThis.__nexusBrowserKit = (spec) => (${MOUSE_KIT_SOURCE})(spec, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})()))`;
 
 /**
  * Débogueur absent ou inutilisable (onglet protégé, autre débogueur, onglet détaché) : repli JavaScript permis.

@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.47.2] - 2026-12-24
+
+### Changed
+- The page script kept in the page is built once as fixed code, apart from the data of each step (CodeQL alert). Nothing changes in
+  what it does.
+
 ## [2.47.1] - 2026-12-24
 
 ### Changed
@@ -3044,7 +3050,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...HEAD
+[2.47.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...v2.47.2
 [2.47.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...v2.47.1
 [2.47.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...v2.47.0
 [2.46.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...v2.46.7
