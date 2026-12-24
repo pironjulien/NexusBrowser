@@ -16,8 +16,9 @@ person's own tab is disturbed.
 All six drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
 profile of its own, never the person's Chrome profile.
 
-Latest run of NexusBrowser alone: [`results/2026-12-23-nexusbrowser-2.47.0/summary.md`](results/2026-12-23-nexusbrowser-2.47.0/summary.md),
-the 55 tasks, 1 round, two modes, the PC's screen off: 106/110, median 263 (own) and 230 ms (shared), about 150 tokens per task;
+Latest run of NexusBrowser alone: [`results/2026-12-24-nexusbrowser-2.47.1/summary.md`](results/2026-12-24-nexusbrowser-2.47.1/summary.md),
+the 55 tasks, 1 round, two modes, the PC's screen off: 106/110, median 189 (own) and 209 ms (shared), about 150 tokens per task
+([2.47.0](results/2026-12-23-nexusbrowser-2.47.0/summary.md): 106/110, 263 and 230 ms);
 its 4 misses are `webmail-star` and `webmail-trash`, and the person's tab was never hidden (0/54). See
 [Screenshots](#screenshots-2026-12-23) for what the screen changes. Before it:
 [`results/2026-12-21-nexusbrowser-2.44.0/summary.md`](results/2026-12-21-nexusbrowser-2.44.0/summary.md),
@@ -112,6 +113,22 @@ tokens per task.
 - Tried and dropped: updating the title of the agent's tab group during a capture also makes Chrome draw, twice as fast
   with the screen off, but it writes to a group the person sees and Chrome may synchronize.
 
+Faster in **2.47.1**: typing and clicking. Traced step by step, a typing took about 100 ms, of which 30 ms were a fixed wait
+after the focus emulation, 7 to 80 ms the wait for the pointer's move to be drawn before the click that gives the focus, and
+about 25 ms the page script, 110 KB sent and compiled again at each of its seven steps. The script is now sent once per
+page, and the two waits are gone. Without the first one Chrome lost 3 of 101 first clicks: they are proven lost and sent again, which
+takes about 150 ms more. Median of 6 trials (3 rounds, two modes), whole task, both tools in the same run
+([screen off](results/2026-12-24-typing-nexusbrowser-2.47.1/summary.md),
+[software drawing](results/2026-12-24-typing-60hz-nexusbrowser-2.47.1/summary.md)):
+
+| Task | NexusBrowser 2.47.1, screen off | Playwright MCP 0.0.88, screen off | NexusBrowser 2.47.1, software | Playwright MCP 0.0.88, software |
+|---|---:|---:|---:|---:|
+| `contenteditable` | 40 ms | **38 ms** | **36 ms** | 42 ms |
+| `textarea-replace` | **40 ms** | 43 ms | **39 ms** | 40 ms |
+| `otp` | **70 ms** | 74 ms | 74 ms | **71 ms** |
+| `combobox` | **125 ms** | 629 ms | **81 ms** | 624 ms |
+| `form-long` | **267 ms** | 1,978 ms | **186 ms** | 1,956 ms |
+
 ### Still to improve in NexusBrowser
 
 - Pointer drags and animations in a background tab (1.5 s and 2.1 s): bound by the frame rate of a background tab.
@@ -146,6 +163,8 @@ each other first: they ran together. Each number is recomputed from the linked r
   own browser, with options such as `--enable-features=CDPScreenshotNewSurface`: given that one option, NexusBrowser takes
   152 ms and 366 ms on the two tasks ([run](results/2026-12-23-screenshots-screen-off-new-surface-nexusbrowser-2.47.0/summary.md)). A person's Chrome
   does not have it, and an extension cannot set it.
+- Traced again for 2.47.1, screen off: of about 290 ms, 225 to 305 are Chrome's own `Page.captureScreenshot`, which waits for about
+  three of those slow drawings, and 12 are the extension's. Asking for the drawing earlier or more often gave nothing.
 - agent-browser hid the person's tab in shared mode, as in the earlier runs.
 - Focus emulation (`Emulation.setFocusEmulationEnabled`), which Playwright MCP and agent-browser use, gave nothing in the
   one-off runs: on an idle tab a capture took as long or never came, with it or without, and the page saw

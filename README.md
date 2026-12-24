@@ -81,12 +81,12 @@ same browser, every browser on an invisible desktop ([method and per-task result
 
 | Tool | Run | Real effect | False success | Median time (own / shared) | Median response tokens | User's tab hidden |
 |---|---|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.47.0** | 2026-12-24, 1 round | **106/110** | 4 | 263 / 230 ms (screen off) | 149 | **0/54** |
+| **NexusBrowser 2.47.1** | 2026-12-24, 1 round | **106/110** | 4 | **189** / 209 ms (screen off) | 150 | **0/54** |
 | NexusBrowser 2.44.0 | 2026-12-21, 3 rounds | 306/324 | 18 | 260 / 249 ms | 204 | 0/159 |
 | NexusBrowser 2.43.2 | 2026-12-18, 1 round | 100/106 | 6 | 354 / 358 ms | 204 | 0/52 |
 | Playwright MCP 1.67.0-alpha | 2026-12-18, 1 round | 94/105 | 5 | 591 / 593 ms | 474 | 2/51 |
 | Chrome DevTools MCP 1.17.0 | 2026-12-18, 1 round | 92/105 | 7 | 513 / 455 ms | 189 | 2/51 |
-| agent-browser 0.45.1 | 2026-12-18, 1 round | 91/105 | **1** | **214 / 211 ms** | 83 | 1/2 measured |
+| agent-browser 0.45.1 | 2026-12-18, 1 round | 91/105 | **1** | 214 / **211 ms** | 83 | 1/2 measured |
 | Playwriter 0.16.0 | 2026-12-18, 1 round | 86/106 | 8 | 2326 / 1815 ms | **21** | 2/52 |
 | browser-use 1.0.12 | 2026-12-18, 1 round | 82/106 | 20 | 318 / 339 ms | 57 | 2/52 |
 

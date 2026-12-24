@@ -885,6 +885,13 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
             resetNetworkTracking(source.tabId);
             writeGestures.delete(source.tabId);
         }
+        // Cadre hors processus : Chrome n'y annonce pas la fin des mondes. Un numéro d'avant pourrait en désigner un autre.
+        if (source.sessionId && params?.frame?.id) {
+            const session = `${source.tabId}|${source.sessionId}|`;
+            const world = isolatedWorlds.get(session + params.frame.id);
+            isolatedWorlds.delete(session + params.frame.id);
+            kitWorlds.delete(session + world);
+        }
     } else if (method === "Runtime.executionContextCreated") {
         // Monde isolé « nexus-browser » d'un cadre, créé avant un rattachement du débogueur : repris tel quel (ses
         // marqueurs de interactive_map restent valables), jamais confondu avec un monde de la page.
@@ -3312,16 +3319,27 @@ function mousePageError(details) {
  * Exécute une phase de agyMouseKit par CDP dans le monde isolé « nexus-browser » du cadre (contextId obligatoire :
  * jamais le monde de la page, qui pourrait remplacer les marqueurs, les sondes ou le registre AX). Renvoie la valeur,
  * ou { __dialog } si une boîte s'ouvre.
+ * Le kit (110 Ko) est envoyé une fois par monde, puis gardé là : renvoyé et recompilé à chaque phase, il coûtait 2 à
+ * 10 ms chaque fois, sept fois par saisie (24/12). Monde qui ne l'a plus : rien n'a été exécuté, il est renvoyé.
  */
 async function mousePageCall(target, spec, contextId) {
     if (!contextId) throw new Error("No isolated world: no script run in the page world.");
-    const expression = `(${MOUSE_KIT_SOURCE})(${JSON.stringify(spec)}, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})())`;
-    const commandParams = { expression, returnByValue: true, awaitPromise: false, contextId };
-    const result = await sendCommandWatchingDialogs(target, "Runtime.evaluate", commandParams);
+    const world = `${sessionKey(target)}|${contextId}`;
+    const call = async (expression) => await sendCommandWatchingDialogs(target, "Runtime.evaluate", { expression, returnByValue: true, awaitPromise: false, contextId });
+    const args = JSON.stringify(spec);
+    let result = kitWorlds.has(world)
+        ? await call(`typeof globalThis.__nexusBrowserKit === "function" ? globalThis.__nexusBrowserKit(${args}) : "${KIT_MISSING}"`) : null;
+    if (!result || result.result?.value === KIT_MISSING) {
+        result = await call(`(globalThis.__nexusBrowserKit = (spec) => (${MOUSE_KIT_SOURCE})(spec, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})()))(${args})`);
+        kitWorlds.add(world);
+    }
     if (result?.__dialog) return result;
     if (result?.exceptionDetails) throw mousePageError(result.exceptionDetails);
     return result?.result?.value;
 }
+
+const kitWorlds = new Set();  // mondes isolés (session et contexte) qui ont déjà reçu le kit
+const KIT_MISSING = "nexus-browser-kit-missing";
 
 /**
  * Débogueur absent ou inutilisable (onglet protégé, autre débogueur, onglet détaché) : repli JavaScript permis.
@@ -3376,12 +3394,16 @@ function forgetFocusEmulation(tabId) {
     for (const key of [...focusEmulatedTabs]) if (key.startsWith(`${tabId}|`)) focusEmulatedTabs.delete(key);
 }
 const FOCUS_EMULATION_SETTLE_MS = 150;
+const FOCUS_EMULATION_SAFE_MS = 30;
 // Iframe hors processus : son propre processus de rendu prend l'émulation plus tard (mesuré le 15/10 : premier clic
 // perdu après 150 ms, la frappe suivante dans le même cadre reçue).
 const FOCUS_EMULATION_CHILD_SETTLE_MS = 600;
 const FOCUS_EMULATION_MAX_WAIT_MS = 1000;
 // Entre le déplacement qui ouvre un clic et l'appui : le temps qu'une boîte ouverte par le survol soit annoncée.
 const HOVER_DIALOG_WAIT_MS = 80;
+// Clic qui donne le focus à un champ avant une saisie : rien n'attend l'image suivante. Une boîte ouverte par ce survol est dite
+// quand même, avec le fait que l'appui est déjà parti (pressNote), et le texte ne part pas.
+const FOCUS_CLICK = /** @type {[number, null, boolean, number]} */ ([0, null, false, 0]);
 // Relances d'un geste perdu dans une iframe d'une autre origine (aucun événement arrivé) : toutes les 150 ms, dans le
 // même budget qu'avant, au lieu d'une seule attente de 0,6 s.
 const FOCUS_RETRY_STEP_MS = 150;
@@ -3389,11 +3411,18 @@ const FOCUS_RETRY_STEP_MS = 150;
 /** La page principale se croit-elle active ? (document.hasFocus, relu depuis le monde isolé : la page ne peut pas
  * remplacer la fonction pour fausser l'attente) */
 async function pageHasFocus(target) {
+    return await pageSays(target, "document.hasFocus()");
+}
+
+/** Aucun geste n'a encore été reçu par la page : la preuve d'un clic perdu (untouched) y est possible. */
+async function pageNeverActivated(target) {
+    return await pageSays(target, "navigator.userActivation?.hasBeenActive === false") === true;
+}
+
+async function pageSays(target, expression) {
     try {
         const contextId = await rootContextId(rootOf(target));
-        const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", {
-            expression: "document.hasFocus()", returnByValue: true, contextId
-        });
+        const res = await chrome.debugger.sendCommand(target, "Runtime.evaluate", { expression, returnByValue: true, contextId });
         return res?.result?.value === true;
     } catch (_) {
         return null;
@@ -3418,14 +3447,16 @@ async function ensureFocusEmulation(target, quick = false) {
         // quick : un clic, dont la sonde prouve qu'aucun événement n'est arrivé avant une unique relance après ce même
         // délai (performMouseAction) ; il ne paie le délai que si le premier clic est perdu (banc du 13/12 : 0,6 s
         // par clic dans une iframe d'une autre origine ; banc du 21/12, page principale : 0 perdu sur 240 premiers clics,
-        // 150 ms de moins chacun).
+        // 150 ms de moins chacun ; banc du 24/12 : sans aucune attente, 3 perdus sur 101 premiers clics, refaits).
         if (target.sessionId) {
             if (!quick) await sleepMs(FOCUS_EMULATION_CHILD_SETTLE_MS);
         } else {
             const deadline = Date.now() + FOCUS_EMULATION_MAX_WAIT_MS;
-            await sleepMs(30);
-            while ((await pageHasFocus(target)) === false && Date.now() < deadline) await sleepMs(30);
-            if (!quick) await sleepMs(FOCUS_EMULATION_SETTLE_MS);
+            while ((await pageHasFocus(target)) === false && Date.now() < deadline) await sleepMs(5);
+            // Page déjà cliquée (débogueur détaché au repos puis rattaché, onglet repris à l'utilisateur) : un premier clic perdu
+            // n'y serait pas prouvable, donc jamais refait. Le court délai sans aucune perte mesurée y est gardé.
+            if (!quick) await sleepMs(FOCUS_EMULATION_SETTLE_MS + FOCUS_EMULATION_SAFE_MS);
+            else if (!(await pageNeverActivated(target))) await sleepMs(FOCUS_EMULATION_SAFE_MS);
         }
     } catch (_) {
         // Domaine indisponible : la séquence part quand même, la sonde de confiance dira si le clic est arrivé.
@@ -3433,7 +3464,7 @@ async function ensureFocusEmulation(target, quick = false) {
 }
 
 /** deadline (ms) : celle d'un glisser, dont les points intermédiaires s'adaptent alors au rythme de l'onglet (thinDrag). */
-async function runMouseSequence(target, sequence, moveDelayMs = 0, deadline = null, quick = false) {
+async function runMouseSequence(target, sequence, moveDelayMs = 0, deadline = null, quick = false, hoverWaitMs = HOVER_DIALOG_WAIT_MS) {
     await ensureFocusEmulation(target, quick);
     const started = Date.now();
     let events = sequence;
@@ -3456,7 +3487,7 @@ async function runMouseSequence(target, sequence, moveDelayMs = 0, deadline = nu
         // 21/12/2026) alors que l'appui qui le suit, dans l'ordre, le fait traiter tout de suite.
         if (deadline === null && event.type === "mouseMoved" && events[i + 1]?.type === "mousePressed") {
             const moved = dispatchMouse(target, event).catch(error => { if (!error?.emergencyStop) swallowed("mouse move before a click", error); });
-            await Promise.race([moved, sleepMs(HOVER_DIALOG_WAIT_MS)]);
+            if (hoverWaitMs) await Promise.race([moved, sleepMs(hoverWaitMs)]);
             // Boîte ouverte par ce survol : l'appui ne part pas. Annoncée plus tard, l'appui est déjà parti (pressed, dit).
             const hovered = pendingDialogs.get(target.tabId);
             if (hovered) return { dialog: hovered, sent: i + 1, moves, pressed: false };
@@ -3570,6 +3601,7 @@ function trackChildSession(source, params) {
  * Leurs requêtes en cours ne finiront jamais : closes, sinon l'attente du réseau ne voyait jamais la page au repos.
  */
 function forgetChildSession(tabId, sessionId) {
+    for (const key of [...kitWorlds]) if (key.startsWith(`${tabId}|${sessionId}|`)) kitWorlds.delete(key);
     const sessions = childSessions.get(tabId);
     if (sessions) {
         sessions.delete(sessionId);
@@ -3600,6 +3632,7 @@ function forgetTabFrames(tabId) {
     const prefix = `${tabId}|`;
     for (const key of [...isolatedWorlds.keys()]) if (key.startsWith(prefix)) isolatedWorlds.delete(key);
     for (const key of [...domEnabledSessions]) if (key.startsWith(prefix)) domEnabledSessions.delete(key);
+    for (const key of [...kitWorlds]) if (key.startsWith(prefix)) kitWorlds.delete(key);
 }
 
 const NO_ANSWER = Symbol("no answer");
@@ -6300,14 +6333,14 @@ async function typeWithDebugger(target, locate, opts) {
         let focus = state.focused ? "already" : null;
         let settled = !first;
         if (!focus && prep.point) {
-            const run = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
-            if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...base, method: "cdp" } };
+            const run = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1), ...FOCUS_CLICK);
+            if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...base, method: "cdp", ...pressNote(run) } };
             state = await edit("state");
             if (state.focused) focus = "click";
             for (let waited = 0; !focus && quick && root.sessionId && waited < FOCUS_EMULATION_CHILD_SETTLE_MS; waited += FOCUS_RETRY_STEP_MS) {
                 await sleepMs(FOCUS_RETRY_STEP_MS);
-                const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
-                if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp" } };
+                const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1), ...FOCUS_CLICK);
+                if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp", ...pressNote(again) } };
                 state = await edit("state");
                 if (state.focused) focus = "click";
             }
@@ -6318,8 +6351,8 @@ async function typeWithDebugger(target, locate, opts) {
                 state = await edit("state");
                 const seen = state.focused ? null : await readMouseProbe(root, prep.probeId, false);
                 if (seen && seen.any === 0 && seen.untouched === true) {
-                    const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
-                    if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp" } };
+                    const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1), ...FOCUS_CLICK);
+                    if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp", ...pressNote(again) } };
                     state = await edit("state");
                 }
                 if (state.focused) focus = "click";
@@ -6335,7 +6368,7 @@ async function typeWithDebugger(target, locate, opts) {
             return await setter(reason);
         }
 
-        if (!settled && focus !== "click") await sleepMs(FOCUS_EMULATION_SETTLE_MS);
+        if (!settled && focus !== "click") await sleepMs(FOCUS_EMULATION_SETTLE_MS + FOCUS_EMULATION_SAFE_MS);
 
         // 2. Remplacement : Ctrl+A réel puis contrôle de la sélection ; ajout : caret en fin de texte.
         let selection = null;

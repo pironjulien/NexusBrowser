@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.47.1] - 2026-12-24
+
+### Changed
+- Typing and clicking are faster. In the bench with the screen off, writing in a rich-text editor takes 40 ms for the whole task instead
+  of 129, as fast as Playwright MCP in the same run (38 ms); the median task takes 189 ms instead of 263 in NexusBrowser's own browser.
+  - The page script (110 KB) is sent once per page and kept in the extension's isolated world, which the page cannot see; it was sent
+    and compiled again at every step of a gesture.
+  - The first click or typing of a tab no longer waits a fixed 30 ms. Chrome can lose that first click (3 of 101 in the bench): as
+    before, it is sent once more, only when it is proven lost. The wait stays on a page already clicked, where a loss cannot
+    be proven.
+  - The click that gives a field the focus no longer waits, up to 80 ms, for the pointer's move to be drawn. If that click opens a
+    dialog, nothing is typed; the answer reports the dialog and says that the press was already sent.
+
 ## [2.47.0] - 2026-12-24
 
 ### Added
@@ -3031,7 +3044,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...HEAD
+[2.47.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...v2.47.1
 [2.47.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...v2.47.0
 [2.46.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...v2.46.7
 [2.46.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...v2.46.6

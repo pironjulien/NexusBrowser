@@ -8223,6 +8223,77 @@ test('2.47.0 première saisie d\'un onglet : sans délai fixe ; clic de focus re
     assert.equal(dom.data.focus, 'dom', JSON.stringify(dom));
 });
 
+test('2.47.1 kit de page : envoyé une fois par monde, renvoyé si le monde ne l\'a plus, jamais une phase jouée deux fois', async () => {
+    const dom = richDom(formPage);
+    const h = harness(dom.page, {virtualTime: true});
+    const kits = () => h.calls.filter(c => c.method === 'Runtime.evaluate' && /globalThis\.__nexusBrowserKit = /.test(c.params.expression)).length;
+    const fill = async (value) => {
+        const res = await h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value});
+        assert.equal(res.data.verified, true, JSON.stringify(res));
+    };
+    await fill('Lyon');
+    assert.equal(kits(), 1);
+    const long = h.calls.filter(c => c.method === 'Runtime.evaluate' && c.params.expression.length > 50000).length;
+    assert.equal(long, 1);
+    await fill('Nice');
+    assert.equal(kits(), 1);
+    // Monde refait par Chrome sous le même numéro : le kit manque, rien n'a été joué, il est renvoyé.
+    for (const world of h.worlds.values()) vm.runInContext('delete globalThis.__nexusBrowserKit', world.context);
+    const inserted = h.calls.filter(c => c.method === 'Input.insertText').length;
+    await fill('Metz');
+    assert.equal(h.calls.filter(c => c.method === 'Input.insertText').length, inserted + 1);
+    assert.equal(dom.byId('city').value, 'Metz');
+    assert.equal(kits(), 2);
+    // Jamais dans le monde de la page.
+    assert.equal(dom.page.__nexusBrowserKit ?? dom.page.window.__nexusBrowserKit, undefined);
+});
+
+test('2.47.1 premier clic après un repos du débogueur : page déjà cliquée, délai sûr gardé (perte non prouvable)', async () => {
+    const waits = async (activated) => {
+        const dom = richDom(formPage);
+        dom.page.window.navigator = dom.page.navigator = {userActivation: {isActive: false, hasBeenActive: activated}};
+        const h = harness(dom.page, {virtualTime: true});
+        const at = {};
+        const start = h.evalInContext('Date.now()');
+        const send = h.ctx.chrome.debugger.sendCommand;
+        h.ctx.chrome.debugger.sendCommand = (target, method, params) => {
+            if (params?.type === 'mousePressed') at.press ??= h.evalInContext('Date.now()') - start;
+            return send(target, method, params);
+        };
+        await h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+        return at.press;
+    };
+    assert.ok(await waits(false) < 30);
+    assert.ok(await waits(true) >= 30);
+});
+
+test('2.47.1 clic de focus d\'une saisie : n\'attend pas l\'image suivante ; une boîte ouverte par lui arrête le texte', async () => {
+    // Chrome n'acquitte un déplacement qu'à l'image suivante : jamais, ici.
+    const run = async (dialog) => {
+        const dom = richDom(formPage);
+        dom.page.window.navigator = dom.page.navigator = {userActivation: {isActive: false, hasBeenActive: false}};
+        const h = harness(dom.page, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+            if (method !== 'Input.dispatchMouseEvent') return;
+            if (params.type === 'mouseMoved') return await new Promise(() => {});
+            if (dialog && params.type === 'mousePressed') {
+                h.emit(1, 'Page.javascriptDialogOpening', {type: 'alert', message: 'Stop'});
+                return await new Promise(() => {});
+            }
+        }});
+        const start = h.evalInContext('Date.now()');
+        const res = await h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+        return {h, res, ms: h.evalInContext('Date.now()') - start};
+    };
+    const quick = await run(false);
+    assert.equal(quick.res.data.verified, true, JSON.stringify(quick.res));
+    assert.equal(quick.res.data.focus, 'click');
+    assert.ok(quick.ms < 30, `${quick.ms} ms`);
+    const stopped = await run(true);
+    assert.match(JSON.stringify(stopped.res), /Stop/);
+    assert.match(stopped.res.data.note, /press was already sent/);
+    assert.equal(stopped.h.calls.some(c => c.method === 'Input.insertText'), false);
+});
+
 test('2.47.0 première saisie sans clic de focus (champ déjà actif) : délai fixe gardé, texte jamais envoyé deux fois', async () => {
     let texts = 0;
     const dom = richDom(formPage);
