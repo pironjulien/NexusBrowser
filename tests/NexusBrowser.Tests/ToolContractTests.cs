@@ -253,6 +253,17 @@ public sealed partial class ToolContractTests
             Assert.DoesNotContain("current tab", (string)Tools[tool]["description"]!, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>24/12/2026: an agent passed reuse=False for no reason and opened a second tab beside the user's idle one.</summary>
+    [Fact]
+    public void ReuseFalseIsPresentedAsAnException()
+    {
+        var tool = Tools["browser_new_tab"];
+        var reuse = tool["inputSchema"]!["properties"]!["reuse"]!;
+        Assert.True((bool)reuse["default"]!);
+        Assert.Contains("only when that tab must keep its page", (string?)reuse["description"] ?? "", StringComparison.Ordinal);
+        Assert.Contains("only for when theirs must keep its page", (string)tool["description"]!, StringComparison.Ordinal);
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Read-only hints match what the bridge treats as reads
     // ---------------------------------------------------------------------------------------------

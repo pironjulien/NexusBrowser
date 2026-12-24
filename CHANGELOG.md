@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.46.7] - 2026-12-24
+
+### Changed
+- `browser_new_tab` now says when to use `reuse=False`: only when the user's own tab must keep its page. The option read
+  as a harmless choice, and an agent opened a second tab beside one the user had left open and was not using.
+
 ## [2.46.6] - 2026-12-23
 
 ### Changed
@@ -2961,7 +2967,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...HEAD
+[2.46.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...v2.46.7
 [2.46.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...v2.46.6
 [2.46.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...v2.46.5
 [2.46.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.3...v2.46.4

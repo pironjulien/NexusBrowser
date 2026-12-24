@@ -4941,7 +4941,7 @@ async function createTab(params, client = null) {
             return { data: { ...newTabFields({ ...mine, url: maskUrl(mine.url || "") }), adopted: true, reused_user_tab: true,
                 owner: client.agent, note: "The user's own tab on this site was taken over as it is (their session, the page " +
                 "they left it on); it stays where it is. browser_navigate moves it if needed; browser_close_tab hands it back " +
-                "without closing it. reuse=False opens a new tab instead." } };
+                "without closing it. reuse=False is only for a tab that must keep its page." } };
         }
     }
     let active = false;
