@@ -61,6 +61,7 @@ internal static class Program
         using var desktop = Native.CreateHiddenDesktop("NexusBrowserCompare");
         var worker = Native.StartOnDesktop(command, desktop.Name, AppContext.BaseDirectory);
         var tree = new HashSet<int> { worker.Id };
+        string screen = Native.ScreenState();
         int samples = 0, benchInFront = 0, cursorMoved = 0;
         Native.GetCursorPos(out var cursor0);
         string progress = Path.Join(options.Out, "progress.log");
@@ -91,6 +92,7 @@ internal static class Program
             ["foregroundSamples"] = samples,
             ["benchWindowInFront"] = benchInFront,
             ["benchWindowInFrontAt"] = new JsonArray([.. foreign.Take(50).Select(f => (JsonNode)f)]),
+            ["screenAtStartAndEnd"] = new JsonArray(screen, Native.ScreenState()),
             ["note"] = "Every browser ran on an invisible desktop; the person's foreground was sampled every 250 ms during the whole run.",
         }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"host: {benchInFront} of {samples} foreground samples showed a bench window");

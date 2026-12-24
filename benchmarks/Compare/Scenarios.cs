@@ -350,6 +350,14 @@ internal static class Scenarios
         new("screenshot", "export", "Save a screenshot of the Sales chart",
             async t => { await t.Agent.OpenAsync(t.Url("screenshot")); t.Answer = await t.Agent.ScreenshotAsync(new El("img|image", "Sales chart"), Path.Join(t.Dir, $"chart-{t.T}.png")); },
             t => FileWith(t, b => b.Length > 300 && b[0] == 0x89 && b[1] == (byte)'P' && b[2] == (byte)'N' && b[3] == (byte)'G', "PNG")),
+        new("screenshot-changed", "export", "Click Show 2026, then save a screenshot of the Sales chart: the image must show the new chart",
+            async t =>
+            {
+                await t.Agent.OpenAsync(t.Url("screenshot-changed"));
+                await t.Agent.ClickAsync(B("Show 2026"));
+                t.Answer = await t.Agent.ScreenshotAsync(new El("img|image", "Sales chart"), Path.Join(t.Dir, $"chart-{t.T}.png"));
+            },
+            t => FileWith(t, b => Png.Pixel(b, 0.25, 0.5) is { } p && Math.Abs(p.R - 0x14) + Math.Abs(p.G - 0x50) + Math.Abs(p.B - 0xc8) < 40, "PNG of the new chart")),
         new("delayed-enable", "timing", "Click Generate, disabled for the first 1.2 s",
             async t => { await t.Agent.OpenAsync(t.Url("delayed-enable")); await t.Agent.ClickAsync(B("Generate")); },
             t => ClickedOnce(t, "generate")),
@@ -400,6 +408,38 @@ internal static class Scenarios
         var s = t.Events.LastOrDefault(e => e["k"]?.ToString() == "server-upload");
         bool ok = s?["size"]?.GetValue<long>() == UploadSize && s["head"]?.ToString().StartsWith("NEXUSBENCH") == true;
         return Verdict.Of(ok, s is null ? "nothing reached the server" : $"server got {s["name"]} ({s["size"]} bytes)");
+    }
+}
+
+internal static class Png
+{
+    /// <summary>One pixel of an 8-bit RGB or RGBA PNG (what every tool saves), at a fraction of its width and height;
+    /// null when the file is not one.</summary>
+    public static (int R, int G, int B)? Pixel(byte[] png, double atX, double atY)
+    {
+        if (png.Length < 33 || png[0] != 0x89 || png[1] != 'P' || png[24] != 8 || png[25] is not (2 or 6) || png[28] != 0) return null;
+        int Int(int at) => (png[at] << 24) | (png[at + 1] << 16) | (png[at + 2] << 8) | png[at + 3];
+        int width = Int(16), height = Int(20), size = png[25] == 6 ? 4 : 3, stride = width * size;
+        using var packed = new MemoryStream();
+        for (int at = 8; at + 12 <= png.Length; at += Int(at) + 12)
+            if (png[at + 4] == 'I' && png[at + 5] == 'D') packed.Write(png, at + 8, Int(at));
+        packed.Position = 0;
+        using var data = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionMode.Decompress);
+        byte[] above = new byte[stride], row = new byte[stride];
+        for (int y = 0; y <= (int)(height * atY); y++)
+        {
+            (above, row) = (row, above);
+            int filter = data.ReadByte();
+            data.ReadExactly(row);
+            for (int i = 0; i < stride; i++)
+            {
+                int a = i >= size ? row[i - size] : 0, b = above[i], c = i >= size ? above[i - size] : 0;
+                int pa = Math.Abs(b - c), pb = Math.Abs(a - c), pc = Math.Abs(a + b - 2 * c);
+                row[i] += (byte)(filter switch { 1 => a, 2 => b, 3 => (a + b) / 2, 4 => pa <= pb && pa <= pc ? a : pb <= pc ? b : c, _ => 0 });
+            }
+        }
+        int x = (int)(width * atX) * size;
+        return (row[x], row[x + 1], row[x + 2]);
     }
 }
 

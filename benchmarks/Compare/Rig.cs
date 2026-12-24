@@ -105,7 +105,8 @@ internal sealed class NexusRig : Rig
         for (int i = 0; i < 100 && token.Length == 0; i++)
         {
             await Task.Delay(100);
-            if (File.Exists(TokenFile)) token = File.ReadAllText(TokenFile).Trim();
+            // Still being written by the bridge: read at the next turn.
+            try { if (File.Exists(TokenFile)) token = File.ReadAllText(TokenFile).Trim(); } catch (IOException) { }
         }
         http.DefaultRequestHeaders.Add("X-Nexus-Browser-Token", token);
         JsonNode? offer = null;

@@ -3215,6 +3215,11 @@ function sleepMs(ms) {
     });
 }
 
+/** Attente entre deux relectures d'un état : courte au début (20 ms), puis un quart du temps déjà attendu, max au plus. */
+function pollMs(startedAt, max = 100) {
+    return Math.min(max, Math.max(20, (Date.now() - startedAt) / 4));
+}
+
 async function withTimeout(promise, ms, message) {
     let timer;
     const guard = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(message), { timedOut: true })), ms); });
@@ -3586,6 +3591,7 @@ function forgetChildSession(tabId, sessionId) {
 
 function forgetTabFrames(tabId) {
     childSessions.delete(tabId);
+    captureDurations.delete(captureTargetKey({ tabId }));
     for (const key of [...mainFrames.keys()]) if (key.startsWith(`${tabId}|`)) mainFrames.delete(key);
     for (const key of [...axUnavailable]) if (key.includes(`|${tabId}|`)) axUnavailable.delete(key);
     for (const key of [...frameReach.keys()]) if (key.startsWith(`${tabId}|`)) frameReach.delete(key);
@@ -3596,10 +3602,21 @@ function forgetTabFrames(tabId) {
     for (const key of [...domEnabledSessions]) if (key.startsWith(prefix)) domEnabledSessions.delete(key);
 }
 
+const NO_ANSWER = Symbol("no answer");
+
+/** Réponse de promise, ou NO_ANSWER au bout de ms (la promesse est alors abandonnée, son échec compris). */
+async function answeredWithin(promise, ms) {
+    promise.catch(() => {});
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(NO_ANSWER), ms); });
+    try { return await Promise.race([promise, late]); } finally { clearTimeout(timer); }
+}
+
 /**
  * Contextes racines de l'onglet : [top, puis cadres d'une autre origine (même processus, puis hors processus)].
+ * maxMs : un cadre hors processus qui ne décrit pas son arbre dans ce délai est rendu sans ses cadres internes (partial).
  */
-async function listFrameRoots(target) {
+async function listFrameRoots(target, maxMs = 0) {
     const tabId = target.tabId;
     const top = { key: "top", label: "top", target, contextId: null, frameId: null, sessionId: null, parent: null, origin: null };
     const roots = [top];
@@ -3610,13 +3627,23 @@ async function listFrameRoots(target) {
     const oopifFrameIds = new Set(sessions.filter(s => s.info).map(s => s.info.targetId));
     const coveredBy = new Map();  // frameId -> contexte racine qui le parcourt
     const sessionRoot = new Map();
+    const bare = (s) => ({ frame: { id: s.info.targetId, url: s.info.url }, partial: true });
+    const treeOf = async (s) => {
+        const asked = chrome.debugger.sendCommand(s.target, "Page.getFrameTree");
+        const res = maxMs && s.info ? await answeredWithin(asked, maxMs) : await asked;
+        return res === NO_ANSWER ? bare(s) : res?.frameTree;
+    };
+    // Délai demandé : tous interrogés à la fois, sinon chaque cadre occupé l'ajouterait.
+    const asked = maxMs ? new Map(sessions.map(s => [s, treeOf(s)])) : null;
+    for (const pending of asked?.values() || []) pending.catch(() => {});  // relue dans la boucle
     for (const s of sessions) {
         let tree = null;
-        try { tree = (await chrome.debugger.sendCommand(s.target, "Page.getFrameTree"))?.frameTree; } catch (error) {
+        try { tree = await (asked ? asked.get(s) : treeOf(s)); } catch (error) {
             // Cadre parti sans que Chrome l'annonce : session oubliée, rien d'anormal à journaliser.
             if (s.sessionId && /-32001|Session with given id not found/i.test(String(error?.message || error))) forgetChildSession(tabId, s.sessionId);
             else swallowed("frame tree", error);
         }
+        if (!tree?.frame && maxMs && s.info && childSessions.get(tabId)?.has(s.sessionId)) tree = bare(s);
         if (!tree?.frame) continue;
         const walk = async (node, parentOrigin, parentRoot, isSessionRoot) => {
             const f = node.frame || {};
@@ -3630,7 +3657,7 @@ async function listFrameRoots(target) {
                 } else {
                     root = {
                         key: `${s.sessionId}:${f.id}`, label: `${origin} (out-of-process iframe)`, target: s.target,
-                        contextId: null, frameId: f.id, sessionId: s.sessionId, origin, url: f.url, oopif: true,
+                        contextId: null, frameId: f.id, sessionId: s.sessionId, origin, url: f.url, oopif: true, partial: !!node.partial,
                         ownerTarget: s.info.parentSessionId ? { tabId, sessionId: s.info.parentSessionId } : target,
                         parentFrameId: s.info.parentFrameId, parentSessionId: s.info.parentSessionId
                     };
@@ -3763,9 +3790,9 @@ async function pageCall(where, spec) {
 }
 
 /**
- * Phase du kit exécutée sur l'élément <iframe> propriétaire du cadre du contexte racine (dans le cadre parent).
+ * Phase du kit (ou code) exécutée sur l'élément <iframe> propriétaire du cadre du contexte racine (dans le cadre parent).
  */
-async function ownerCall(root, spec) {
+async function ownerCall(root, spec, code = `function (spec) { spec.__owner = this; return (${MOUSE_KIT_SOURCE})(spec, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})()); }`) {
     const ownerTarget = root.ownerTarget || root.target;
     await ensureDomAgent(ownerTarget);
     const owner = await chrome.debugger.sendCommand(ownerTarget, "DOM.getFrameOwner", { frameId: root.frameId });
@@ -3781,7 +3808,7 @@ async function ownerCall(root, spec) {
     try {
         const result = await sendCommandWatchingDialogs(ownerTarget, "Runtime.callFunctionOn", {
             objectId,
-            functionDeclaration: `function (spec) { spec.__owner = this; return (${MOUSE_KIT_SOURCE})(spec, (${TEXT_KIT_SOURCE})(false), (${LOCATOR_KIT_SOURCE})()); }`,
+            functionDeclaration: code,
             arguments: [{ value: spec }],
             returnByValue: true
         });
@@ -4263,10 +4290,12 @@ async function performMouseAction(params, options) {
         : mouseClickSequence(x, y, button, clickCount, backgroundLink ? CTRL_MODIFIER : 0);
     // Premier clic d'un onglet, page principale : part dès que la page se dit active, sans le délai fixe ; la sonde dit
     // s'il s'est perdu. Pas sur un document intégré : une perte y serait invisible, le délai fixe reste.
-    const quick = kind !== "hover" && root.key === "top" && !prep.embeds && !focusEmulatedTabs.has(sessionKey(target));
+    // Premier survol : de même, refait une fois si l'élément n'a rien vu.
+    const first = root.key === "top" && !prep.embeds && !focusEmulatedTabs.has(sessionKey(target));
+    const quick = first && kind !== "hover";
     let run;
     try {
-        run = await runMouseSequence(target, sequence, 0, null, quick);
+        run = await runMouseSequence(target, sequence, 0, null, first);
     } catch (error) {
         await releaseMouseProbes(root, [prep.probeId], prep.layers);
         throw error;
@@ -4294,7 +4323,30 @@ async function performMouseAction(params, options) {
         return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, ...pressNote(run) } };
     }
 
-    let probe = await readMouseProbe(root, prep.probeId, kind === "hover");
+    let probe = await readMouseProbe(root, prep.probeId, false);
+    // Relance d'un geste perdu. La preuve est relue après l'attente : une page occupée a pu ne traiter le premier envoi
+    // que pendant celle-ci, un second ferait alors deux gestes. Arrêt d'urgence ou envoi refusé pendant la relance : sonde
+    // retirée et couche traversée rendue, comme pour le premier envoi.
+    const resend = async (waitMs, missed) => {
+        try {
+            await sleepMs(waitMs);
+            probe = await readMouseProbe(root, prep.probeId, false);
+            if (!missed(probe)) return false;
+            run = await runMouseSequence(target, sequence);
+            if (!run.dialog) probe = await readMouseProbe(root, prep.probeId, false);
+            return true;
+        } catch (error) {
+            await releaseMouseProbes(root, [prep.probeId], prep.layers);
+            throw error;
+        } finally {
+            scheduleDebuggerDetach(tabId);
+        }
+    };
+    const unseen = (p) => !!p && p.trusted === 0;
+    if (kind === "hover" && first && unseen(probe)) {
+        await resend(FOCUS_EMULATION_SETTLE_MS, unseen);
+        if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null } };
+    }
     // Page principale : perdu seulement si le document n'a rien vu (un élément redessiné reçoit le clic sans que la sonde le
     // compte) et si Chrome n'a jamais compté d'appui, ni avant ni après. Sans ces deux preuves, jamais de relance : le clic
     // partirait deux fois.
@@ -4308,20 +4360,12 @@ async function performMouseAction(params, options) {
         // Page principale : une seule relance.
         const retryMs = quick ? FOCUS_RETRY_STEP_MS : 2 * FOCUS_EMULATION_CHILD_SETTLE_MS;
         for (let waited = 0; waited < retryMs && lost(probe); waited += FOCUS_RETRY_STEP_MS) {
-            await sleepMs(FOCUS_RETRY_STEP_MS);
-            try {
-                run = await runMouseSequence(target, sequence);
-            } finally {
-                scheduleDebuggerDetach(tabId);
-            }
+            if (!await resend(FOCUS_RETRY_STEP_MS, lost)) break;
             if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...report, trusted_click: null, resent: true, ...pressNote(run) } };
             report.resent = true;
-            probe = await readMouseProbe(root, prep.probeId, false);
         }
-        await releaseMouseProbes(root, [prep.probeId], prep.layers);
-    } else {
-        await releaseMouseProbes(root, kind !== "hover" ? [prep.probeId] : [], prep.layers);
     }
+    await releaseMouseProbes(root, [prep.probeId], prep.layers);
     if (prep.layers) report.passed_layers = prep.layers.length;
     if (kind === "hover") {
         report.trusted_hover = probe ? probe.trusted > 0 : null;
@@ -4957,7 +5001,7 @@ async function createTab(params, client = null) {
         const win = await chrome.windows.create({ url, focused: false, state: "minimized", type: "normal" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...newTabFields(createdTab), windowCreated: true, owner: client?.agent || null } };
+        return { data: { ...newTabFields(createdTab, url), windowCreated: true, owner: client?.agent || null } };
     }
 
     let tab;
@@ -4967,7 +5011,7 @@ async function createTab(params, client = null) {
         const win = await chrome.windows.create(active ? { url, focused: true } : { url, focused: false, state: "minimized" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...newTabFields(createdTab), windowCreated: true, owner: client?.agent || null } };
+        return { data: { ...newTabFields(createdTab, url), windowCreated: true, owner: client?.agent || null } };
     }
     // Seul l'échec de chrome.tabs.create mène à la fenêtre de repli : un onglet ouvert n'est jamais doublé.
     await ownOrClose(tab.id, client);
@@ -4993,7 +5037,7 @@ async function createTab(params, client = null) {
 
     const busyNote = userBusy ? { note: "The user is working in their own tab on this site (the tab shown in the Chrome window " +
         "they are using): it was left to them and this new tab opened instead. If the site asks to sign in here, ask the user." } : {};
-    return { data: { ...newTabFields(tab), groupId: assignedGroupId, owner: client?.agent || null, ...busyNote } };
+    return { data: { ...newTabFields(tab, url), groupId: assignedGroupId, owner: client?.agent || null, ...busyNote } };
 }
 
 /**
@@ -5001,11 +5045,14 @@ async function createTab(params, client = null) {
  * champs audible, autoDiscardable, frozen, mutedInfo, lastAccessed, splitViewId... coûtaient une centaine de tokens à
  * chaque ouverture (banc du 13/12).
  */
-function newTabFields(tab) {
+function newTabFields(tab, asked = null) {
     const out = {};
-    for (const key of ["id", "windowId", "index", "url", "pendingUrl", "title", "status", "active", "groupId"]) {
+    for (const key of ["id", "url", "pendingUrl", "title", "status", "active", "groupId"]) {
         if (tab && tab[key] !== undefined && tab[key] !== "") out[key] = tab[key];
     }
+    // L'adresse que l'agent vient de demander et l'arrière-plan, sa règle : rien d'appris (banc du 23/12).
+    if (out.pendingUrl && out.pendingUrl === asked) delete out.pendingUrl;
+    if (out.active === false) delete out.active;
     return out;
 }
 
@@ -5218,11 +5265,12 @@ async function mainDocumentLoader(target) {
  */
 async function settleNavigation(tabId, tab, { before = null, url = null, loader = null, loaderBefore = null, startedAt = null } = {}) {
     if (!tab?.pendingUrl && tab?.status !== "loading") return { data: tab };
-    const deadline = Date.now() + NAVIGATION_SETTLE_MS;
+    const started = Date.now();
+    const deadline = started + NAVIGATION_SETTLE_MS;
     let current = tab;
     while (Date.now() < deadline) {
         if (pendingDialogs.has(tabId)) return { data: { ...current, ...dialogInterruption(pendingDialogs.get(tabId)) } };
-        await sleepMs(100);
+        await sleepMs(pollMs(started));
         try { current = await chrome.tabs.get(tabId); } catch (error) {
             if (TAB_GONE.test(String(error?.message || ""))) return { error: tabGoneMessage(tabId) };
             break;
@@ -6182,7 +6230,8 @@ async function typeWithDebugger(target, locate, opts) {
     // 14/12 : 0,6 s par saisie). Touche par touche : l'attente fixe d'avant.
     const quick = !opts.perKey;
     const prep = await prepareAnywhere(target, locate, {
-        probe: ["keydown", "beforeinput", "input"], allowUnreachable: true, forEdit: true, timeoutMs: opts.timeoutMs, quickFocus: quick
+        // pointerdown : prouve, avec any et untouched, que le clic de focus n'est jamais arrivé (relance unique).
+        probe: ["pointerdown", "keydown", "beforeinput", "input"], allowUnreachable: true, forEdit: true, timeoutMs: opts.timeoutMs, quickFocus: quick
     });
     if (prep?.__dialog) return { data: { ...dialogInterruption(prep.__dialog), method: "cdp" } };
     if (!prep?.success) return { error: prepareError(prep, locate) };
@@ -6242,9 +6291,14 @@ async function typeWithDebugger(target, locate, opts) {
         if (opts.mode === "setter") return await setter("setter mode requested");
         if (state.kind === "picker") return await setter(`<input type=${state.type}>: picker field, value set as Playwright does`);
 
-        // 1. Focus : vrai clic au point vérifié, sinon DOM focus.
-        await ensureFocusEmulation(target);
+        // 1. Focus : vrai clic au point vérifié, sinon DOM focus. Première saisie d'un onglet, page principale : sans le
+        // délai fixe de l'émulation du focus, comme le premier clic (performMouseAction). Le focus obtenu par le clic
+        // prouve que la page reçoit les entrées ; sinon le délai est attendu, et le clic refait une fois seulement s'il
+        // est prouvé perdu. Le texte, lui, n'est jamais envoyé deux fois.
+        const first = quick && root.key === "top" && !prep.embeds && !focusEmulatedTabs.has(sessionKey(target));
+        await ensureFocusEmulation(target, first);
         let focus = state.focused ? "already" : null;
+        let settled = !first;
         if (!focus && prep.point) {
             const run = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
             if (run.dialog) return { data: { ...dialogInterruption(run.dialog), ...base, method: "cdp" } };
@@ -6257,6 +6311,19 @@ async function typeWithDebugger(target, locate, opts) {
                 state = await edit("state");
                 if (state.focused) focus = "click";
             }
+            if (!focus && first) {
+                await sleepMs(FOCUS_EMULATION_SETTLE_MS);
+                settled = true;
+                // Focus et preuve lus après l'attente : le clic traité pendant celle-ci par une page occupée n'est pas refait.
+                state = await edit("state");
+                const seen = state.focused ? null : await readMouseProbe(root, prep.probeId, false);
+                if (seen && seen.any === 0 && seen.untouched === true) {
+                    const again = await runMouseSequence(target, mouseClickSequence(prep.point.x, prep.point.y, "left", 1));
+                    if (again.dialog) return { data: { ...dialogInterruption(again.dialog), ...base, method: "cdp" } };
+                    state = await edit("state");
+                }
+                if (state.focused) focus = "click";
+            }
         }
         if (!focus) {
             state = await edit("focus");
@@ -6267,6 +6334,8 @@ async function typeWithDebugger(target, locate, opts) {
             if (opts.mode === "trusted") { await releaseMouseProbes(root, [prep.probeId]); return { error: `Trusted typing impossible: ${reason}` }; }
             return await setter(reason);
         }
+
+        if (!settled && focus !== "click") await sleepMs(FOCUS_EMULATION_SETTLE_MS);
 
         // 2. Remplacement : Ctrl+A réel puis contrôle de la sélection ; ajout : caret en fin de texte.
         let selection = null;
@@ -6333,12 +6402,18 @@ async function typeWithDebugger(target, locate, opts) {
         const data = {
             success: true, ...base, method: "cdp", typing: opts.perKey ? "keys" : "insertText", focus, selection,
             verified, value: shownValue(after.value, state.sensitive || after.sensitive), trusted_input: trustedInput,
-            trusted_events: probe ? [...new Set(probe.seen)] : null
+            trusted_events: probe ? [...new Set(probe.seen)].filter(type => type !== "pointerdown") : null
         };
         if (pressed.length) data.keys = pressed;
         if (!verified) {
             data.expected = shownValue(expected, state.sensitive || after.sensitive);
             data.warning = "Value read back differs from the expected value (input mask, filter or editor rewriting the text): check.";
+        } else if (trustedInput) {
+            // Saisie prouvée (valeur relue, événement de confiance) : sans ce qui n'apprend rien à l'agent, comme un clic.
+            delete data.trusted_events;
+            delete data.replace;
+            if (data.selection === null) delete data.selection;
+            if (!data.id) delete data.id;
         }
         return await finish(data);
     } catch (error) {
@@ -6442,11 +6517,11 @@ async function scrollPage(params = {}) {
     if (!res?.success) return { error: prepareError(res, locate) };
     // La page traite un défilement à l'image suivante (événement scroll, IntersectionObserver) : rendu avant la
     // réponse, sinon une liste virtualisée ou un fil infini lu juste après montrait l'état d'avant (banc du 13/12).
-    if (await waitInPage(tabId, { deadline: Date.now() + SCROLL_FIRST_FRAME_MS }, false) === "timeout") {
+    if (await waitNextFrame(tabId, SCROLL_FIRST_FRAME_MS) === "timeout") {
         // Pas d'image en 250 ms : Chrome a cessé de dessiner cet onglet de fond, et la page n'a pas encore vu son
         // défilement (banc du 18/12 : 1 liste virtualisée sur 10 lue une position en retard, jusqu'à l'échec). Un flux
         // d'images minuscule, comme pour une capture, relance le rendu le temps d'une image.
-        await withRenderingKept(target, () => waitInPage(tabId, { deadline: Date.now() + SCROLL_SETTLE_MAX_MS }, false));
+        await withRenderingKept(target, () => waitNextFrame(tabId, SCROLL_SETTLE_MAX_MS));
     }
     return { data: res };
 }
@@ -6502,60 +6577,449 @@ async function pageClip(target, rect) {
 }
 
 /**
- * Champs sensibles (mot de passe affiché par un bouton « afficher », carte, code) rendus en disques le temps d'une
- * capture ou d'un PDF : -webkit-text-security posé en style en ligne dans tous les cadres (composants et cadres
- * same-origin compris, cadres d'une autre origine par leur propre contexte), puis l'ancien style remis. État gardé
- * dans le monde isolé de l'extension : la page ne le voit pas. Renvoie le nombre de champs masqués (on) ou rendus.
+ * Dans la page. Zones { l, t, r, b } du contenu de l'<iframe> fe, dans le repère du document qui le contient. Un cadre
+ * transformé ou agrandi (lui ou un ancêtre) rend toute sa boîte : jamais une place calculée de travers.
  */
-function captureMaskScript(on) {
-    return `(() => {
-        const lk = ${SENSITIVE_FIELD_EXPR};
-        const saved = globalThis.__nexusCaptureMask || (globalThis.__nexusCaptureMask = []);
-        const P = "-webkit-text-security";
-        if (!${on ? "true" : "false"}) {
-            const n = saved.length;
-            for (const [el, value, priority] of saved.splice(0)) {
-                try { if (value) el.style.setProperty(P, value, priority); else el.style.removeProperty(P); } catch (_) { /* element gone or style locked: nothing left to restore */ }
-            }
-            return n;
+function liftBoxes(fe, boxes) {
+    if (!boxes.length) return [];
+    const win = fe.ownerDocument.defaultView;
+    const rect = fe.getBoundingClientRect();
+    for (let n = fe; n && n.nodeType === 1; n = n.assignedSlot || n.parentElement || (n.parentNode && n.parentNode.host) || null) {
+        const st = win.getComputedStyle(n);
+        if ([st.transform, st.rotate, st.scale, st.offsetPath].some(v => v && v !== "none" && !v.startsWith("matrix(1, 0, 0, 1, ")) || (st.zoom && Number(st.zoom) !== 1)) {
+            return [{ l: Math.floor(rect.left), t: Math.floor(rect.top), r: Math.ceil(rect.left + rect.width), b: Math.ceil(rect.top + rect.height) }];
         }
-        const seen = new Set(saved.map(s => s[0]));
-        const visit = (root) => {
-            if (!root || !root.querySelectorAll) return;
-            for (const el of root.querySelectorAll("*")) {
-                if (el.shadowRoot) visit(el.shadowRoot);
-                if (String(el.tagName).toUpperCase() === "IFRAME") {
-                    let doc = null;
-                    try { doc = el.contentDocument; } catch (_) { /* cross-origin frame: its document is not readable, skipped */ }
-                    visit(doc);
-                }
-                if (seen.has(el) || !el.style || String(el.type || "").toLowerCase() === "password") continue;
-                if (!lk.sensitiveField(el)) continue;
-                saved.push([el, el.style.getPropertyValue(P), el.style.getPropertyPriority(P)]);
-                seen.add(el);
-                el.style.setProperty(P, "disc", "important");
-            }
-        };
-        visit(document);
-        return saved.length;
-    })()`;
+    }
+    const style = win.getComputedStyle(fe);
+    const x = rect.left + (fe.clientLeft || 0) + (parseFloat(style.paddingLeft) || 0);
+    const y = rect.top + (fe.clientTop || 0) + (parseFloat(style.paddingTop) || 0);
+    return boxes.map(b => ({ l: Math.floor(b.l + x), t: Math.floor(b.t + y), r: Math.ceil(b.r + x), b: Math.ceil(b.b + y) }));
 }
 
-async function maskSensitiveFields(tabId, on) {
-    const code = captureMaskScript(on);
-    const top = await evaluateIsolated({ tabId, code });
-    if (on && typeof top?.data !== "number") {
+/**
+ * Dans la page (monde isolé). on : champs sensibles rendus en disques, et rend { boxes : zones où un numéro a pu être dessiné,
+ * fresh : champs remplis masqués pour la première fois } ; sinon l'ancien style est remis. Un cadre hors processus dessine de son côté : l'image peut montrer ce qu'il a dessiné
+ * avant. S'ajoutent donc les places qu'un champ rempli avait depuis la première capture (déplacé, vidé ou retiré ensuite),
+ * oubliées une fois quelques images dessinées ailleurs. unknown : l'utilisateur a vu ce cadre puis quitté l'onglet avant la
+ * première capture ; ce qu'il montrait alors est inconnu tant qu'il n'a pas redessiné.
+ */
+function maskPageFields(on, kit, lift) {
+    const saved = globalThis.__nexusCaptureMask || (globalThis.__nexusCaptureMask = []);
+    const P = "-webkit-text-security";
+    // Une page peut préparer une version à imprimer (beforeprint, matchMedia), carte comprise : masquée aussitôt, après ses écouteurs.
+    const print = globalThis.__nexusPrintMask || (globalThis.__nexusPrintMask = { wins: new Map(), again: null });
+    for (const [win, media] of print.wins) {
+        try {
+            win.removeEventListener("beforeprint", print.again);
+            media?.removeEventListener("change", print.again);
+        } catch (_) { /* frame gone: its listeners too */ }
+    }
+    print.wins.clear();
+    if (!on) {
+        const n = saved.length;
+        for (const [el, value, priority] of saved.splice(0)) {
+            try {
+                if (el.style.getPropertyValue(P) !== "disc") continue;  // changé par la page depuis : à elle
+                if (value) el.style.setProperty(P, value, priority); else el.style.removeProperty(P);
+            } catch (_) { /* element gone or style locked: nothing left to restore */ }
+        }
+        return n;
+    }
+    const seen = new Set(saved.map(s => s[0]));
+    let fields = 0;
+    let fresh = 0;
+    // Un pixel de marge ; un texte qui déborde de son élément compte aussi.
+    const boxOf = (el) => {
+        const rects = [el.getBoundingClientRect()];
+        if (!/^(INPUT|TEXTAREA|SELECT)$/i.test(el.tagName)) {
+            const range = el.ownerDocument.createRange();
+            range.selectNodeContents(el);
+            if (range.getBoundingClientRect) rects.push(range.getBoundingClientRect());
+        }
+        const shown = rects.filter(r => r && r.width > 0 && r.height > 0);
+        return shown.length ? [{
+            l: Math.floor(Math.min(...shown.map(r => r.left))) - 1, t: Math.floor(Math.min(...shown.map(r => r.top))) - 1,
+            r: Math.ceil(Math.max(...shown.map(r => r.left + r.width))) + 1, b: Math.ceil(Math.max(...shown.map(r => r.top + r.height))) + 1
+        }] : [];
+    };
+    const visit = (root, mask) => {
+        const boxes = [];
+        if (!root || !root.querySelectorAll) return boxes;
+        const win = mask && root.defaultView;
+        if (win && !print.wins.has(win)) {
+            const media = win.matchMedia?.("print");
+            print.wins.set(win, media);
+            win.addEventListener("beforeprint", print.again);
+            media?.addEventListener("change", print.again);
+        }
+        for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot) boxes.push(...visit(el.shadowRoot, mask));
+            if (String(el.tagName).toUpperCase() === "IFRAME") {
+                let doc = null;
+                try { doc = el.contentDocument; } catch (_) { /* cross-origin frame: its document is not readable, skipped */ }
+                boxes.push(...lift(el, visit(doc, mask)));
+            }
+            if (!el.style || String(el.type || "").toLowerCase() === "password" || !kit.sensitiveField(el)) continue;
+            fields++;
+            const filled = String((el.value ?? el.textContent) || "").length > 0;
+            if (mask && !seen.has(el)) {
+                saved.push([el, el.style.getPropertyValue(P), el.style.getPropertyPriority(P)]);
+                seen.add(el);
+                if (filled) fresh++;
+            }
+            if (mask) el.style.setProperty(P, "disc", "important");
+            if (filled) boxes.push(...boxOf(el));
+        }
+        return boxes;
+    };
+    print.again = () => { visit(document, true); };
+    const now = visit(document, true);
+    // Rien n'est retenu dans la page principale : la capture la redessine toujours.
+    if (globalThis.parent === globalThis.window) return { boxes: now, fresh };
+    if (globalThis.innerWidth === 0 || globalThis.innerHeight === 0) return { boxes: [], fresh };
+    let watch = globalThis.__nexusCardWatch;
+    if (!watch) {
+        if (!fields) return { boxes: now, fresh };
+        const drawn = (then) => {
+            let left = 5;
+            const next = () => { if (left--) requestAnimationFrame(next); else then(); };
+            next();
+        };
+        const places = [];
+        const note = (boxes) => {
+            const key = JSON.stringify(boxes);
+            if (places.length && places.at(-1).key === key) return;
+            const place = { key, boxes };
+            places.push(place);
+            if (places.length > 20) places.shift();
+            if (places.length > 1) drawn(() => places.splice(0, places.indexOf(place)));
+        };
+        watch = globalThis.__nexusCardWatch = { places, note, unknown: false };
+        const again = () => note(visit(document, false));
+        for (const type of ["input", "scroll", "visibilitychange"]) document.addEventListener(type, again, true);
+        // Annoncé après l'image où quelque chose a bougé : la place d'alors est notée avant la suivante.
+        if (typeof PerformanceObserver === "function") new PerformanceObserver(again).observe({ type: "layout-shift" });
+        if (document.visibilityState === "hidden" && performance.getEntriesByType("visibility-state").some(e => e.name === "visible")) {
+            watch.unknown = true;
+            drawn(() => { watch.unknown = false; });
+        }
+    }
+    watch.note(now);
+    return { boxes: [].concat(...watch.places.map(p => p.boxes)), fresh, unknown: watch.unknown };
+}
+
+/** maskPageFields pour une capture ou un PDF, dans un contexte racine ; état gardé dans le monde isolé : la page ne le voit pas. */
+function captureMaskScript(on) {
+    return `(${maskPageFields.toString()})(${on ? "true" : "false"}, ${on ? SENSITIVE_FIELD_EXPR : "null"}, ${liftBoxes.toString()})`;
+}
+
+/** Masque posé dans la page principale, cadres de même origine compris ; aucune image sans lui. Rend fresh (maskPageFields). */
+async function maskMainPage(tabId) {
+    const top = await evaluateIsolated({ tabId, code: captureMaskScript(true) });
+    if (!Array.isArray(top?.data?.boxes)) {
         // Boîte de dialogue ou script refusé : aucune image d'une page dont les champs n'ont pas pu être masqués.
         throw new Error("Screenshot refused: sensitive fields cannot be masked in the page " +
             "(dialog open? browser_handle_dialog)");
     }
-    let count = Number(top?.data) || 0;
-    for (const { value } of await crossOriginFrameEvaluations(tabId, code)) count += Number(value) || 0;
-    return count;
+    return top.data.fresh;
 }
 
-/** work() (capture, PDF) exécuté avec les champs sensibles masqués dans l'image, puis remis comme avant. */
-async function withSensitiveFieldsMasked(tabId, work) {
+// Délai laissé à un cadre occupé pour répondre ; au-delà, son contenu est inconnu. À la remise, rien n'attend sa réponse :
+// il s'en acquitte dès qu'il est libre, avant toute demande suivante.
+const FRAME_ANSWER_MAX_MS = 2000;
+const FRAME_RESTORE_WAIT_MS = 500;
+
+/**
+ * Script on ou off dans chaque cadre d'une autre origine, tous à la fois : [{ root, boxes, fresh, unknown }], boxes nul sans réponse
+ * sûre. Cadre dont l'arbre n'a pas été lu : jamais sûr, même s'il répond ensuite « aucun champ », car un cadre interne du
+ * même processus peut tenir une carte (24/12 : 73 images avec le numéro en clair, cadre bloqué 2,5 à 3,6 s).
+ * masked : cadres à qui le masque a été envoyé pendant cette capture. La remise va à chacun, même si l'arbre du cadre qui
+ * le tient n'est pas relu à temps ; sinon son champ restait en points dans la page.
+ */
+async function maskFrames(target, on, masked, ms = on ? FRAME_ANSWER_MAX_MS : FRAME_RESTORE_WAIT_MS) {
+    const code = captureMaskScript(on);
+    const roots = (await listFrameRoots(target, ms)).slice(1);
+    if (on) for (const root of roots) masked.set(root.key, root);
+    else {
+        const listed = new Set(roots.map(root => root.key));
+        roots.push(...[...masked.values()].filter(root => !listed.has(root.key)));
+    }
+    return await Promise.all(roots.map(async (root) => {
+        const answer = await answeredWithin(evaluateInFrame(root, code), ms);
+        const value = answer === NO_ANSWER || root.partial ? null : answer?.value;
+        const unknown = !!value?.unknown;
+        return { root, boxes: !unknown && Array.isArray(value?.boxes) ? value.boxes : null, fresh: value?.fresh, unknown };
+    }));
+}
+
+/**
+ * Dans la page, sur un <iframe> (this) que la page principale dessine elle-même. lift : zones de son contenu dans le repère
+ * du cadre racine de ce contexte (seen : seulement ce que l'<iframe> en montre). cover : ces zones découpées de l'<iframe> (clip-path), ou tout l'<iframe> retiré (opacité
+ * nulle, boxes nul). held : la garde est toujours en place. off : style d'avant remis (par une minuterie si la remise
+ * normale est bloquée). État gardé dans le monde isolé : la page ne le voit pas.
+ */
+function frameGuard(spec, lift) {
+    const owner = this;
+    const win = owner.ownerDocument.defaultView;
+    if (spec.phase === "lift") {
+        let boxes = spec.boxes;
+        for (let fe = owner, depth = 0; fe && depth < 32; depth++) {
+            boxes = lift(fe, boxes);
+            const r = fe.getBoundingClientRect();
+            if (spec.seen) {
+                boxes = boxes.map(b => ({ l: Math.max(b.l, r.left), t: Math.max(b.t, r.top), r: Math.min(b.r, r.left + r.width), b: Math.min(b.b, r.top + r.height) }))
+                    .filter(b => b.r > b.l && b.b > b.t);
+            }
+            try { fe = fe.ownerDocument.defaultView.frameElement; } catch (_) { fe = null; }
+        }
+        return { boxes };
+    }
+    const style = owner.style;
+    const inPlace = () => {
+        const guard = owner.__nexusGuard;
+        const computed = win.getComputedStyle(owner);
+        return !!guard && guard.props.every(([p, , , set]) => style.getPropertyValue(p) === set && style.getPropertyPriority(p) === "important")
+            && (guard.veiled ? computed.opacity === "0" : String(computed.clipPath).startsWith("path("));
+    };
+    if (spec.phase === "held") return { ok: inPlace() };
+    if (owner.__nexusGuard) owner.__nexusGuard.undo();
+    if (spec.phase === "off") return { ok: true };
+    const props = [["transition-property", "none"]];
+    if (!spec.boxes) props.push(["opacity", "0"]);
+    else {
+        const computed = win.getComputedStyle(owner);
+        if ((computed.clipPath && computed.clipPath !== "none") || (owner.currentCSSZoom || 1) !== 1) return { ok: false };
+        // Zones qui se recouvrent réunies : la règle evenodd remontrerait leur partie commune.
+        const holes = [];
+        for (let box of spec.boxes) {
+            for (let i = holes.length - 1; i >= 0; i--) {
+                const h = holes[i];
+                if (h.l >= box.r || h.r <= box.l || h.t >= box.b || h.b <= box.t) continue;
+                box = { l: Math.min(h.l, box.l), t: Math.min(h.t, box.t), r: Math.max(h.r, box.r), b: Math.max(h.b, box.b) };
+                holes.splice(i, 1);
+                i = holes.length;
+            }
+            holes.push(box);
+        }
+        const x = (owner.clientLeft || 0) + (parseFloat(computed.paddingLeft) || 0);
+        const y = (owner.clientTop || 0) + (parseFloat(computed.paddingTop) || 0);
+        const area = (l, t, r, b) => `M ${l} ${t} H ${r} V ${b} H ${l} Z`;
+        props.push(["clip-path", `path(evenodd, "${[area(-9999, -9999, 99999, 99999), ...holes.map(h => area(h.l + x, h.t + y, h.r + x, h.b + y))].join(" ")}")`]);
+    }
+    const hadStyle = owner.hasAttribute("style");
+    const guard = { veiled: !spec.boxes, props: props.map(([p]) => [p, style.getPropertyValue(p), style.getPropertyPriority(p), ""]), undo: null };
+    const timer = win.setTimeout(() => guard.undo(), 60000);
+    guard.undo = () => {
+        if (owner.__nexusGuard !== guard) return;
+        owner.__nexusGuard = null;
+        win.clearTimeout(timer);
+        for (const [p, value, priority, set] of guard.props.slice().reverse()) {
+            void win.getComputedStyle(owner).opacity;  // valeur d'avant appliquée avant de rendre la transition
+            if (style.getPropertyValue(p) !== set) continue;  // changée par la page depuis : à elle
+            if (value) style.setProperty(p, value, priority); else style.removeProperty(p);
+        }
+        if (!hadStyle && owner.getAttribute("style") === "") owner.removeAttribute("style");
+    };
+    owner.__nexusGuard = guard;
+    props.forEach(([p, value], i) => {
+        style.setProperty(p, value, "important");
+        guard.props[i][3] = style.getPropertyValue(p);
+    });
+    return { ok: inPlace() };
+}
+
+/** frameGuard sur l'<iframe> du cadre root ; faux si elle échoue ou ne répond pas. */
+async function guardCall(root, spec) {
+    const res = await answeredWithin(ownerCall(root, spec, `function (spec) { return (${frameGuard.toString()}).call(this, spec, ${liftBoxes.toString()}); }`), FRAME_ANSWER_MAX_MS);
+    if (res?.__dialog) throw new Error("Screenshot refused: dialog open (browser_handle_dialog).");
+    return res === NO_ANSWER ? null : res;
+}
+
+/**
+ * Un cadre hors processus dessine de son côté : la capture force une image neuve de la page, pas la sienne, et montrait
+ * encore un numéro de carte en clair, même après l'attente de trois images du cadre (24/12 : 14 captures sur 470). Rien
+ * ne dépend donc de lui : ses champs remplis sont découpés de l'<iframe> par la page principale, que la capture redessine
+ * toujours. Défilement, zoom et échelle suivent d'eux-mêmes : la découpe est dans le repère de l'<iframe>.
+ * Au moindre doute (cadre qui ne répond pas, champ qui bouge sans cesse, découpe refusée), l'<iframe> entier est retiré. read : réponses de maskFrames ; guards : clé -> { owner, boxes (nul : retiré), moved }. Rend vrai si une
+ * garde a été posée ou changée : l'image prise avant n'est alors pas sûre.
+ */
+async function guardFrames(target, read, guards) {
+    const wanted = new Map([...guards.values()].map(({ owner }) => [owner.key, { owner, boxes: [] }]));
+    for (const { root, boxes } of read) {
+        if (boxes && (!boxes.length || !root.sessionId)) continue;  // sans session à lui : dessiné par la page, masque compris
+        // <iframe> le plus proche qui soit dessiné par la page principale elle-même.
+        let owner = root;
+        let lifted = boxes;
+        while (owner.ownerTarget?.sessionId && owner.parent && owner.parent.key !== "top") {
+            try {
+                if (lifted) lifted = (await guardCall(owner, { phase: "lift", boxes: lifted }))?.boxes || null;
+            } catch (error) { swallowed("field place in a nested frame", error); lifted = null; }
+            owner = owner.parent;
+        }
+        const entry = wanted.get(owner.key) || { owner, boxes: [] };
+        wanted.set(owner.key, entry);
+        entry.boxes = entry.boxes && lifted && [...entry.boxes, ...lifted];
+    }
+    let changed = false;
+    for (const { owner, boxes } of wanted.values()) {
+        const before = guards.get(owner.key);
+        const inside = (b) => before.boxes.some(c => c.l <= b.l && c.t <= b.t && c.r >= b.r && c.b >= b.b);
+        let reason = "frame not reachable";
+        try {
+            if (before && (!before.boxes || boxes?.every(inside)) && (await guardCall(owner, { phase: "held" }))?.ok) continue;
+            // Champ qui a bougé pendant une image : ses deux places découpées, une fois ; ensuite, tout le cadre.
+            const moved = !!before;
+            const attempts = !boxes || (moved && (!before.boxes || before.moved)) ? [null] : [moved ? [...before.boxes, ...boxes] : boxes, null];
+            let done = false;
+            for (const cut of attempts) {
+                guards.set(owner.key, { owner, boxes: cut, moved });  // remis même si la réponse se perd
+                done = !!(await guardCall(owner, { phase: "cover", boxes: cut }))?.ok;
+                if (done) break;
+            }
+            changed = true;
+            if (done) continue;
+        } catch (error) { reason = error?.message || String(error); }
+        // Retiré par la page entre-temps : plus rien à cacher ; ce qui le remplace est lu à son tour.
+        if (!(await listFrameRoots(target, FRAME_ANSWER_MAX_MS)).some(r => r.frameId === owner.frameId)) { guards.delete(owner.key); continue; }
+        throw new Error(`Screenshot refused: a card, code or password field in ${owner.label} could be neither masked nor ` +
+            `left out of the image (${reason}): capture again.`);
+    }
+    return changed;
+}
+
+/**
+ * L'image montre-t-elle bien la découpe ? Chrome a rendu une fois sur 366 (24/12, dessin par la carte graphique) une image
+ * où seul le bord du trou était découpé. Un numéro ne peut pas se lire dans une zone sans aucun contour : c'est ce qui est
+ * vérifié dans l'image, à la place de chaque trou. Rend les gardes dont ce n'est pas prouvé (fond bariolé, <iframe>
+ * transformé, mise en page changée par la capture, image illisible).
+ */
+async function unprovenCuts(tabId, target, shot, guards) {
+    const cuts = [...guards.values()].filter(g => g.boxes);
+    if (!cuts.length) return [];
+    let bitmap = null;
+    try {
+        const params = captureParams.get(shot);
+        bitmap = await decodeImage(shot.data, SCREENSHOT_FORMATS[String(params.format || "png")]);
+        const view = (await evaluateIsolated({ tabId, code: "[window.innerWidth, window.innerWidth - (document.documentElement.clientWidth || window.innerWidth)]" })).data;
+        const area = params.clip || await pageClip(target, { x: 0, y: 0, width: view[0], height: 1 });
+        const scale = bitmap.width / area.width;
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(bitmap, 0, 0);
+        const smooth = (rect, dx) => {
+            // En retrait du bord : contour du trou, et bavures du JPEG.
+            const edgeX = Math.min(10, rect.width * scale / 3);
+            const edgeY = Math.min(10, rect.height * scale / 3);
+            const x = Math.max(0, Math.floor((rect.x + dx - area.x) * scale + edgeX));
+            const y = Math.max(0, Math.floor((rect.y - area.y) * scale + edgeY));
+            const w = Math.min(bitmap.width, Math.ceil((rect.x + dx - area.x + rect.width) * scale - edgeX)) - x;
+            const h = Math.min(bitmap.height, Math.ceil((rect.y - area.y + rect.height) * scale - edgeY)) - y;
+            if (w <= 0 || h <= 0) return true;  // hors de l'image
+            const data = ctx.getImageData(x, y, w, h).data;
+            for (let i = 0; i < data.length; i++) {
+                if ((i % (w * 4) >= 4 && Math.abs(data[i] - data[i - 4]) > 16) || (i >= w * 4 && Math.abs(data[i] - data[i - w * 4]) > 16)) return false;
+            }
+            return true;
+        };
+        const out = [];
+        for (const guard of cuts) {
+            const spots = (await guardCall(guard.owner, { phase: "lift", boxes: guard.boxes, seen: true }))?.boxes;
+            let proven = !!spots;
+            for (const b of spots || []) {
+                const rect = await pageClip(target, { x: b.l, y: b.t, width: b.r - b.l, height: b.b - b.t });
+                // La capture d'une page entière retire la barre de défilement : un contenu centré ou calé à droite se décale.
+                proven &&= [0, view[1] / 2, view[1]].some(dx => smooth(rect, dx));
+            }
+            if (!proven) out.push(guard);
+        }
+        return out;
+    } catch (error) {
+        swallowed("cut fields looked for in the image", error);
+        return cuts;
+    } finally {
+        if (typeof bitmap?.close === "function") bitmap.close();
+    }
+}
+
+// Images reprises au plus, si la page change sans cesse ses cadres ou défait la garde.
+const GUARD_ROUNDS_MAX = 5;
+// Aucune reprise ne commence si elle risque de finir plus tard : le moteur abandonne à 20 s, remise des cadres comprise.
+const GUARD_MAX_MS = 17000;
+
+// Une seule fois par cadre : l'utilisateur l'a vu, puis a quitté l'onglet avant la première capture (voir maskPageFields).
+const UNKNOWN_FRAME_MAX_MS = 1500;
+
+async function captureGuarded(tabId, target, work, until, guards, masked) {
+    let read = await maskFrames(target, true, masked);
+    // Un cadre d'un onglet de fond ne dessine que pendant une capture : des images jetées le font dessiner.
+    for (const last = Date.now() + UNKNOWN_FRAME_MAX_MS; read.some(r => r.unknown) && Date.now() < last; read = await maskFrames(target, true, masked)) {
+        await work();
+        await new Promise(resolve => { setTimeout(resolve, CAPTURE_NUDGE_MS); });
+    }
+    await guardFrames(target, read, guards);
+    for (let round = 0, before = Date.now(); round < GUARD_ROUNDS_MAX; round++) {
+        // Une reprise aussi longue que la précédente dépasserait l'échéance : refus clair plutôt qu'un délai du moteur.
+        const took = Date.now() - before;
+        before += took;
+        if (before + took > until) break;
+        // La page a pu ajouter un champ pendant la lecture des cadres.
+        await maskMainPage(tabId);
+        const result = await work();
+        // Relu après l'image : un champ apparu ou qui a bougé, un cadre ajouté ou une garde défaite la font reprendre. Un onglet
+        // de fond ne dessine que pour la capture : la page peut y ajouter une carte déjà remplie (requestAnimationFrame).
+        const added = await maskMainPage(tabId);
+        read = await maskFrames(target, true, masked);
+        if (await guardFrames(target, read, guards) || added || read.some(r => r.fresh && !r.root.sessionId)) continue;
+        const unproven = await unprovenCuts(tabId, target, result, guards);
+        for (const { owner } of unproven) {
+            guards.set(owner.key, { owner, boxes: null, moved: true });
+            if (!(await guardCall(owner, { phase: "cover", boxes: null }))?.ok) throw new Error(`Screenshot refused: ${owner.label} could not be left out of the image: capture again.`);
+        }
+        if (unproven.length) continue;
+        const labels = (veiled) => [...new Set([...guards.values()].filter(g => !g.boxes === veiled).map(g => g.owner.label))];
+        const [blankedFields, hiddenFrames] = [labels(false), labels(true)];
+        return { ...result, ...(blankedFields.length ? { blankedFields } : {}), ...(hiddenFrames.length ? { hiddenFrames } : {}) };
+    }
+    throw new Error("Screenshot refused: the page keeps changing its card, code or password fields or their frames, or answers too slowly: capture again.");
+}
+
+// Attente d'un cadre bloqué avant un PDF : le moteur abandonne à 20 s, impression comprise.
+const PDF_MASK_MAX_MS = 15000;
+
+/**
+ * Un PDF est refait depuis le document : chaque cadre y imprime son masque, s'il l'a posé avant. Un cadre bloqué est donc
+ * attendu (Chrome l'attendrait de toute façon pour imprimer) : l'impression demandée sans sa réponse passait devant le
+ * masque, et le numéro sortait en clair (24/12 : 12 PDF sur 25, cadre bloqué 4,5 s). Toujours sans réponse : aucun PDF.
+ * Tout est relu après l'impression, qui fait dessiner la page : une carte déjà remplie ajoutée alors sortait en clair.
+ */
+async function printGuarded(tabId, target, work, masked) {
+    const until = Date.now() + PDF_MASK_MAX_MS;
+    let result = null;
+    for (;;) {
+        // Un PDF long à imprimer est relu quand même.
+        const left = Math.max(until - Date.now(), result ? FRAME_ANSWER_MAX_MS : 0);
+        const read = left > 0 ? await answeredWithin(maskFrames(target, true, masked, left), left) : NO_ANSWER;
+        if (read === NO_ANSWER) {
+            throw new Error("PDF refused: a frame from another site did not answer, so its card, code or password fields could not be " +
+                "masked (busy page, or dialog open: browser_handle_dialog). Try again later.");
+        }
+        if (!read.every(r => r.boxes || r.unknown)) {
+            result = null;
+            await sleepMs(100);  // cadre remplacé ou parti pendant la lecture : relu
+            continue;
+        }
+        const added = await maskMainPage(tabId);
+        if (result && !added && !read.some(r => r.fresh)) return result;
+        if (result && Date.now() > until) throw new Error("PDF refused: the page keeps adding card, code or password fields: try again later.");
+        result = await work();
+    }
+}
+
+/**
+ * work() (capture, PDF) exécuté avec les champs sensibles masqués (mot de passe affiché par un bouton « afficher », carte,
+ * code), puis remis comme avant. image : work lit l'écran, voir guardFrames ; sinon un PDF, voir printGuarded.
+ */
+async function withSensitiveFieldsMasked(tabId, work, image = true) {
     // Une image à la fois par onglet : deux captures qui se chevauchaient partageaient le masquage, la première
     // finie remettait TOUS les champs en clair (et arrêtait le flux d'images) pendant que la seconde capturait.
     const previous = captureMaskQueues.get(tabId) || Promise.resolve();
@@ -6564,11 +7028,19 @@ async function withSensitiveFieldsMasked(tabId, work) {
     captureMaskQueues.set(tabId, tail);
     await previous;
     try {
-        await maskSensitiveFields(tabId, true);
+        const target = await ensureDebugger(tabId);
+        const guards = new Map();
+        const masked = new Map();
         try {
-            return await work();
+            await maskMainPage(tabId);
+            return image ? await captureGuarded(tabId, target, work, Date.now() + GUARD_MAX_MS, guards, masked)
+                : await printGuarded(tabId, target, work, masked);
         } finally {
-            await maskSensitiveFields(tabId, false).catch(() => {});
+            for (const { owner } of guards.values()) {
+                await guardCall(owner, { phase: "off" }).catch(error => swallowed("frame shown again after a capture", error));
+            }
+            await evaluateIsolated({ tabId, code: captureMaskScript(false) }).catch(error => swallowed("fields shown again after a capture", error));
+            await maskFrames(target, false, masked).catch(error => swallowed("fields shown again after a capture", error));
         }
     } finally {
         // previous est résolue : la promesse de tail est déjà créée, release est posé.
@@ -6590,7 +7062,8 @@ const CAPTURE_SETTLE_MS = 5000;
  * Renvoie { deadline, loading } : loading vrai si la page chargeait encore à l'échéance.
  */
 async function settleBeforeCapture(tabId) {
-    const deadline = Date.now() + CAPTURE_SETTLE_MS;
+    const started = Date.now();
+    const deadline = started + CAPTURE_SETTLE_MS;
     for (;;) {
         let loading;
         try {
@@ -6609,56 +7082,34 @@ async function settleBeforeCapture(tabId) {
         if (!loading) return { deadline, loading: false };
         // Boîte de dialogue ouverte : rien à attendre, la capture la signale (champs sensibles non masquables).
         if (pendingDialogs.has(tabId) || Date.now() >= deadline) return { deadline, loading: !pendingDialogs.has(tabId) };
-        await sleepMs(100);
+        await sleepMs(pollMs(started));
     }
 }
 
 /**
  * Dans la page (monde isolé) : promesse résolue une fois l'image suivante dessinée (deux requestAnimationFrame : la
- * première ouvre l'image, la seconde suit son rendu), ou à l'échéance. paint : attend d'abord la première peinture de
- * contenu (first-contentful-paint) si elle n'a pas encore eu lieu, et résout "painted" quand elle arrive.
+ * première ouvre l'image, la seconde suit son rendu), ou à l'échéance.
  */
-function nextFrameScript(ms, paint) {
+function nextFrameScript(ms) {
     return `new Promise((resolve) => {
-        let done = false, observer = null;
-        const finish = (value) => {
-            if (done) return;
-            done = true;
-            if (timer !== null) clearTimeout(timer);
-            try { if (observer) observer.disconnect(); } catch (_) { /* observer already disconnected */ }
-            resolve(value);
-        };
-        const timer = setTimeout(() => finish("timeout"), ${Math.max(0, Math.round(ms))});
-        const frame = (value) => {
-            if (typeof requestAnimationFrame !== "function") return finish(value);
-            requestAnimationFrame(() => requestAnimationFrame(() => finish(value)));
-        };
-        if (!${paint ? "true" : "false"}) return frame("frame");
-        const painted = (entries) => entries.some(e => e.name === "first-contentful-paint");
-        try {
-            if (painted(performance.getEntriesByType("paint"))) return finish("already");
-            observer = new PerformanceObserver((list) => { if (painted(list.getEntries())) frame("painted"); });
-            observer.observe({ type: "paint", buffered: true });
-        } catch (_) {
-            finish("unsupported");
-        }
+        const timer = setTimeout(() => resolve("timeout"), ${Math.max(0, Math.round(ms))});
+        const finish = () => { clearTimeout(timer); resolve("frame"); };
+        if (typeof requestAnimationFrame !== "function") return finish();
+        requestAnimationFrame(() => requestAnimationFrame(finish));
     })`;
 }
 
-// Une image se dessine en quelques dizaines de ms quand le rendu tourne : au-delà d'une seconde sans image (rendu
-// arrêté par Chrome), la capture part quand même, sans consommer toute l'échéance.
-const CAPTURE_FRAME_MAX_MS = 1000;
-
-async function waitInPage(tabId, settle, paint) {
-    const left = settle.deadline - Date.now();
-    const remaining = paint ? left : Math.min(left, CAPTURE_FRAME_MAX_MS);
-    if (remaining <= 0) return "timeout";
+async function waitNextFrame(tabId, ms) {
     try {
-        const res = await evaluateIsolated({ tabId, code: nextFrameScript(remaining, paint) });
+        const res = await evaluateIsolated({ tabId, code: nextFrameScript(ms) });
         return typeof res?.data === "string" ? res.data : "unknown";
     } catch (_) {
         return "unknown";
     }
+}
+
+function decodeImage(base64, mimeType) {
+    return createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: mimeType || "image/png" }));
 }
 
 /**
@@ -6668,8 +7119,7 @@ async function waitInPage(tabId, settle, paint) {
 async function isUniformImage(base64, mimeType) {
     if (typeof OffscreenCanvas === "undefined" || typeof createImageBitmap === "undefined" || !base64) return null;
     try {
-        const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType || "image/png" }));
+        const bitmap = await decodeImage(base64, mimeType);
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         const ctx = canvas.getContext("2d");
         ctx.drawImage(bitmap, 0, 0);
@@ -6694,33 +7144,142 @@ function captureReadiness(settle, shot) {
         out.blank = true;
         notes.push("The image is a single solid color: the page shows nothing yet or is blank (browser_wait_for the expected content, then capture again).");
     }
+    if (shot?.blankedFields) {
+        out.blanked_fields = shot.blankedFields;
+        notes.push("The filled card, code or password fields of the frames in blanked_fields are cut out of the image: blank there does not mean empty.");
+    }
+    if (shot?.hiddenFrames) {
+        out.hidden_frames = shot.hiddenFrames;
+        notes.push("The frames in hidden_frames may show a card, code or password whose place or cut is not certain (moving, transformed, too busy, drawn over...): they are left out of the image (a later capture may show them).");
+    }
     if (notes.length) out.note = notes.join(" ");
     return out;
 }
 
 /**
- * Page.captureScreenshot d'un onglet de fond, sans le mettre au premier plan. Onglet caché : après un défilement ou
- * un changement, Chrome ne dessine plus d'image et la capture attendait 12 à 20 s (mesuré le 18/10 : 11 gels sur 20).
- * Un flux d'images (Page.startScreencast, minuscule, jamais lu) tenu le temps de la capture garde le rendu actif.
- * settle (settleBeforeCapture) : capture prise après une image dessinée (le flux garde le rendu actif pendant
- * l'attente) ; une image d'une seule couleur prise avant la première peinture de contenu est reprise dès celle-ci,
- * dans l'échéance ; shot.blank dit une image restée d'une seule couleur.
+ * Page.captureScreenshot d'un onglet de fond, sans le mettre au premier plan. La capture force elle-même une image
+ * neuve de la page (un changement fait juste avant y est), mais Chrome ne la livre qu'au dessin suivant de sa propre
+ * fenêtre : fenêtre immobile, elle attendait 1 à 6 s, parfois 20 (mesuré les 18/10 et 23/12). Redemander le flux
+ * d'images minuscule de l'onglet provoque ce dessin ; il est redemandé tant que la capture n'est pas livrée (6 images
+ * d'écran environ : 50 ms à 120 Hz, 600 ms quand Chrome ne dessine plus qu'à 10 Hz, écran éteint). La page n'en voit
+ * rien : ni visibilité ni focus ne changent, ce que ferait Emulation.setFocusEmulationEnabled, sans gain mesuré.
+ * Page qui contient un cadre hors processus : la capture peut rester bloquée 17 à 30 s, quoi qu'on redemande (24/12 :
+ * jusqu'à une sur deux). Seule une capture d'une autre zone la débloque, à chaque fois : elle donne une surface neuve à la
+ * page. Celle-ci finie, l'image est reprise : prise pendant ce changement, elle montrait l'autre zone. Une capture lente
+ * n'est pas une capture bloquée : rien n'est débloqué tant que la page elle-même ne répond pas ; ensuite, la reprise et les
+ * captures suivantes de l'onglet attendent le double de la durée constatée, et l'image n'est plus jamais jetée quand
+ * l'échéance ne laisse pas ce temps. Une seule capture à la fois par onglet, pour la même raison.
+ */
+async function sendCapture(target, params) {
+    const key = captureTargetKey(target);
+    const turn = (captureTurns.get(key) || Promise.resolve()).then(async () => {
+        const until = Date.now() + CAPTURE_NUDGE_MAX_MS;
+        for (;;) {
+            const started = Date.now();
+            const shot = await deliverCapture(target, params, until, Math.max(CAPTURE_STUCK_MS, (captureDurations.get(key) || 0) * 2));
+            captureDurations.set(key, Date.now() - started);
+            if (shot.image) return shot.image;
+        }
+    });
+    const tail = turn.then(() => {}, () => {});
+    captureTurns.set(key, tail);
+    tail.then(() => { if (captureTurns.get(key) === tail) captureTurns.delete(key); });
+    return await turn;
+}
+const captureDurations = new Map();  // onglet (captureTargetKey) -> durée de sa dernière capture (ms)
+const captureTurns = new Map();  // onglet (captureTargetKey) -> fin de la dernière capture demandée
+
+/** Une capture menée à bien ; image nulle si elle a dû être débloquée au bout de stuck ms (à reprendre). */
+async function deliverCapture(target, params, until, stuck) {
+    let pending = 1;
+    const done = () => { pending--; };
+    const shot = chrome.debugger.sendCommand(target, "Page.captureScreenshot", params);
+    let settled = shot.then(done, done);
+    let unblocking = false;
+    let asked = false;
+    let answered = false;
+    if (await captureScreencasts.get(captureTargetKey(target))?.started) {
+        // Au-delà de l'échéance (page bloquée, boîte de dialogue), la capture est seulement attendue.
+        const started = Date.now();
+        const stuckAt = hasChildFrames(target.tabId) ? started + stuck : Infinity;
+        for (let delay = CAPTURE_NUDGE_MS; Date.now() < until; delay = Math.min(delay * 1.5, 100)) {
+            // Pas sleepMs : une capture est une lecture, permise pendant l'arrêt d'urgence.
+            await Promise.race([settled, new Promise(resolve => { setTimeout(resolve, delay); })]);
+            if (!pending) break;
+            if (!asked && Date.now() >= stuckAt) {
+                asked = true;
+                chrome.debugger.sendCommand(target, "Runtime.evaluate", { expression: "1", returnByValue: true })
+                    .then(() => { answered = true; }, error => swallowed("page asked during a slow capture", error));
+            }
+            // Reste-t-il le temps d'une reprise deux fois plus longue ?
+            if (answered && !unblocking && Date.now() + (Date.now() - started) * 2 <= until) {
+                unblocking = true;
+                const area = chrome.debugger.sendCommand(target, "Page.captureScreenshot", UNBLOCKING_CAPTURE)
+                    .catch(error => swallowed("capture asked to unblock another", error));
+                pending++;
+                settled = Promise.all([settled, area.then(done)]).then(() => {});
+            }
+            try {
+                await chrome.debugger.sendCommand(target, "Page.startScreencast", RENDERING_SCREENCAST);
+            } catch (error) {
+                swallowed("screencast asked again during a capture", error);
+                break;
+            }
+        }
+    }
+    const image = await shot;
+    await settled;
+    return { image: unblocking ? null : image };
+}
+const hasChildFrames = (tabId) => [...(childSessions.get(tabId)?.values() || [])].some(info => info.type === "iframe");
+const CAPTURE_NUDGE_MS = 16;
+// Une capture normale arrive en 0,6 s au plus, écran éteint.
+const CAPTURE_STUCK_MS = 1000;
+const UNBLOCKING_CAPTURE = { format: "jpeg", quality: 1, clip: { x: 0, y: 0, width: 16, height: 16, scale: 1 } };
+const CAPTURE_NUDGE_MAX_MS = 20000;
+
+// Contenu affiché par un script juste après le chargement : une image d'une seule couleur est reprise pendant ce temps
+// (Chrome peut retarder d'une seconde les minuteries d'un onglet de fond).
+const CAPTURE_BLANK_MAX_MS = 1500;
+
+/**
+ * Capture d'un onglet de fond, flux d'images tenu le temps de la capture. settle (settleBeforeCapture) : une image
+ * d'une seule couleur est reprise jusqu'à ce qu'elle montre quelque chose, pendant 1,5 s, ou jusqu'à l'échéance si la page
+ * n'a encore peint aucun contenu ; shot.blank dit une image restée d'une seule couleur.
  */
 async function captureScreenshot(target, params, settle = null) {
     await acquireScreencast(target);
     try {
-        if (!settle) return await chrome.debugger.sendCommand(target, "Page.captureScreenshot", params);
-        await waitInPage(target.tabId, settle, false);
-        let shot = await chrome.debugger.sendCommand(target, "Page.captureScreenshot", params);
+        let shot = await sendCapture(target, params);
+        captureParams.set(shot, params);
+        if (!settle) return shot;
         const mimeType = SCREENSHOT_FORMATS[String(params?.format || "png")];
+        const started = Date.now();
         let uniform = await isUniformImage(shot?.data, mimeType);
-        if (uniform && await waitInPage(target.tabId, settle, true) === "painted") {
-            shot = await chrome.debugger.sendCommand(target, "Page.captureScreenshot", params);
+        while (uniform) {
+            const left = Math.min(settle.deadline, started + CAPTURE_BLANK_MAX_MS) - Date.now();
+            if (left <= 0 && (Date.now() >= settle.deadline || await contentPainted(target.tabId))) break;
+            await new Promise(resolve => { setTimeout(resolve, pollMs(started, 250)); });
+            shot = await sendCapture(target, params);
             uniform = await isUniformImage(shot?.data, mimeType);
         }
-        return uniform ? { ...shot, blank: true } : shot;
+        if (uniform) shot = { ...shot, blank: true };
+        captureParams.set(shot, params);
+        return shot;
     } finally {
         await releaseScreencast(target);
+    }
+}
+
+const captureParams = new WeakMap();  // image rendue par captureScreenshot -> paramètres de sa capture
+
+/** La page a déjà peint un contenu (texte, image) ; vrai aussi quand elle ne le dit pas. */
+async function contentPainted(tabId) {
+    try {
+        const res = await evaluateIsolated({ tabId, code: `performance.getEntriesByType("paint").some(e => e.name === "first-contentful-paint")` });
+        return res?.data !== false;
+    } catch (_) {
+        return true;
     }
 }
 
@@ -6929,7 +7488,7 @@ async function printToPdf(params = {}) {
         scale: params.scale !== undefined ? Number(params.scale) : 1.0,
         paperWidth: params.paperWidth !== undefined ? Number(params.paperWidth) : 8.27,
         paperHeight: params.paperHeight !== undefined ? Number(params.paperHeight) : 11.69
-    }));
+    }), false);
 
     return { data: { pdfBase64: pdfData.data, mimeType: "application/pdf" } };
 }
@@ -7069,8 +7628,14 @@ async function sendCdpCommand(params) {
     }
     if (method.startsWith("Input.")) assertNotStopped();
     // Image brute (capture, PDF) : champs sensibles masqués comme dans browser_screenshot et browser_pdf.
-    const send = () => chrome.debugger.sendCommand(target, method, commandParams);
-    const result = CDP_IMAGE_METHODS.has(method) ? await withSensitiveFieldsMasked(tabId, send) : await send();
+    const send = () => method === "Page.captureScreenshot" ? captureScreenshot(target, commandParams)
+        : chrome.debugger.sendCommand(target, method, commandParams);
+    const result = CDP_IMAGE_METHODS.has(method)
+        ? await withSensitiveFieldsMasked(tabId, send, method === "Page.captureScreenshot") : await send();
+    if (method === "Page.captureScreenshot" && (result?.blankedFields || result?.hiddenFrames)) {
+        const { blankedFields, hiddenFrames, ...raw } = result;
+        return { data: { ...raw, ...captureReadiness(null, { blankedFields, hiddenFrames }) } };
+    }
     return { data: result };
 }
 
@@ -7969,7 +8534,7 @@ async function waitForDownload(params = {}, client = null) {
             return { error: `Download interrupted (${chosen.error || "unknown reason"}): ${maskUrl(chosen.finalUrl || chosen.url || "")}` };
         }
         if (Date.now() - start >= timeoutMs) break;
-        await sleepMs(200);
+        await sleepMs(pollMs(start, 200));
     }
     if (chosen) {
         const danger = chosen.danger && !["safe", "accepted"].includes(chosen.danger)
@@ -8157,12 +8722,13 @@ async function findElements(params = {}) {
     return {
         data: {
             count: found.total,
-            hidden: found.hidden,
+            ...(found.hidden ? { hidden: found.hidden } : {}),
             unique: found.total === 1,
             strict_ok: found.total === 1 || (nth !== undefined && nth !== null && found.total > 0),
             engine: found.engine,
-            frames: found.roots.map(r => ({ frame: r.label, crossOrigin: r.key !== "top", outOfProcess: !!r.oopif })),
-            crossOriginFrames: crossOriginSupport.get(tabId) === undefined ? null : crossOriginSupport.get(tabId),
+            // Une page sans autre cadre n'a rien à en dire ; crossOriginFrames : seulement quand Chrome en refuse le suivi.
+            ...(found.roots.length > 1 ? { frames: found.roots.map(r => ({ frame: r.label, crossOrigin: r.key !== "top", outOfProcess: !!r.oopif })) } : {}),
+            ...(typeof crossOriginSupport.get(tabId) === "string" ? { crossOriginFrames: crossOriginSupport.get(tabId) } : {}),
             candidates: candidates.slice(0, limit),
             ...(found.total === 0 ? { nearest: found.nearest, message: notFoundError(locator, found.hidden, found.nearest) } : {})
         }
@@ -8189,7 +8755,7 @@ async function waitForLoad(params = {}) {
             const destination = tab?.pendingUrl || tab?.url;
             if (isChromeProtectedPage(destination)) return { error: chromeProtectedMessage(destination) };
             if (tab?.pendingUrl || tab?.status === "loading") {
-                await sleepMs(100);
+                await sleepMs(pollMs(startTime));
                 continue;
             }
             const stateRes = await evaluateIsolated({
@@ -8210,7 +8776,7 @@ async function waitForLoad(params = {}) {
             // Onglet fermé pendant l'attente : dit tout de suite, jamais rendu comme un délai dépassé « réussi ».
             if (TAB_GONE.test(String(e?.message || ""))) return { error: tabGoneMessage(tabId) };
         }
-        await sleepMs(100);
+        await sleepMs(pollMs(startTime));
     }
 
     return { data: { readyState: "timeout", waitedMs: timeoutMs } };
@@ -8700,22 +9266,28 @@ async function crossOriginFrameEvaluations(tabId, codeFor, onResult) {
     for (const root of roots) {
         const code = typeof codeFor === "function" ? codeFor(root) : codeFor;
         if (!code) continue;
-        for (let attempt = 0; attempt < 2; attempt++) {
-            try {
-                const contextId = await rootContextId(root, attempt > 0);
-                const res = await sendCommandWatchingDialogs(root.target, "Runtime.evaluate", {
-                    expression: code, contextId, returnByValue: true, awaitPromise: true
-                });
-                if (res?.__dialog || res?.exceptionDetails) break;
-                out.push({ root, value: res?.result?.value });
-                if (onResult) await onResult(root, res?.result?.value);
-                break;
-            } catch (error) {
-                if (attempt > 0 || !isContextLost(error)) break;
-            }
-        }
+        const answer = await evaluateInFrame(root, code);
+        if (!answer) continue;
+        out.push(answer);
+        if (onResult) await onResult(root, answer.value);
     }
     return out;
+}
+
+/** Script évalué dans le monde isolé d'un cadre (repris une fois si le cadre a navigué) ; null s'il n'a pas répondu. */
+async function evaluateInFrame(root, code) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const contextId = await rootContextId(root, attempt > 0);
+            const res = await sendCommandWatchingDialogs(root.target, "Runtime.evaluate", {
+                expression: code, contextId, returnByValue: true, awaitPromise: true
+            });
+            return res?.__dialog || res?.exceptionDetails ? null : { root, value: res?.result?.value };
+        } catch (error) {
+            if (!isContextLost(error)) return null;
+        }
+    }
+    return null;
 }
 
 /**

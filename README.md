@@ -74,14 +74,15 @@ bridge shared by several agents.
 
 ## 📊 Benchmark
 
-54 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
+55 hard agent tasks on local pages (covered buttons, shadow DOM, cross-origin frames, dialogs, popups, uploads,
 downloads, virtualized lists, infinite feeds, comboboxes, drag and drop, network bodies, exports, changes a page has not
 saved yet...), each judged by the page itself, in each tool's own browser and with the user's tab kept in front of the
 same browser, every browser on an invisible desktop ([method and per-task results](benchmarks/README.md)):
 
 | Tool | Run | Real effect | False success | Median time (own / shared) | Median response tokens | User's tab hidden |
 |---|---|---:|---:|---:|---:|---:|
-| **NexusBrowser 2.44.0** | 2026-12-21, 3 rounds | **306/324** | 18 | 260 / 249 ms | 204 | **0/159** |
+| **NexusBrowser 2.47.0** | 2026-12-24, 1 round | **106/110** | 4 | 263 / 230 ms (screen off) | 149 | **0/54** |
+| NexusBrowser 2.44.0 | 2026-12-21, 3 rounds | 306/324 | 18 | 260 / 249 ms | 204 | 0/159 |
 | NexusBrowser 2.43.2 | 2026-12-18, 1 round | 100/106 | 6 | 354 / 358 ms | 204 | 0/52 |
 | Playwright MCP 1.67.0-alpha | 2026-12-18, 1 round | 94/105 | 5 | 591 / 593 ms | 474 | 2/51 |
 | Chrome DevTools MCP 1.17.0 | 2026-12-18, 1 round | 92/105 | 7 | 513 / 455 ms | 189 | 2/51 |
@@ -89,9 +90,11 @@ same browser, every browser on an invisible desktop ([method and per-task result
 | Playwriter 0.16.0 | 2026-12-18, 1 round | 86/106 | 8 | 2326 / 1815 ms | **21** | 2/52 |
 | browser-use 1.0.12 | 2026-12-18, 1 round | 82/106 | 20 | 318 / 339 ms | 57 | 2/52 |
 
-NexusBrowser has the most tasks done and never hid the user's tab. Its only misses are three tasks where the page holds a
-change without sending it or saying so: every tool loses them. agent-browser is faster and answers shorter. Claude in
-Chrome cannot be scripted, and Stagehand needs a language model inside the tool: not measured.
+NexusBrowser has the most tasks done and never hid the user's tab. Its only misses are tasks where the page holds a
+change without sending it or saying so: every tool loses them. agent-browser's median is lower and it answers shorter. With the
+PC's screen off, an element screenshot takes 0.33 s (Playwright MCP 0.17 s: its own browser starts with options a user's
+Chrome does not have); when Chrome draws in software at its own pace, 0.12 s (Playwright MCP 0.17 s). A lit screen was not measured.
+Claude in Chrome cannot be scripted, and Stagehand needs a language model inside the tool: not measured.
 
 ## 🚀 Quick start
 
@@ -411,7 +414,7 @@ its model provider under its own privacy policy.
 - **What it reads**: in the tabs the agent opened (or a tab of yours you explicitly let it adopt): page text and
   accessibility tree, screenshots, console logs, network requests (headers and secret fields masked), cookies when
   `browser_get_cookies` is called. Password, code and card values are masked in reads and drawn as dots in
-  screenshots and PDFs (every frame, cross-origin ones included); console logs are masked like network bodies;
+  screenshots and PDFs (every frame, cross-origin ones included, whose filled fields are cut out of screenshots); console logs are masked like network bodies;
   `browser_eval` and `Runtime.evaluate` through `browser_cdp_send` do have full access to the page.
 - **Network**: pages are loaded by your own Chrome with your own sessions, as if you browsed them. Exports (Google
   Docs, Sheets, Slides, YouTube transcripts) are fetched from those sites in your session.

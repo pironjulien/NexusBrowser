@@ -226,6 +226,7 @@ internal static class Bench
         {
             ["run"] = DateTime.UtcNow.ToString("O"),
             ["machine"] = new JsonObject { ["os"] = Environment.OSVersion.VersionString, ["processors"] = Environment.ProcessorCount, ["cpuCap"] = "50 %" },
+            ["chromeArgs"] = Environment.GetEnvironmentVariable("NEXUS_BENCH_CHROME_ARGS") ?? "",
             ["chrome"] = Worker.ChromiumRevision,
             ["versions"] = versions.DeepClone(),
             ["trials"] = JsonSerializer.SerializeToNode(results, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),

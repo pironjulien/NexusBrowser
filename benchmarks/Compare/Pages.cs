@@ -489,6 +489,15 @@ internal static class Pages
 
         ["screenshot"] = Page("Chart", """<h1>Sales</h1><div role="img" aria-label="Sales chart" id="chart" style="width:320px;height:200px;background:linear-gradient(90deg,#4a8 40%,#c63 40%)"></div>"""),
 
+        ["screenshot-changed"] = Page("Chart", """
+            <h1>Sales</h1><button id="b">Show 2026</button>
+            <div role="img" aria-label="Sales chart" id="chart" style="width:320px;height:200px;background:linear-gradient(90deg,#c63 60%,#4a8 60%)"></div>
+            <script>
+            const b = document.getElementById('b'); track(b, 'show');
+            b.addEventListener('click', () => { document.getElementById('chart').style.background = 'linear-gradient(90deg,#1450c8 60%,#4a8 60%)'; });
+            </script>
+            """),
+
         ["delayed-enable"] = Page("Report", """
             <h1>Report</h1><button id="g" disabled>Generate</button>
             <script>const g = document.getElementById('g'); track(g, 'generate'); setTimeout(() => g.disabled = false, 1200);</script>

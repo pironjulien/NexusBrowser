@@ -28,6 +28,7 @@ internal static class Report
         var md = new StringBuilder();
         md.AppendLine("# NexusBrowserCompare summary").AppendLine();
         md.AppendLine($"Run {doc["run"]}, {doc["machine"]?["os"]}, {doc["machine"]?["processors"]} processors capped at {doc["machine"]?["cpuCap"]}, Chrome for Testing ({doc["chrome"]}), every browser on an invisible desktop.");
+        if (doc["chromeArgs"]?.ToString() is { Length: > 0 } chromeArgs) md.AppendLine($"Chrome flags added for every tool: `{chromeArgs}`.");
         foreach (var (name, version) in doc["versions"]!.AsObject()) md.AppendLine($"- {name}: {version}");
         md.AppendLine();
         var tools = trials.Select(t => t["tool"]!.ToString()).Distinct().ToList();

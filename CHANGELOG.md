@@ -5,6 +5,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.47.0] - 2026-12-24
+
+### Added
+- The comparative bench has a 55th task: change a chart, then save its screenshot at once; the saved image is read, and
+  must show the new chart.
+
+### Changed
+- Screenshots of a background tab (element, view, region, full page, map with marks) are much faster: in the bench,
+  2.1 s to 0.33 s with the PC's screen off, and 1.4 s to 0.12 s when Chrome draws in software (a lit screen was not
+  measured). Chrome hands a background tab's image over only when its own window is drawn again: the extension now causes
+  that drawing until the image comes, instead of first waiting for a frame that never came. The page still sees nothing:
+  neither its visibility nor its focus changes.
+- The first text typed in a tab and the first hover no longer wait a fixed 150 ms, in the main page: the click that gives
+  the focus proves that the page receives input. A focus click proven lost is sent once more; the text is never sent
+  twice there. In a frame from another site nothing changes: the click and the text are redone only while nothing arrived.
+- A single-color screenshot is taken again until the page shows something, for 1.5 s (5 s if it has painted nothing yet),
+  instead of once: content a script shows just after the load is in the image.
+- `browser_wait_load`, `browser_navigate` and `browser_wait_download` look again after 20 ms, then less and less often,
+  instead of every 100 or 200 ms.
+- Shorter answers, 204 to about 150 tokens per task in the bench. `browser_new_tab` and `browser_navigate` no longer give
+  `windowId`, `index` or `active: false` (`browser_list_tabs` still does), nor `browser_new_tab` the address just asked
+  for; `browser_find` gives `frames` only when the page has several, `hidden` only when a match was left out and
+  `crossOriginFrames` only when Chrome refuses to follow them; a typed text read back as expected no longer lists its events.
+- The bench records whether the PC's screen was on and the Chrome flags added, since both change its times.
+
+### Fixed
+- A screenshot could show in clear a card or code number typed in a frame from another site, when that frame was busy: it
+  draws on its own, and the image was taken before it had drawn the mask (every version so far; in the bench, 53 images out
+  of 54 with 2.46.6 on a frame busy 120 ms at a time). The image no longer depends on when that frame draws: the page itself
+  cuts its filled card, code and shown-password fields out of the image, at their exact place, and nothing else. The answer
+  names these frames in `blanked_fields`: blank there does not mean empty. The cut is then checked in the image itself. A
+  field that moved, was emptied or removed since the first capture is cut out at its former place too. A frame where this
+  is not certain (rotated or scaled, no answer in time, even about the frames it holds, a field that keeps moving, a cut not
+  found in the image, or a frame the person saw before the first capture and that has drawn nothing since) is left out of
+  the image and named in `hidden_frames`; failing that, no image is given. This holds for every kind of screenshot,
+  `browser_vision_inspect` and `Page.captureScreenshot` through `browser_cdp_send`.
+  What was counted, on local test pages: 1,205 captures, the number of a card field in clear in none. 1,084 are images
+  (923 with software drawing, 161 with the graphics card and the screen off): 995 of pages with a card number, 145 of
+  them without a frame that did not answer in time or kept changing, and 89 of pages without one, for speed. 121 are
+  PDFs: 112 show dots, 7 do not contain the field, 2 are controls whose number sits in an ordinary field and shows, as
+  it should. On the same pages, 2.46.7 showed the number in 48 images out of 48: 18 with a card in a frame inside a
+  blocked frame, 30 with a card added while the image was taken.
+  With software drawing, a frame busy 120 ms at a time takes 0.16 to 0.24 s. An image of one frame alone is slower when
+  that frame is blocked for 2.5 s at a time and holds another: 5.8 s instead of 3.2 s.
+  Known limits: a card field already gone from a frame at its first capture leaves no trace, and may still show if the frame
+  has drawn nothing since; a filled card field that a page adds for the image and removes at once, before the check that
+  follows, is not seen (as before).
+- A PDF (`browser_pdf`, or `Page.printToPDF` through `browser_cdp_send`) is never printed before every frame from another
+  site has confirmed its mask, even one replaced meanwhile. A stuck frame is waited for up to 15 s; still no answer, the PDF is refused.
+- An already filled card, code or shown-password field that the page or a frame added while the image was taken or the PDF
+  printed was in clear (a background tab often draws only then). What a page adds for printing is now masked at once; for the
+  rest, the fields are read again afterwards, and the image or the PDF is made again. A page that keeps adding such
+  fields, or answers too slowly, gets a clear refusal, normally before the 20 s limit (a page that is also still loading
+  can go past it: the call then times out, without an image).
+- A screenshot of a page holding a frame from another site could stay blocked in Chrome for 17 to 30 s, then fail
+  ("Detached while handling command"). It is now unblocked after 1 s and taken again. A capture that is only slow is not
+  taken for a blocked one: nothing is unblocked while the page itself does not answer, nor on a page without such a frame.
+- Styles changed for the time of a capture are put back only where the page has not changed them meanwhile, and in every
+  frame that was masked, even one held by a frame still busy just after the capture.
+- A first click that seemed lost was sent again on a proof read before the 150 ms wait: a busy page that handled it during
+  that wait got two clicks. The proof is now read after the wait.
+- When an emergency stop or an error interrupted such a second click, an invisible layer the gesture had passed through
+  stayed open to clicks until a later gesture; it is now put back at once.
+
 ## [2.46.7] - 2026-12-24
 
 ### Changed
@@ -2967,7 +3031,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...HEAD
+[2.47.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.7...v2.47.0
 [2.46.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.6...v2.46.7
 [2.46.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.5...v2.46.6
 [2.46.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.46.4...v2.46.5

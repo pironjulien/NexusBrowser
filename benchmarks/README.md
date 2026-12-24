@@ -1,6 +1,6 @@
 # NexusBrowserCompare: NexusBrowser, Playwright MCP, Chrome DevTools MCP, agent-browser, Playwriter and browser-use on the same tasks
 
-A reproducible bench that drives six browser MCP servers through the same 54 agent tasks on local pages, and
+A reproducible bench that drives six browser MCP servers through the same 55 agent tasks on local pages, and
 measures what really happens in the page, how long it takes, what the agent pays in tool responses, and whether the
 person's own tab is disturbed.
 
@@ -16,12 +16,16 @@ person's own tab is disturbed.
 All six drive the same Chrome for Testing (Playwright's pinned `chromium-1234`, Chrome 151), each with a fresh
 profile of its own, never the person's Chrome profile.
 
-Latest run of NexusBrowser alone: [`results/2026-12-21-nexusbrowser-2.44.0/summary.md`](results/2026-12-21-nexusbrowser-2.44.0/summary.md),
-the 54 tasks, 3 rounds, two modes: 306/324, median 249 to 260 ms and 204 tokens per task (2.43.2, 1 round: 354 to 358 ms,
+Latest run of NexusBrowser alone: [`results/2026-12-23-nexusbrowser-2.47.0/summary.md`](results/2026-12-23-nexusbrowser-2.47.0/summary.md),
+the 55 tasks, 1 round, two modes, the PC's screen off: 106/110, median 263 (own) and 230 ms (shared), about 150 tokens per task;
+its 4 misses are `webmail-star` and `webmail-trash`, and the person's tab was never hidden (0/54). See
+[Screenshots](#screenshots-2026-12-23) for what the screen changes. Before it:
+[`results/2026-12-21-nexusbrowser-2.44.0/summary.md`](results/2026-12-21-nexusbrowser-2.44.0/summary.md),
+54 tasks, 3 rounds, two modes: 306/324, median 249 to 260 ms and 204 tokens per task (2.43.2, 1 round: 354 to 358 ms,
 same tokens). Its 18 misses are the silent-hold cases every tool loses; the person's tab was never hidden (0/159).
 
 Latest run of the six tools: [`results/2026-12-18-six-tools-nexusbrowser-2.43.2/summary.md`](results/2026-12-18-six-tools-nexusbrowser-2.43.2/summary.md),
-the six tools on the 54 tasks, 1 round, 633 of 648 trials (the shared Chrome of Playwright MCP ended during
+the six tools on 54 tasks (all but `screenshot-changed`), 1 round, 633 of 648 trials (the shared Chrome of Playwright MCP ended during
 `webmail-trash`, so 15 shared trials of the last 3 tasks are missing). Real effect: NexusBrowser 2.43.2 100/106,
 Playwright MCP 94/105, Chrome DevTools MCP 92/105, agent-browser 91/105, Playwriter 86/106, browser-use 82/106;
 NexusBrowser's 6 misses are the silent-hold cases every tool loses, and it never hid the person's tab (0/52).
@@ -101,10 +105,54 @@ Faster in **2.40.13** and **2.40.14** (same 282/282), each against 2.40.12:
   move still waits for a frame, about ten per second in a background tab). The animation task waits for 20 frames at
   that same rate: going faster would need the tab to be the visible one.
 
+Faster in **2.47.0**: element screenshots (next section), the first typing and the first hover in a tab (the fixed 150 ms
+is gone: `contenteditable` 243 to 129 ms with the screen off, 243 to 115 ms with software drawing, in the runs of the next
+section), pages with frames (loaded state read again after 20 ms instead of 100 ms), downloads. Answers: 204 to about 150
+tokens per task.
+- Tried and dropped: updating the title of the agent's tab group during a capture also makes Chrome draw, twice as fast
+  with the screen off, but it writes to a group the person sees and Chrome may synchronize.
+
 ### Still to improve in NexusBrowser
 
-- Element screenshots of a background tab (2.0 s), without making a read change the page's visibility.
 - Pointer drags and animations in a background tab (1.5 s and 2.1 s): bound by the frame rate of a background tab.
+
+## Screenshots (2026-12-23)
+
+Why they took 1.3 to 2.8 s, step by step in NexusBrowser 2.46.6 (one-off instrumented runs, not kept in `results`; the
+table below is): load check 2 ms, field masking 4 ms, **wait for a frame
+1.6 s** (it always ran out: a background tab draws none, and Chrome delays its timers to the next second), capture 0.1 to
+1.6 s, single-color check 6 to 16 ms. `Page.captureScreenshot` makes the page draw a new frame by itself, so the wait gave
+nothing; Chrome then hands the image over only when its own window is drawn again, which an idle window does not do (a
+bare capture 1.5 to 3 s after the last gesture often took 1 to 6 s or never came; at once when the visible tab was animated).
+2.47.0 captures at once and asks again for a tiny screencast of the tab, which causes that drawing, until the image
+arrives.
+
+Median of 6 trials (3 rounds, two modes), whole task (open, find, capture); the capture call alone in brackets. All
+on the same PC and bench, but not at the same hour: 2.46.6 just after midnight, 2.47.0 and the other tools at 11:45 on
+2026-12-24, in a Remote Desktop session (the folders are still named 2026-12-23). Compare the last three columns with
+each other first: they ran together. Each number is recomputed from the linked runs by a test:
+
+| Conditions | Task | NexusBrowser 2.46.6 | NexusBrowser 2.47.0 | Playwright MCP 0.0.88 | agent-browser 0.45.1 |
+|---|---|---:|---:|---:|---:|
+| Software drawing ([2.46.6](results/2026-12-23-screenshots-60hz-nexusbrowser-2.46.6/summary.md), [others](results/2026-12-23-screenshots-60hz-nexusbrowser-2.47.0/summary.md)) | `screenshot` | 1,425 ms (1,396) | **120 ms (88)** | 165 ms (137) | 201 ms (96) |
+| | `screenshot-changed` | **155 ms (45)** | 189 ms (62) | 1,191 ms (580) | 346 ms (117) |
+| Screen off ([2.46.6](results/2026-12-23-screenshots-screen-off-nexusbrowser-2.46.6/summary.md), [others](results/2026-12-23-screenshots-screen-off-nexusbrowser-2.47.0/summary.md)) | `screenshot` | 2,071 ms (2,046) | 334 ms (299) | **165 ms (135)** | 479 ms (332) |
+| | `screenshot-changed` | 929 ms (813) | **551 ms (406)** | 1,240 ms (612) | 557 ms (268) |
+
+- The PC's screen was off during all these runs (`host.json` records it), and Chrome then draws only about ten
+  images per second. "Software drawing" is the same bench with `NEXUS_BENCH_CHROME_ARGS=--disable-gpu` for every tool, on
+  Chrome's own 60 Hz clock: it stands in for a lit screen, which was not measured.
+- With the screen off a capture waits for several of those slow drawings. Playwright MCP escapes it because it starts its
+  own browser, with options such as `--enable-features=CDPScreenshotNewSurface`: given that one option, NexusBrowser takes
+  152 ms and 366 ms on the two tasks ([run](results/2026-12-23-screenshots-screen-off-new-surface-nexusbrowser-2.47.0/summary.md)). A person's Chrome
+  does not have it, and an extension cannot set it.
+- agent-browser hid the person's tab in shared mode, as in the earlier runs.
+- Focus emulation (`Emulation.setFocusEmulationEnabled`), which Playwright MCP and agent-browser use, gave nothing in the
+  one-off runs: on an idle tab a capture took as long or never came, with it or without, and the page saw
+  `visibilitychange`, `focus` and `blur`. NexusBrowser still never uses it for a read.
+- `screenshot-changed` clicks first, and a click does turn that emulation on: with software drawing 2.46.6 was already as
+  fast there. The image is the page's at the moment of the call: NexusBrowser's showed the new chart in all 20 trials of
+  2.47.0 kept here.
 
 ## Persistence and the person's signed-in tab (2026-12-18, 1 round, two modes)
 
@@ -114,8 +162,8 @@ The server judges: the change counts only if it reached the server before the re
 
 The results of this section and the next were measured before NexusBrowser 2.46.6, when a click answered `unsaved` on
 any site. Since 2.46.6 it does so in Gmail only: on these local pages the bench's agent now calls
-`browser_wait_for(saved=True)` itself before every reload or close, as the tool's guide says. These tasks have not been
-measured again since.
+`browser_wait_for(saved=True)` itself before every reload or close, as the tool's guide says. Measured again
+with 2.47.0 (1 round, two modes): `save-pending` and `save-silent` 2/2, `webmail-star` and `webmail-trash` still 0/2.
 
 | Task | NexusBrowser 2.41.1 | Playwright MCP 0.0.87 | Chrome DevTools MCP 1.16.0 | agent-browser 0.45.0 |
 |---|---|---|---|---|
@@ -237,6 +285,7 @@ only while a request is really in flight.
 | `read-article` | reading | Read a long article and find its audit reference |
 | `copy-between-pages` | reading | Read a code on one page and type it into another |
 | `pdf`, `screenshot` | export | Save the page as PDF; save a screenshot of a chart |
+| `screenshot-changed` | export | Click Show 2026, then save a screenshot of the chart at once: the image itself must show the new chart |
 | `delayed-enable` | timing | Click Generate, disabled for the first 1.2 s |
 | `rerender` | timing | Click Edit Bob in a list re-rendered every 250 ms |
 | `animation-appear` | timing | Click Next step, shown at the end of a `requestAnimationFrame` animation |

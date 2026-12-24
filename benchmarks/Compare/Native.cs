@@ -58,6 +58,27 @@ internal static partial class Native
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimit info, int size);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+
+    delegate uint PowerCallback(IntPtr context, uint type, IntPtr setting);
+    [StructLayout(LayoutKind.Sequential)]
+    struct PowerSubscription { public PowerCallback callback; public IntPtr context; }
+    [DllImport("powrprof.dll")] static extern uint PowerSettingRegisterNotification(in Guid setting, uint flags, in PowerSubscription recipient, out IntPtr handle);
+    [DllImport("powrprof.dll")] static extern uint PowerSettingUnregisterNotification(IntPtr handle);
+    static readonly Guid ConsoleDisplayState = new("6fe69556-704a-47a0-8f24-c28d936fda47");
+
+    /// <summary>The PC's screen now (on, off, dimmed), as Windows tells a new subscriber: Chrome draws a background tab far
+    /// less often once it is off, and a screenshot waits for that drawing.</summary>
+    public static string ScreenState()
+    {
+        int state = -1;
+        using var told = new ManualResetEventSlim();
+        var subscription = new PowerSubscription { callback = (_, _, setting) => { state = Marshal.ReadInt32(setting, 20); told.Set(); return 0; } };
+        if (PowerSettingRegisterNotification(ConsoleDisplayState, 2, subscription, out var handle) != 0) return "unknown";
+        told.Wait(1000);
+        _ = PowerSettingUnregisterNotification(handle);
+        GC.KeepAlive(subscription.callback);
+        return state switch { 0 => "off", 1 => "on", 2 => "dimmed", _ => "unknown" };
+    }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
 

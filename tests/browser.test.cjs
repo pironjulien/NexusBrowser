@@ -1244,45 +1244,45 @@ test('capture : page encore en chargement à l\'échéance -> image rendue avec 
     assert.equal(h.calls.filter(c => c.method === 'Page.captureScreenshot').length, 1);
 });
 
-test('capture d\'une seule couleur avant la première peinture : reprise dès la peinture, sans pause fixe', async () => {
-    let shots = 0;
-    let fcp = false;
-    const page = {
-        document: {readyState: 'complete', querySelectorAll: () => []},
-        window: {devicePixelRatio: 1},
-        setTimeout, clearTimeout,
-        requestAnimationFrame: (fn) => setImmediate(fn),
-        performance: {getEntriesByType: () => fcp ? [{name: 'first-contentful-paint'}] : []},
-        PerformanceObserver: class {
-            constructor(cb) { this.cb = cb; }
-            observe() { setImmediate(() => { fcp = true; this.cb({getEntries: () => [{name: 'first-contentful-paint'}]}); }); }
-            disconnect() {}
-        }
-    };
-    const h = harness(page, {
-        globals: imageDecoder(),
-        debuggerSendCommand: async (target, method) => {
-            if (method === 'Page.captureScreenshot') return {data: btoa(++shots === 1 ? 'white' : 'content')};
-        }
+// 24/12 : contenu affiché 50 à 400 ms après la fin du chargement, 20 captures sur 20 vides (rendu logiciel). La page peut
+// avoir déjà peint autre chose (painted) ou rien encore ; alors elle est attendue jusqu'à l'échéance de 5 s.
+for (const [painted, lateMs] of [[true, 300], [true, 1100], [false, 300], [false, 3000]]) {
+    test(`capture d'une seule couleur, contenu ${lateMs} ms après (${painted ? 'page déjà peinte' : 'rien de peint'}) : reprise, flux actif`, async () => {
+        let at = null;
+        const page = {
+            document: {readyState: 'complete', querySelectorAll: () => []},
+            window: {devicePixelRatio: 1},
+            performance: {getEntriesByType: () => painted ? [{name: 'first-contentful-paint'}] : []}
+        };
+        const h = harness(page, {
+            virtualTime: true,
+            globals: imageDecoder(),
+            debuggerSendCommand: async (target, method) => {
+                if (method !== 'Page.captureScreenshot') return undefined;
+                const now = h.evalInContext('Date.now()');
+                at ??= now;
+                return {data: btoa(now - at < lateMs ? 'white' : 'content')};
+            }
+        });
+        const res = await h.run('screenshot', {tabId: 1});
+        assert.equal(atob(res.data.dataUrl.split(',')[1]), 'content');
+        assert.equal(res.data.blank, undefined);
+        assert.ok(h.evalInContext('Date.now()') - at < lateMs + 300, `${h.evalInContext('Date.now()') - at} ms`);
+        assert.equal(h.calls.filter(c => c.method === 'Page.stopScreencast').length, 1);
+        assert.ok(h.calls.findLastIndex(c => c.method === 'Page.captureScreenshot') < h.calls.findIndex(c => c.method === 'Page.stopScreencast'));
     });
-    const started = Date.now();
-    const res = await h.run('screenshot', {tabId: 1});
-    assert.equal(shots, 2);
-    assert.equal(atob(res.data.dataUrl.split(',')[1]), 'content');
-    assert.equal(res.data.blank, undefined);
-    assert.ok(Date.now() - started < 2000);
-});
+}
 
-test('page réellement vide (peinture déjà faite, image d\'une seule couleur) : blank=true avec consigne, une seule capture', async () => {
+test('page réellement vide (peinture déjà faite, image d\'une seule couleur) : blank=true avec consigne, après 1,5 s de reprises', async () => {
     const page = {
         document: {readyState: 'complete', querySelectorAll: () => []},
         window: {devicePixelRatio: 1, location: {href: 'https://x.invalid/'}},
         setTimeout, clearTimeout,
         requestAnimationFrame: (fn) => setImmediate(fn),
-        performance: {getEntriesByType: () => [{name: 'first-contentful-paint'}]},
-        PerformanceObserver: class { observe() {} disconnect() {} }
+        performance: {getEntriesByType: () => [{name: 'first-contentful-paint'}]}
     };
     const h = harness(page, {
+        virtualTime: true,
         globals: imageDecoder(),
         debuggerSendCommand: async (target, method) => {
             if (method === 'Page.captureScreenshot') return {data: btoa('white')};
@@ -1290,10 +1290,14 @@ test('page réellement vide (peinture déjà faite, image d\'une seule couleur) 
     });
     for (const action of ['screenshot', 'vision_inspect']) {
         h.calls.length = 0;
+        const start = h.evalInContext('Date.now()');
         const res = await h.run(action, {tabId: 1});
         assert.equal(res.data.blank, true, action);
         assert.match(res.data.note, /single solid color/);
-        assert.equal(h.calls.filter(c => c.method === 'Page.captureScreenshot').length, 1);
+        const ms = h.evalInContext('Date.now()') - start;
+        assert.ok(ms >= 1500 && ms < 2000, `${ms} ms`);
+        const shots = h.calls.filter(c => c.method === 'Page.captureScreenshot').length;
+        assert.ok(shots > 1 && shots < 25, String(shots));
     }
 });
 
@@ -2168,6 +2172,7 @@ function richDom(build, {frameOrigin = null} = {}) {
             get rangeCount() { return doc.__selection ? 1 : 0; }
         })
     };
+    listenable(win);
     doc.defaultView = win;
     doc.createRange = () => ({el: null, collapsed: false, selectNodeContents(el) { this.el = el; }, collapse() { this.collapsed = true; }});
     const FOCUSABLE = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'IFRAME']);
@@ -2884,8 +2889,8 @@ test("field_state et select_option : aucune représentation de la valeur d'un ch
 // -----------------------------------------------------------------------------
 // 3. Iframes d'une autre origine : sessions enfants (OOPIF) et mondes isolés (même processus)
 // -----------------------------------------------------------------------------
-function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocument = false, onCommand = null} = {}) {
-    const frame = richDom((h) => [h('button', {id: 'act'}, 'Action cadre'), h('label', {for: 'f'}, 'Saisie cadre'), h('input', {id: 'f'})]);
+function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocument = false, onCommand = null, frameFields = () => [], chrome = {}} = {}) {
+    const frame = richDom((h) => [h('button', {id: 'act'}, 'Action cadre'), h('label', {for: 'f'}, 'Saisie cadre'), h('input', {id: 'f'}), ...frameFields(h)]);
     const top = richDom((h) => [h('button', {id: 'top-btn'}, 'Action cadre'), h('iframe', {id: 'frame'})]);
     const iframe = top.byId('frame');
     // Le <iframe> occupe une zone de 400 x 300 en (100, 200), bordure 2/3 px ; son document est inaccessible au script.
@@ -2909,9 +2914,11 @@ function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocume
         : {frame: {id: 'MAIN', url: 'http://127.0.0.1:1/', securityOrigin: 'http://127.0.0.1:1', loaderId: 'L1'},
             childFrames: [{frame: {id: 'F1', parentId: 'MAIN', url: 'http://127.0.0.1:2/frame', securityOrigin: 'http://127.0.0.1:2', loaderId: 'L2'}}]};
     const h = harness(top.page, {
+        ...chrome,
         debuggerSendCommand: (target, method, params) => {
             calls.push({session: target.sessionId || null, method, params});
-            if (onCommand) onCommand(target, method, params);
+            const answer = onCommand && onCommand(target, method, params);
+            if (answer !== null && typeof answer === 'object') return answer;
             if (method === 'Page.getFrameTree') {
                 if (target.sessionId === SESSION) return {frameTree: {frame: {id: 'F1', url: 'http://localhost:2/frame', securityOrigin: 'http://localhost:2', loaderId: 'L3'}}};
                 return {frameTree};
@@ -2921,7 +2928,7 @@ function crossOriginHarness({oopif = false, coverFrame = false, sameOriginDocume
             if (method === 'Page.createIsolatedWorld') { assert.equal(params.frameId, 'MAIN'); return undefined; }
             if (method === 'Runtime.evaluate' && params.contextId === 77) {
                 const value = vm.runInNewContext(params.expression, frame.page);
-                return {result: {value}};
+                return typeof value?.then === 'function' ? value.then(v => ({result: {value: v}})) : {result: {value}};
             }
             if (method === 'DOM.getFrameOwner') {
                 assert.equal(target.sessionId, undefined);  // le <iframe> propriétaire est dans la page principale
@@ -6829,9 +6836,15 @@ test('2.40.11 new_tab : réponse réduite à ce qu\'un agent utilise (id, adress
         windows: { getLastFocused: async () => ({ id: 5, type: 'normal' }), getAll: async () => [{ id: 5, type: 'normal' }] }
     });
     const res = await h.run('create_tab', { url: 'https://example.com/a', group: false });
-    assert.deepEqual(Object.keys(res.data).sort(), ['active', 'groupId', 'id', 'index', 'owner', 'pendingUrl', 'status', 'windowId']);
+    // 2.47.0 : ni l'adresse qu'il vient de demander, ni l'arrière-plan, ni la place dans la fenêtre.
+    assert.deepEqual(Object.keys(res.data).sort(), ['groupId', 'id', 'owner', 'status']);
     assert.equal(res.data.id, 77);
-    assert.equal(res.data.pendingUrl, 'https://example.com/a');
+    // Une autre adresse que celle demandée est dite.
+    assert.equal((await h.run('create_tab', { url: 'https://example.com', group: false })).data.pendingUrl, undefined);
+    const moved = harness({}, { tabs: { create: async () => ({ id: 78, pendingUrl: 'https://example.com/other', active: true, status: 'loading' }) } });
+    const other = await moved.run('create_tab', { url: 'https://example.com/a', group: false });
+    assert.equal(other.data.pendingUrl, 'https://example.com/other');
+    assert.equal(other.data.active, true);
 });
 
 test('2.40.11 lien target=_blank dans un onglet de fond : Ctrl+clic (nouvel onglet en arrière-plan), clic normal si l\'onglet est devant', async () => {
@@ -7091,7 +7104,7 @@ test('navigation : réponse réduite aux champs utiles de l\'onglet', async () =
         width: 2048, height: 983, favIconUrl: 'https://example.com/favicon.ico'})}});
     const res = await h.run('navigate', {tabId: 1, url: 'https://example.com/page'});
     assert.equal(res.error, undefined);
-    assert.deepEqual(Object.keys(res.data).sort(), ['active', 'groupId', 'id', 'index', 'status', 'title', 'url', 'windowId']);
+    assert.deepEqual(Object.keys(res.data).sort(), ['groupId', 'id', 'status', 'title', 'url']);
 });
 
 // 2.41.0 a changé background.js sans relever extension/manifest.json : Chrome gardait l'extension 2.40.16, sans le
@@ -7551,6 +7564,827 @@ test('2.44.0 premier clic sur un élément redessiné sous la souris : reçu par
     assert.equal(clicks, 1);
     assert.equal(h.mouse().filter(e => e.type === 'mousePressed').length, 1);
     assert.equal(res.data.trusted_click, false);
+});
+
+// -----------------------------------------------------------------------------
+// 2.47.0
+// -----------------------------------------------------------------------------
+test('2.47.0 capture : le flux est redemandé tant que Chrome ne livre pas l\'image, sans attente fixe d\'une image avant', async () => {
+    // Chrome ne livre la capture d'un onglet de fond qu'au dessin suivant de sa fenêtre, que provoque une demande de flux.
+    let deliver = null, streams = 0;
+    const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.startScreencast' && ++streams === 4 && deliver) deliver({data: btoa('fresh')});
+        if (method === 'Page.captureScreenshot') return new Promise(resolve => { deliver = resolve; });
+    }});
+    const start = h.evalInContext('Date.now()');
+    const res = await h.run('screenshot', {tabId: 1});
+    assert.equal(atob(res.data.dataUrl.split(',')[1]), 'fresh');
+    assert.ok(h.evalInContext('Date.now()') - start < 200, `${h.evalInContext('Date.now()') - start} ms`);
+    const methods = h.calls.map(c => c.method);
+    assert.equal(methods.filter(m => m === 'Page.captureScreenshot').length, 1);
+    assert.equal(methods.filter(m => m === 'Page.stopScreencast').length, 1);
+    assert.ok(methods.lastIndexOf('Page.startScreencast') < methods.indexOf('Page.stopScreencast'));
+    // Une lecture ne change jamais ce que la page croit de sa visibilité ou de son focus.
+    assert.equal(methods.some(m => /setFocusEmulationEnabled|setWebLifecycleState|bringToFront/.test(m)), false);
+    assert.equal(h.calls.some(c => c.method === 'Runtime.evaluate' && /new Promise/.test(c.params.expression)), false);
+    // Le contrat lu par les IA ne promet plus l'attente d'une image.
+    const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '../native/tools.json'), 'utf8')).find(tool => tool.name === 'browser_screenshot').description;
+    assert.doesNotMatch(contract, /drawn frame/);
+    // Lecture permise pendant l'arrêt d'urgence, même quand Chrome tarde à livrer l'image.
+    await h.run('emergency_stop', {hold_s: 60});
+    streams = 0;
+    assert.equal(atob((await h.run('screenshot', {tabId: 1})).data.dataUrl.split(',')[1]), 'fresh');
+});
+
+test('2.47.0 capture jamais livrée : les demandes de flux s\'arrêtent à l\'échéance, l\'onglet perdu rend son erreur', async () => {
+    let fail = null;
+    const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.captureScreenshot') return new Promise((resolve, reject) => { fail ??= reject; });
+    }});
+    const pending = h.ctx.captureScreenshot({tabId: 1}, {format: 'png'});
+    const start = h.evalInContext('Date.now()');
+    for (let i = 0; i < 5000 && h.evalInContext('Date.now()') - start < 20000; i++) await new Promise(setImmediate);
+    for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    const asked = h.calls.filter(c => c.method === 'Page.startScreencast').length;
+    assert.ok(asked > 100 && asked < 260, String(asked));
+    for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+    assert.equal(h.calls.filter(c => c.method === 'Page.startScreencast').length, asked);
+    fail(new Error('Detached while handling command.'));
+    await assert.rejects(pending, /Detached/);
+    assert.equal(h.calls.at(-1).method, 'Page.stopScreencast');
+});
+
+test('2.47.0 capture : contenu changé juste avant, jamais une image d\'avant', async () => {
+    // L'image rendue est celle de la page au moment de la capture ; aucune image du flux n'est reprise.
+    let content = 'before';
+    const h = harness({}, {debuggerSendCommand: async (target, method) => {
+        if (method === 'Page.startScreencast') h.emit(1, 'Page.screencastFrame', {sessionId: 1, data: btoa('stale')});
+        if (method === 'Page.captureScreenshot') return {data: btoa(content)};
+    }});
+    const read = async () => atob((await h.run('screenshot', {tabId: 1})).data.dataUrl.split(',')[1]);
+    assert.equal(await read(), 'before');
+    content = 'after';
+    assert.equal(await read(), 'after');
+    content = 'again';
+    assert.equal(await read(), 'again');
+});
+
+// Cadre hors processus tenant une carte : il dessine de son côté, quand `draws` le permet, et l'image montre ce qu'il a
+// dessiné en dernier (ici d'abord le numéro en clair), sauf ce que l'<iframe> découpe ou cache. seen : 'clear', 'cut'
+// (numéro entièrement découpé), 'disc' ou 'hidden' pour chaque capture. onShot(n) : avant la capture numéro n.
+// Image décodée : contours partout, sauf dans la zone découpée d'une capture 'cut'.
+function shotDecoder(regions = []) {
+    return {
+        Blob,
+        createImageBitmap: async (blob) => ({width: 1280, height: 4000, kind: await blob.text()}),
+        OffscreenCanvas: class {
+            getContext() {
+                let bitmap = null;
+                return {
+                    drawImage(b) { bitmap = b; },
+                    getImageData: (x, y, w, h) => {
+                        const data = new Uint8ClampedArray(w * h * 4).fill(255);
+                        if (w < 1000) regions.push([x, y, w, h]);
+                        if (bitmap.kind !== 'cut' || w >= 1000) for (let i = 0; i < data.length; i += 8) data[i] = 0;
+                        return {data};
+                    }
+                };
+            }
+        }
+    };
+}
+const plainStyle = () => {
+    const props = {};
+    return {getPropertyValue: (p) => (props[p] ? props[p][0] : ''), getPropertyPriority: (p) => (props[p] ? props[p][1] : ''),
+        setProperty(p, v, prio = '') { props[p] = [v, prio]; }, removeProperty(p) { delete props[p]; }};
+};
+const holesOf = (clip) => [...String(clip).matchAll(/M (-?[\d.]+) (-?[\d.]+) H (-?[\d.]+) V (-?[\d.]+)/g)].slice(1).map(m => m.slice(1).map(Number));
+const box = (left, top, width = 200, height = 20) => ({x: left, y: top, left, top, width, height});
+
+// glitch(n) : dans l'image n, le trou n'est découpé qu'à son bord.
+function cardFrame({value = '4970101234567890', draws = false, viewed = false, onCommand = null, onShot = null, glitch = () => false, globals = shotDecoder()} = {}) {
+    const seen = [];
+    const waiting = [];
+    const cards = [];
+    let make = null;
+    const paint = () => cards.filter(card => card.value).map(card => ({...card.rect, disc: card.style.getPropertyValue('-webkit-text-security') === 'disc'}));
+    const addCard = (id, rect) => { const card = make('input', {id, name: 'cardNumber', value}); card.style = plainStyle(); cards.push(card); card.rect = rect; return card; };
+    const s = crossOriginHarness({oopif: true, chrome: {virtualTime: true, globals}, frameFields: (h) => { make = h; return [addCard('card', box(10, 20))]; },
+        onCommand: (target, method, params) => {
+            const own = onCommand && onCommand(target, method, params);
+            if (own) return own;
+            if (method === 'Page.getLayoutMetrics') return {cssContentSize: {width: 1280, height: 4000}};
+            if (method === 'Page.captureScreenshot') {
+                if (onShot) onShot(seen.length + 1);
+                const holes = holesOf(s.iframe.style.getPropertyValue('clip-path'));
+                // Bordure de l'<iframe> du harnais : 2 px et 3 px.
+                const cut = (t) => holes.some(([l, top, r, b]) => l <= t.left + 2 && top <= t.top + 3 && r >= t.left + t.width + 2 && b >= t.top + t.height + 3);
+                const image = s.iframe.style.getPropertyValue('opacity') === '0' ? 'hidden' : surface.every(cut) ? 'cut' : surface.every(t => cut(t) || t.disc) ? 'disc' : 'clear';
+                seen.push(image);
+                if (image === 'cut' && glitch(seen.length)) return {data: btoa('clear')};
+                if (draws) { surface = paint(); for (const fn of waiting.splice(0)) fn(); }
+                return {data: btoa(image)};
+            }
+            if (method === 'Page.printToPDF') { seen.push(s.frame.byId('card').style.getPropertyValue('-webkit-text-security')); return {data: 'AAAA'}; }
+            return undefined;
+        }});
+    s.frame.byId('card').rect = box(10, 20);
+    let surface = paint();
+    s.iframe.style = plainStyle();
+    s.iframe.rect = box(100, 200, 400, 300);
+    const computed = s.top.win.getComputedStyle;
+    s.top.win.getComputedStyle = (el) => ({...computed(el), opacity: el.style?.getPropertyValue('opacity') || '1', clipPath: el.style?.getPropertyValue('clip-path') || 'none'});
+    s.top.win.location = {href: 'http://127.0.0.1:1/'};
+    s.top.win.setTimeout = () => 1;
+    s.top.win.clearTimeout = () => {};
+    Object.assign(s.frame.page, {parent: {}, requestAnimationFrame: (fn) => { waiting.push(fn); },
+        performance: {getEntriesByType: (type) => (type === 'visibility-state' ? [{name: 'hidden'}, ...(viewed ? [{name: 'visible'}, {name: 'hidden'}] : [])] : [])}});
+    s.frame.doc.visibilityState = 'hidden';
+    return {...s, seen, cards, addCard: (id, rect) => s.frame.byId('card').parentNode.append(addCard(id, rect)),
+        fire: (type) => { for (const fn of s.frame.doc.__listeners[type] || []) fn({type}); }};
+}
+const untouched = (s, label) => {
+    for (const p of ['opacity', 'clip-path', 'transition-property']) assert.equal(s.iframe.style.getPropertyValue(p), '', `${label} ${p}`);
+    for (const card of s.cards) assert.equal(card.style.getPropertyValue('-webkit-text-security'), '', label);
+};
+
+test('2.47.0 capture : carte dans un cadre hors processus qui ne redessine jamais, champ découpé de l\'image, sans attente', async () => {
+    for (const [action, params] of [['screenshot', {}], ['screenshot', {fullPage: true}], ['screenshot', {region: {x: 0, y: 0, width: 400, height: 300}}],
+        ['screenshot', {selector: '#frame'}], ['vision_inspect', {}], ['cdp_send', {method: 'Page.captureScreenshot', commandParams: {}}]]) {
+        const regions = [];
+        const s = cardFrame({globals: shotDecoder(regions), onShot: () => { clip = s.iframe.style.getPropertyValue('clip-path'); }});
+        let clip = '';
+        await s.attach();
+        const start = s.h.evalInContext('Date.now()');
+        const res = await s.h.run(action, {tabId: 1, ...params});
+        const label = `${action} ${JSON.stringify(params)}`;
+        assert.equal(res.error, undefined, `${label} ${res.error}`);
+        assert.deepEqual(s.seen, ['cut'], label);
+        // Champ (10, 20, 200 x 20), un pixel de marge, dans le repère de l'<iframe> (bordure 2 et 3 px) : rien d'autre.
+        assert.deepEqual(holesOf(clip), [[11, 22, 213, 44]], label);
+        assert.equal(res.data.blanked_fields.length, 1, label);
+        assert.match(res.data.note, /does not mean empty/);
+        // Trou retrouvé dans l'image, en retrait de son bord : <iframe> en (100, 200), donc (111, 222, 202 x 22) dans la vue.
+        if (!params.selector && !params.region) assert.deepEqual(regions, [[121, 229, 182, 8]], label);
+        assert.equal(res.data.hidden_frames, undefined, label);
+        assert.equal(res.data.blankedFields, undefined, label);
+        assert.ok(s.h.evalInContext('Date.now()') - start < 100, label);
+        untouched(s, label);
+        // Rien ne change pour la page : ni visibilité, ni focus.
+        assert.equal(s.calls.some(c => /setFocusEmulationEnabled|setWebLifecycleState|bringToFront/.test(c.method)), false);
+    }
+});
+
+test('2.47.0 capture : champ déplacé, vidé ou retiré depuis la dernière image du cadre, son ancienne place découpée aussi', async () => {
+    for (const [label, change] of [
+        ['moved', (s) => { s.cards[0].rect = box(10, 60); }],
+        ['emptied', (s) => { s.cards[0].value = ''; }],
+        ['removed', (s) => { const list = s.cards[0].parentNode.childNodes; list.splice(list.indexOf(s.cards[0]), 1); }]
+    ]) {
+        const s = cardFrame();
+        await s.attach();
+        await s.h.run('screenshot', {tabId: 1});
+        change(s);
+        const res = await s.h.run('screenshot', {tabId: 1});
+        assert.deepEqual(s.seen, ['cut', 'cut'], label);
+        assert.equal(res.data.blanked_fields.length, 1, label);
+    }
+    // Place prise entre deux captures (défilement, saisie, mise en page), dessinée puis quittée.
+    const s = cardFrame({draws: true});
+    await s.attach();
+    await s.h.run('screenshot', {tabId: 1});
+    for (const top of [90, 150]) { s.cards[0].rect = box(10, top); s.fire('scroll'); }
+    let holes = [];
+    const read = s.iframe.style.setProperty;
+    s.iframe.style.setProperty = (p, v, prio) => { if (p === 'clip-path') holes = holesOf(v); read(p, v, prio); };
+    await s.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(holes.map(h => h[1]), [22, 92, 152]);
+    // Oubliées une fois le cadre redessiné.
+    for (let i = 0; i < 6; i++) await s.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(holes.map(h => h[1]), [152]);
+});
+
+test('2.47.0 capture : cadre vu puis quitté avant la première capture, dessiné de nouveau avant de se fier à la place du champ', async () => {
+    const s = cardFrame({draws: true, viewed: true});
+    await s.attach();
+    const res = await s.h.run('screenshot', {tabId: 1});
+    assert.equal(atob(res.data.dataUrl.split(',')[1]), 'cut', String(s.seen));
+    assert.equal(s.seen.length, 6);
+    await s.h.run('screenshot', {tabId: 1});
+    assert.equal(s.seen.length, 7);
+    // Il ne dessine pas : retiré de l'image et nommé.
+    const still = cardFrame({viewed: true});
+    await still.attach();
+    const left = await still.h.run('screenshot', {tabId: 1});
+    assert.equal(atob(left.data.dataUrl.split(',')[1]), 'hidden');
+    assert.equal(left.data.hidden_frames.length, 1);
+    untouched(still, 'still');
+});
+
+test('2.47.0 capture : champ qui bouge pendant l\'image, reprise ; s\'il bouge sans cesse, cadre retiré et nommé', async () => {
+    const once = cardFrame({onShot: (n) => { if (n === 1) once.cards[0].rect = box(10, 60); }});
+    await once.attach();
+    const res = await once.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(once.seen, ['cut', 'cut']);
+    assert.equal(res.data.hidden_frames, undefined);
+    const always = cardFrame({onShot: (n) => { always.cards[0].rect = box(10, 60 * n); }});
+    await always.attach();
+    const moved = await always.h.run('screenshot', {tabId: 1, fullPage: true});
+    assert.equal(always.seen.at(-1), 'hidden');
+    assert.equal(moved.data.hidden_frames.length, 1);
+    assert.equal(moved.data.blanked_fields, undefined);
+    assert.match(moved.data.note, /left out of the image/);
+    untouched(always, 'always');
+});
+
+test('2.47.0 capture : champ de carte ajouté pendant l\'image, découpé à la reprise', async () => {
+    const s = cardFrame({draws: true, onShot: (n) => { if (n === 1) s.addCard('late', box(10, 80)); }});
+    await s.attach();
+    await s.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(s.seen, ['cut', 'cut']);
+    untouched(s, 'late');
+});
+
+test('2.47.0 capture : zones qui se recouvrent réunies, cadre transformé ou déjà découpé jamais mal placé', async () => {
+    let clips = [];
+    const watch = (s) => { const set = s.iframe.style.setProperty; s.iframe.style.setProperty = (p, v, prio) => { if (p === 'clip-path') clips.push(holesOf(v)); set(p, v, prio); }; };
+    const s = cardFrame();
+    s.addCard('second', box(100, 30));
+    await s.attach();
+    watch(s);
+    await s.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(clips, [[[11, 22, 303, 54]]]);
+    const own = cardFrame();
+    const computed = own.top.win.getComputedStyle;
+    own.top.win.getComputedStyle = (el) => ({...computed(el), ...(el === own.iframe ? {clipPath: 'circle(40%)'} : {})});
+    await own.attach();
+    const res = await own.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(own.seen, ['hidden']);
+    assert.equal(res.data.hidden_frames.length, 1);
+    // Cadre interne transformé : toute sa boîte, dans le repère du document qui le contient.
+    const lift = own.h.evalInContext('liftBoxes');
+    const fe = (style) => ({nodeType: 1, clientLeft: 1, clientTop: 1, getBoundingClientRect: () => box(50, 60, 300, 100),
+        ownerDocument: {defaultView: {getComputedStyle: () => ({paddingLeft: '4px', paddingTop: '0', ...style})}}});
+    const inner = [{l: 10, t: 10, r: 20, b: 20}];
+    assert.deepEqual(plain(lift(fe({transform: 'none'}), inner)), [{l: 65, t: 71, r: 75, b: 81}]);
+    assert.deepEqual(plain(lift(fe({transform: 'matrix(1, 0, 0, 1, 30, 0)'}), inner)), [{l: 65, t: 71, r: 75, b: 81}]);
+    for (const style of [{transform: 'matrix(2, 0, 0, 2, 0, 0)'}, {rotate: '180deg'}, {scale: '-1 1'}, {zoom: '2'}, {offsetPath: 'path("M 0 0 L 9 9")'}]) {
+        assert.deepEqual(plain(lift(fe(style), inner)), [{l: 50, t: 60, r: 350, b: 160}], JSON.stringify(style));
+    }
+});
+
+test('2.47.0 capture : garde défaite par la page pendant l\'image, reprise ; sa valeur n\'est jamais écrasée à la remise', async () => {
+    const s = cardFrame({onShot: (n) => { if (n === 1) s.iframe.style.setProperty('clip-path', 'inset(1px)'); }});
+    await s.attach();
+    const res = await s.h.run('screenshot', {tabId: 1});
+    assert.deepEqual(s.seen, ['clear', 'hidden']);
+    assert.equal(res.data.hidden_frames.length, 1);
+    assert.equal(s.iframe.style.getPropertyValue('clip-path'), 'inset(1px)');
+    assert.equal(s.iframe.style.getPropertyValue('opacity'), '');
+    // Défaite à chaque fois : aucune image.
+    const never = cardFrame({onShot: () => { for (const p of ['clip-path', 'opacity']) never.iframe.style.removeProperty(p); }});
+    await never.attach();
+    const refused = await never.h.run('screenshot', {tabId: 1});
+    assert.match(refused.error, /Screenshot refused: the page keeps changing/);
+    assert.equal(refused.data, undefined);
+    // Masque du champ changé par la page entre-temps : gardé aussi.
+    const field = cardFrame({onShot: () => { field.cards[0].style.setProperty('-webkit-text-security', 'square'); }});
+    await field.attach();
+    await field.h.run('pdf', {tabId: 1});
+    untouched(field, 'pdf');
+});
+
+test('2.47.0 capture : découpe absente de l\'image, ou image illisible, cadre retiré et nommé, jamais rendue telle quelle', async () => {
+    for (const [label, options] of [['glitch', {glitch: () => true}], ['no canvas', {globals: {}}]]) {
+        for (const [action, params] of [['screenshot', {}], ['screenshot', {fullPage: true, format: 'jpeg'}], ['cdp_send', {method: 'Page.captureScreenshot', commandParams: {}}]]) {
+            const s = cardFrame(options);
+            await s.attach();
+            const res = await s.h.run(action, {tabId: 1, ...params});
+            assert.deepEqual(s.seen, ['cut', 'hidden'], `${label} ${action}`);
+            assert.equal(atob(res.data.data || res.data.dataUrl.split(',')[1]), 'hidden', label);
+            assert.equal(res.data.hidden_frames.length, 1, label);
+            untouched(s, label);
+        }
+    }
+});
+
+test('2.47.0 capture : cadre qui ne répond pas, retiré de l\'image et nommé, même sous la vue dans une page entière', async () => {
+    const s = cardFrame({onCommand: (target, method) => (target.sessionId && method === 'Runtime.evaluate' ? new Promise(() => {}) : undefined)});
+    s.iframe.rect = {x: 100, y: 9000, width: 400, height: 300, left: 100, top: 9000};
+    await s.attach();
+    const start = s.h.evalInContext('Date.now()');
+    const res = await s.h.run('screenshot', {tabId: 1, fullPage: true});
+    assert.equal(res.error, undefined);
+    assert.deepEqual(s.seen, ['hidden']);
+    assert.equal(res.data.hidden_frames.length, 1);
+    assert.ok(s.h.evalInContext('Date.now()') - start < 10000);
+    assert.equal(s.iframe.style.getPropertyValue('opacity'), '');
+});
+
+test('2.47.0 capture : cadre qui répond « aucun champ » sans avoir décrit ses cadres internes, retiré de l\'image et nommé', async () => {
+    // Bloqué 3 s : son arbre est abandonné, puis il répond. La carte est dans un cadre interne du même processus.
+    for (const [action, params] of [['screenshot', {}], ['screenshot', {fullPage: true}], ['screenshot', {selector: '#frame'}],
+        ['vision_inspect', {}], ['cdp_send', {method: 'Page.captureScreenshot', commandParams: {}}]]) {
+        let until = 0;
+        const now = () => s.h.evalInContext('Date.now()');
+        const s = cardFrame({onCommand: (target, method) => {
+            if (!target.sessionId || now() >= until || !['Page.getFrameTree', 'Runtime.evaluate'].includes(method)) return undefined;
+            return new Promise((resolve) => { s.h.ctx.setTimeout(() => resolve(method === 'Runtime.evaluate' ? {result: {value: {boxes: [], fresh: 0}}} : {}), until - now()); });
+        }});
+        await s.attach();
+        until = now() + 3000;
+        const res = await s.h.run(action, {tabId: 1, ...params});
+        const label = `${action} ${JSON.stringify(params)}`;
+        assert.equal(res.error, undefined, `${label} ${res.error}`);
+        assert.equal(s.seen.includes('clear'), false, `${label} ${s.seen}`);
+        assert.equal(res.data.hidden_frames.length, 1, label);
+        untouched(s, label);
+    }
+});
+
+test('2.47.0 capture : premier champ de carte rempli pendant l\'image, reprise et découpé', async () => {
+    const s = cardFrame({value: '', onShot: (n) => { if (n === 1) s.cards[0].value = '4970101234567890'; }});
+    await s.attach();
+    const res = await s.h.run('screenshot', {tabId: 1});
+    assert.equal(s.seen.length, 2);
+    assert.equal(res.data.blanked_fields.length, 1);
+    untouched(s, 'filled');
+});
+
+test('2.47.0 capture : carte déjà remplie ajoutée pendant l\'image dans la page ou un cadre du même processus, reprise', async () => {
+    for (const where of ['page', 'frame', 'nothing']) {
+        let make = null, card = null;
+        const seen = [];
+        const s = crossOriginHarness({frameFields: (h) => { make = h; return []; }, onCommand: (target, method) => {
+            if (method !== 'Page.captureScreenshot') return undefined;
+            if (!card && where !== 'nothing') {
+                card = make('input', {id: 'late', name: 'cardNumber', value: '4970101234567890'});
+                card.style = plainStyle();
+                (where === 'page' ? s.iframe : s.frame.byId('act')).parentNode.append(card);
+            }
+            seen.push(!card || card.style.getPropertyValue('-webkit-text-security') === 'disc');
+            return {data: btoa('image')};
+        }});
+        await s.attach();
+        const res = await s.h.run('screenshot', {tabId: 1});
+        assert.equal(res.error, undefined, where);
+        assert.deepEqual(seen, where === 'nothing' ? [true] : [false, true], where);
+        if (card) assert.equal(card.style.getPropertyValue('-webkit-text-security'), '', where);
+    }
+});
+
+test('2.47.0 capture : reprises trop longues, refus clair avant l\'échéance du moteur (20 s)', async () => {
+    const s = cardFrame({onCommand: (target, method, params) => {
+        if (method !== 'Page.captureScreenshot') return undefined;
+        for (const p of ['clip-path', 'opacity']) s.iframe.style.removeProperty(p);
+        return new Promise((resolve) => { s.h.ctx.setTimeout(() => resolve({data: btoa('clear')}), params.clip ? 100 : 5000); });
+    }});
+    await s.attach();
+    const start = s.h.evalInContext('Date.now()');
+    const res = await s.h.run('screenshot', {tabId: 1});
+    const ms = s.h.evalInContext('Date.now()') - start;
+    assert.match(res.error, /Screenshot refused: the page keeps changing/);
+    assert.equal(res.data, undefined);
+    assert.ok(ms < 20000, `${ms} ms`);
+});
+
+test('2.47.0 capture : cadre retiré par la page pendant l\'image, ni refus ni reprise', async () => {
+    let gone = false;
+    const s = cardFrame({onCommand: (target, method) => {
+        if (!gone) return undefined;
+        if (method === 'DOM.getFrameOwner') throw new Error('Frame with the given id was not found.');
+        if (target.sessionId) throw new Error('Session with given id not found.');
+    }, onShot: () => { gone = true; }});
+    await s.attach();
+    const res = await s.h.run('screenshot', {tabId: 1});
+    assert.equal(res.error, undefined);
+    assert.equal(res.data.hidden_frames, undefined);
+    assert.equal(s.seen.length, 1);
+});
+
+test('2.47.0 capture : cadre ni découpable ni retirable, aucune image', async () => {
+    const s = cardFrame({onCommand: (target, method) => { if (method === 'DOM.getFrameOwner') throw new Error('Node not found'); }});
+    await s.attach();
+    const res = await s.h.run('screenshot', {tabId: 1});
+    assert.match(res.error, /Screenshot refused: .*neither masked nor left out of the image/);
+    assert.equal(res.data, undefined);
+    assert.deepEqual(s.seen, []);
+    untouched(s, 'refused');
+});
+
+test('2.47.0 capture : champ de carte vide ou PDF, rien de découpé', async () => {
+    const empty = cardFrame({value: ''});
+    await empty.attach();
+    const res = await empty.h.run('screenshot', {tabId: 1});
+    assert.equal(res.data.blanked_fields, undefined);
+    assert.equal(res.data.note, undefined);
+    assert.equal(empty.seen.length, 1);
+    const pdf = cardFrame();
+    await pdf.attach();
+    await pdf.h.run('pdf', {tabId: 1});
+    assert.deepEqual(pdf.seen, ['disc']);
+    assert.equal(pdf.calls.some(c => c.method === 'DOM.getFrameOwner'), false);
+});
+
+test('2.47.0 PDF : cadre de carte bloqué attendu, jamais imprimé avant son masque ; toujours bloqué, aucun PDF', async () => {
+    for (const [action, params] of [['pdf', {}], ['cdp_send', {method: 'Page.printToPDF', commandParams: {}}]]) {
+        // Bloqué dès la création de son monde isolé, ou à la pose du masque.
+        for (const blocked of ['Page.createIsolatedWorld', 'Runtime.evaluate']) {
+            const run = async (free) => {
+                let until = 0;
+                const now = () => s.h.evalInContext('Date.now()');
+                const s = cardFrame({onCommand: (target, method, params) => {
+                    if (!target.sessionId || method !== blocked || now() >= until) return undefined;
+                    // La commande s'exécute une fois le cadre libre.
+                    return new Promise((resolve) => { s.h.ctx.setTimeout(() => resolve(method === 'Runtime.evaluate'
+                        ? {result: {value: vm.runInNewContext(params.expression, s.frame.page)}} : {executionContextId: 77}), until - now()); });
+                }});
+                await s.attach();
+                const start = now();
+                until = start + free;
+                const res = await s.h.run(action, {tabId: 1, ...params});
+                return {s, res, ms: now() - start};
+            };
+            const label = `${action} ${blocked}`;
+            const late = await run(4500);
+            assert.equal(late.res.error, undefined, `${label} ${late.res.error}`);
+            assert.deepEqual(late.s.seen, ['disc'], label);
+            assert.ok(late.ms < 6000, `${label} ${late.ms} ms`);
+            untouched(late.s, label);
+            const never = await run(1e9);
+            assert.match(never.res.error, /PDF refused: a frame from another site did not answer/, label);
+            assert.equal(never.res.data, undefined, label);
+            assert.deepEqual(never.s.seen, [], label);
+            assert.ok(never.ms < 18000, `${label} ${never.ms} ms`);
+            // Libéré après le refus : le masque arrivé en retard est retiré aussi.
+            const freed = await run(17000);
+            assert.match(freed.res.error, /PDF refused/, label);
+            await new Promise((resolve) => { freed.s.h.ctx.setTimeout(resolve, 20000); });
+            assert.deepEqual(freed.s.seen, [], label);
+            untouched(freed.s, `${label} freed`);
+        }
+    }
+});
+
+test('2.47.0 capture : sous-cadre du même processus remis comme avant, même occupé à la remise', async () => {
+    for (const action of ['screenshot', 'pdf']) for (const busyMs of [0, 800, 1500]) {
+        const label = `${action} ${busyMs} ms`;
+        let card = null;
+        const inner = richDom((h) => { card = h('input', {id: 'inner', name: 'cardNumber', value: '4970101234567890'}); return [card]; });
+        card.style = plainStyle();
+        card.rect = box(5, 5);
+        Object.assign(inner.page, {parent: {}, requestAnimationFrame() {}, performance: {getEntriesByType: () => []}});
+        inner.doc.visibilityState = 'hidden';
+        let until = 0;
+        const now = () => s.h.evalInContext('Date.now()');
+        const free = (fn) => (now() >= until ? fn() : new Promise(resolve => { s.h.ctx.setTimeout(() => resolve(free(fn)), until - now() + 1); }));
+        const s = cardFrame({value: '', onCommand: (target, method, params) => {
+            if (!target.sessionId) return undefined;
+            if (method === 'Page.getFrameTree') return free(() => ({frameTree: {frame: {id: 'F1', url: 'http://localhost:2/frame', securityOrigin: 'http://localhost:2', loaderId: 'L3'},
+                childFrames: [{frame: {id: 'F2', parentId: 'F1', url: 'http://pay.localhost:2/f', securityOrigin: 'http://pay.localhost:2', loaderId: 'L4'}}]}}));
+            if (method === 'Page.createIsolatedWorld') return free(() => ({executionContextId: params.frameId === 'F2' ? 78 : 77}));
+            if (method === 'Runtime.evaluate') return free(() => ({result: {value: vm.runInNewContext(params.expression, params.contextId === 78 ? inner.page : s.frame.page)}}));
+            if (method === 'DOM.getFrameOwner') return free(() => ({backendNodeId: 9}));
+            if (method === 'DOM.resolveNode') return free(() => ({object: {objectId: 'fo'}}));
+            if (method === 'Runtime.callFunctionOn') return free(() => ({result: {value: /spec/.test(params.functionDeclaration) ? {boxes: params.arguments[0].value.boxes} : false}}));
+            return undefined;
+        }});
+        await s.attach();
+        const security = () => card.style.getPropertyValue('-webkit-text-security');
+        const mask = s.h.ctx.maskFrames;
+        let during = null;
+        s.h.ctx.maskFrames = (target, on, ...rest) => {
+            if (!on) { during = security(); until = now() + busyMs; }
+            return mask(target, on, ...rest);
+        };
+        const res = await s.h.run(action, {tabId: 1});
+        assert.equal(res.error, undefined, `${label} ${res.error}`);
+        await new Promise(resolve => { s.h.ctx.setTimeout(resolve, 5000); });
+        assert.equal(during, 'disc', label);
+        assert.equal(security(), '', label);
+    }
+});
+
+test('2.47.0 PDF : cadre remplacé pendant la lecture, relu avant d\'imprimer', async () => {
+    let failed = 0;
+    const s = cardFrame({onCommand: (target, method) => {
+        if (target.sessionId && method === 'Runtime.evaluate' && !failed++) throw new Error('Target closed.');
+    }});
+    await s.attach();
+    const res = await s.h.run('pdf', {tabId: 1});
+    assert.equal(res.error, undefined);
+    assert.deepEqual(s.seen, ['disc']);
+    untouched(s, 'replaced');
+});
+
+test('2.47.0 PDF : carte déjà remplie ajoutée pendant l\'impression, imprimée de nouveau ; ajoutée sans cesse, aucun PDF', async () => {
+    for (const [oopif, where] of [[true, 'frame'], [false, 'frame'], [false, 'page']]) {
+        for (const times of [1, 1e9]) {
+            let make = null;
+            const cards = [], prints = [];
+            const s = crossOriginHarness({oopif, chrome: {virtualTime: true}, frameFields: (h) => { make = h; return []; }, onCommand: (target, method) => {
+                if (method !== 'Page.printToPDF') return undefined;
+                if (cards.length < times) {
+                    const card = make('input', {id: `late${cards.length}`, name: 'cardNumber', value: '4970101234567890'});
+                    card.style = plainStyle();
+                    (where === 'page' ? s.iframe : s.frame.byId('act')).parentNode.append(card);
+                    cards.push(card);
+                }
+                prints.push(cards.every(card => card.style.getPropertyValue('-webkit-text-security') === 'disc'));
+                return new Promise((resolve) => { s.h.ctx.setTimeout(() => resolve({data: 'AAAA'}), 1000); });
+            }});
+            await s.attach();
+            const start = s.h.evalInContext('Date.now()');
+            const res = await s.h.run('pdf', {tabId: 1});
+            const label = `${where} ${oopif} ${times}`;
+            if (times === 1) {
+                assert.equal(res.error, undefined, label);
+                assert.deepEqual(prints, [false, true], label);
+            } else {
+                assert.match(res.error, /PDF refused/, label);
+                assert.ok(s.h.evalInContext('Date.now()') - start < 20000, label);
+            }
+            for (const card of cards) assert.equal(card.style.getPropertyValue('-webkit-text-security'), '', label);
+        }
+    }
+});
+
+test('2.47.0 PDF : carte ajoutée par la page pour l\'impression (beforeprint, matchMedia), masquée aussitôt, imprimée une fois', async () => {
+    for (const [oopif, where, how] of [[true, 'frame', 'beforeprint'], [false, 'frame', 'beforeprint'], [false, 'page', 'beforeprint'], [true, 'frame', 'change'], [false, 'page', 'change']]) {
+        let make = null, prints = 0;
+        const label = `${where} ${oopif} ${how}`;
+        const s = crossOriginHarness({oopif, frameFields: (h) => { make = h; return []; }, onCommand: (target, method) => {
+            if (method !== 'Page.printToPDF') return undefined;
+            prints++;
+            for (const fn of [...source(side).__listeners[how]]) fn({type: how});
+            assert.equal(card.style.getPropertyValue('-webkit-text-security'), 'disc', label);
+            return {data: 'AAAA'};
+        }});
+        const media = new Map([s.top, s.frame].map(({win}) => {
+            const list = listenable({});
+            win.matchMedia = () => list;
+            return [win, list];
+        }));
+        const side = where === 'page' ? s.top : s.frame;
+        let card = null;
+        const source = ({win}) => (how === 'change' ? media.get(win) : win);
+        source(side).addEventListener(how, () => {
+            card = make('input', {id: 'late', name: 'cardNumber', value: '4970101234567890'});
+            card.style = plainStyle();
+            (where === 'page' ? s.iframe : s.frame.byId('act')).parentNode.append(card);
+        });
+        await s.attach();
+        const res = await s.h.run('pdf', {tabId: 1});
+        assert.equal(res.error, undefined, label);
+        assert.equal(prints, 1, label);
+        assert.equal(card.style.getPropertyValue('-webkit-text-security'), '', label);
+        for (const at of [s.top, s.frame]) assert.equal((source(at).__listeners[how] || []).length, at === side ? 1 : 0, label);
+    }
+});
+
+test('2.47.0 capture bloquée par un cadre hors processus : débloquée par une autre zone, puis reprise', async () => {
+    let blocked = null, shots = 0, area = false;
+    const s = crossOriginHarness({oopif: true, chrome: {virtualTime: true}, onCommand: (target, method, params) => {
+        if (method !== 'Page.captureScreenshot') return undefined;
+        if (params.clip) {
+            // L'autre zone reste à l'écran tant que sa capture n'est pas finie.
+            area = true;
+            blocked({data: btoa('area')});
+            return new Promise(resolve => { s.h.evalInContext('setTimeout')(() => { area = false; resolve({data: btoa('area')}); }, 100); });
+        }
+        return ++shots === 1 ? new Promise(resolve => { blocked = resolve; }) : {data: btoa(area ? 'area' : 'page')};
+    }});
+    await s.attach();
+    const start = s.h.evalInContext('Date.now()');
+    const res = await s.h.ctx.captureScreenshot({tabId: 1}, {format: 'png'});
+    const ms = s.h.evalInContext('Date.now()') - start;
+    assert.equal(atob(res.data), 'page');
+    assert.ok(ms >= 1000 && ms < 1400, `${ms} ms`);
+    assert.equal(s.calls.filter(c => c.method === 'Page.captureScreenshot').length, 3);
+});
+
+test('2.47.0 capture lente sans être bloquée : rendue, gardée dès la première fois sans cadre hors processus', async () => {
+    // busy : la page ne répond pas pendant la capture (dessin lourd), elle n'est donc pas bloquée.
+    for (const [oopif, busy, duration, most] of [[false, false, 3000, 3100], [false, false, 25000, 25100], [true, true, 15000, 15100], [true, false, 3000, 7200], [true, false, 8000, 17200]]) {
+        const s = crossOriginHarness({oopif, chrome: {virtualTime: true}, onCommand: (target, method, params) => {
+            if (busy && method === 'Runtime.evaluate' && s.calls.some(c => c.method === 'Page.captureScreenshot')) return new Promise(() => {});
+            return method !== 'Page.captureScreenshot' ? undefined
+                : new Promise(resolve => { s.h.evalInContext('setTimeout')(() => resolve({data: btoa(params.clip ? 'other' : 'page')}), duration); });
+        }});
+        await s.attach();
+        const start = s.h.evalInContext('Date.now()');
+        const image = await s.h.ctx.captureScreenshot({tabId: 1}, {format: 'png'});
+        const took = s.h.evalInContext('Date.now()') - start;
+        assert.equal(atob(image.data), 'page', `${oopif} ${duration}`);
+        assert.ok(took <= most, `${oopif} ${duration} : ${took}`);
+        // La durée constatée sert à la suivante : jamais jetée une seconde fois.
+        const shots = () => s.calls.filter(c => c.method === 'Page.captureScreenshot').length;
+        const before = shots();
+        assert.equal(atob((await s.h.ctx.captureScreenshot({tabId: 1}, {format: 'png'})).data), 'page');
+        assert.equal(shots(), before + 1, `${oopif} ${duration}`);
+    }
+});
+
+test('2.47.0 première saisie d\'un onglet : sans délai fixe ; clic de focus refait seulement s\'il est prouvé perdu', async () => {
+    // dropped : clics que Chrome perd ; stopped : clic reçu, mais la page garde le focus ailleurs.
+    const first = (dropped, {stopped = false} = {}) => {
+        let presses = 0;
+        const activation = {isActive: false, hasBeenActive: false};
+        const dom = richDom(formPage);
+        dom.page.window.navigator = {userActivation: activation};
+        const h = harness(dom.page, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+            if (method === 'Input.dispatchMouseEvent' && params.type !== 'mouseMoved') {
+                if (params.type === 'mousePressed') presses++;
+                if (presses <= dropped) return {};
+                activation.hasBeenActive = true;
+                if (stopped) return {};
+            }
+        }});
+        return {h, dom, presses: () => presses};
+    };
+    const quick = first(0);
+    const start = quick.h.evalInContext('Date.now()');
+    const res = await quick.h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+    assert.equal(res.data.verified, true, JSON.stringify(res));
+    assert.equal(res.data.focus, 'click');
+    assert.ok(quick.h.evalInContext('Date.now()') - start < 150, `${quick.h.evalInContext('Date.now()') - start} ms`);
+    assert.equal(quick.presses(), 1);
+    // Réponse prouvée : rien de plus que ce qui apprend quelque chose.
+    for (const key of ['trusted_events', 'replace', 'selection']) assert.equal(key in res.data, false, key);
+    const lost = first(1);
+    const again = await lost.h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+    assert.equal(again.data.focus, 'click', JSON.stringify(again));
+    assert.equal(again.data.verified, true);
+    assert.equal(lost.presses(), 2);
+    // Clic reçu par la page mais sans focus : jamais un second clic, focus par le DOM comme avant.
+    const kept = first(0, {stopped: true});
+    const dom = await kept.h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+    assert.equal(kept.presses(), 1);
+    assert.equal(dom.data.focus, 'dom', JSON.stringify(dom));
+});
+
+test('2.47.0 première saisie sans clic de focus (champ déjà actif) : délai fixe gardé, texte jamais envoyé deux fois', async () => {
+    let texts = 0;
+    const dom = richDom(formPage);
+    dom.page.window.navigator = {userActivation: {isActive: false, hasBeenActive: false}};
+    dom.page.document.activeElement = dom.byId('city');
+    const h = harness(dom.page, {virtualTime: true, debuggerSendCommand: async (target, method) => {
+        if (method === 'Input.insertText') { texts++; return {}; }
+    }});
+    const start = h.evalInContext('Date.now()');
+    const res = await h.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+    assert.equal(h.mouse().length, 0, JSON.stringify(res));
+    assert.ok(h.evalInContext('Date.now()') - start >= 150);
+    assert.equal(texts, 1);
+    assert.match(res.data.warning, /Fallback/);
+});
+
+test('2.47.0 premier survol d\'un onglet : sans délai fixe, refait une fois si l\'élément n\'a rien vu', async () => {
+    const hover = async (dropped) => {
+        let moves = 0;
+        const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+            if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved' && ++moves <= dropped) return {};
+        }});
+        const start = h.evalInContext('Date.now()');
+        const res = await h.run('hover', {tabId: 1, selector: 'button'});
+        return {res, moves, ms: h.evalInContext('Date.now()') - start};
+    };
+    const seen = await hover(0);
+    assert.equal(seen.res.data.trusted_hover, true, JSON.stringify(seen.res));
+    assert.equal(seen.moves, 1);
+    assert.ok(seen.ms < 150, `${seen.ms} ms`);
+    const lost = await hover(1);
+    assert.equal(lost.res.data.trusted_hover, true, JSON.stringify(lost.res));
+    assert.equal(lost.moves, 2);
+});
+
+test('2.47.0 relance : page occupée qui ne traite le premier envoi que pendant l\'attente, jamais un second geste', async () => {
+    // Chrome acquitte l'envoi, la page ne le reçoit que 100 ms plus tard (l'attente avant une relance en dure 150).
+    const busy = (page) => {
+        const activation = {isActive: false, hasBeenActive: false};
+        page.window = Object.assign(page.window || {dispatchEvent() {}}, {navigator: {userActivation: activation}});
+        const mouse = {};
+        const h = harness(page, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+            if (method !== 'Input.dispatchMouseEvent') return undefined;
+            h.ctx.setTimeout(() => {
+                if (params.type === 'mousePressed') activation.hasBeenActive = true;
+                simulateMouse(h.page, mouse, params, h.mouseLog);
+            }, 100);
+            return {};
+        }});
+        return h;
+    };
+    const count = (h, type) => h.mouse().filter(e => e.type === type).length;
+    const click = busy({});
+    const clicked = await click.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(count(click, 'mousePressed'), 1, JSON.stringify(clicked));
+    assert.equal(clicked.data.trusted_click, true);
+    assert.equal(clicked.data.resent, undefined);
+    const hover = busy({});
+    const hovered = await hover.run('hover', {tabId: 1, selector: 'button'});
+    assert.equal(count(hover, 'mouseMoved'), 1, JSON.stringify(hovered));
+    assert.equal(hovered.data.trusted_hover, true);
+    // Champ qui bascule au clic (liste, calendrier) : un second clic refermerait ce que le premier a ouvert.
+    const field = busy(richDom(formPage).page);
+    const filled = await field.run('fill', {tabId: 1, locator: {label: 'Ville'}, value: 'Lyon'});
+    assert.equal(count(field, 'mousePressed'), 1, JSON.stringify(filled));
+    assert.equal(filled.data.focus, 'click');
+    assert.equal(filled.data.verified, true);
+});
+
+test('2.47.0 relance interrompue (arrêt d\'urgence, envoi refusé) : sonde retirée et couche traversée rendue', async () => {
+    for (const action of ['click', 'hover']) {
+        for (const failure of ['stop', 'refused']) {
+            const s = layerScene();
+            s.win.navigator = {userActivation: {isActive: false, hasBeenActive: false}};
+            s.el('button', {id: 'reply'}, {box: {x: 100, y: 300, w: 80, h: 30}, text: 'Répondre'});
+            const layer = s.el('div', {class: 'css-175oi2r r-1p0dtai'}, {box: {x: 0, y: 0, w: 1000, h: 800}});
+            const last = action === 'click' ? 'mouseReleased' : 'mouseMoved';
+            let sent = 0;
+            const h = harness(s.page, {virtualTime: true, debuggerSendCommand: async (target, method, params) => {
+                if (method !== 'Input.dispatchMouseEvent') return undefined;
+                if (params.type === last && ++sent === 1 && failure === 'stop') h.ctx.setTimeout(() => { h.ctx.emergencyStop({holdMs: 60000}); }, 100);
+                if (sent && params.type !== last || sent > 1) throw new Error('Input refused');
+                return {};  // premier envoi perdu
+            }});
+            const label = `${action} ${failure}`;
+            const res = await h.run(action, {tabId: 1, selector: '#reply', timeoutMs: 0});
+            assert.match(res.error || '', failure === 'stop' ? /Emergency stop/ : /Input refused/, `${label} ${JSON.stringify(res)}`);
+            assert.equal(sent, failure === 'stop' ? 1 : 2, label);
+            assert.equal(layer.style.getPropertyValue('pointer-events'), '', label);
+            assert.deepEqual(Object.values(s.doc.__listeners).flat(), [], label);
+        }
+    }
+});
+
+test('2.47.0 navigation encore en cours à l\'échéance : l\'adresse attendue reste dite à côté de celle encore affichée', async () => {
+    const h = harness({}, {virtualTime: true, tabs: {
+        update: async (id) => ({id, url: 'https://example.com/old', pendingUrl: 'https://example.com/slow', status: 'loading', windowId: 10}),
+        get: async (id) => ({id, url: 'https://example.com/old', pendingUrl: 'https://example.com/slow', status: 'loading', windowId: 10})
+    }});
+    const res = await h.run('navigate', {tabId: 1, url: 'https://example.com/slow'});
+    assert.match(res.data.note, /^Still loading/);
+    assert.equal(res.data.url, 'https://example.com/old');
+    assert.equal(res.data.pendingUrl, 'https://example.com/slow');
+});
+
+test('2.47.0 attentes de chargement et de téléchargement : relues vite au début, de moins en moins souvent ensuite', async () => {
+    let at = null;
+    const h = harness({document: {readyState: 'complete', querySelectorAll: () => []}}, {virtualTime: true, tabs: {
+        get: async (id) => {
+            at ??= h.evalInContext('Date.now()');
+            return h.evalInContext('Date.now()') - at < 30
+                ? {id, url: 'https://x.invalid/', status: 'loading', windowId: 10} : {id, url: 'https://x.invalid/', status: 'complete', windowId: 10};
+        }
+    }});
+    const res = await h.run('wait_load', {tabId: 1, timeoutMs: 5000});
+    assert.equal(res.data.readyState, 'complete');
+    assert.ok(res.data.waitedMs >= 30 && res.data.waitedMs < 60, String(res.data.waitedMs));
+    assert.deepEqual(plain(h.evalInContext('[pollMs(Date.now()), pollMs(Date.now() - 200), pollMs(Date.now() - 5000), pollMs(Date.now() - 5000, 200)]')), [20, 50, 100, 200]);
+});
+
+test('2.47.0 find : frames et hidden seulement quand ils apprennent quelque chose', async () => {
+    const {h} = richHarness(formPage);
+    const one = await h.run('find', {tabId: 1, locator: {role: 'button', name: 'Envoyer'}});
+    assert.equal(one.data.count, 1);
+    for (const key of ['frames', 'crossOriginFrames', 'hidden']) assert.equal(key in one.data, false, key);
+    const {h: framed, attach} = crossOriginHarness({oopif: true});
+    await attach();
+    assert.ok((await framed.run('find', {tabId: 1, locator: {role: 'button', name: 'Action cadre'}})).data.frames.length > 1);
+});
+
+// 23/12/2026 : le tableau des captures recopiait la 4e valeur sur 6 au lieu de la médiane, et une colonne n'avait aucun
+// passage enregistré. Chaque nombre est recalculé depuis le passage que sa ligne cite.
+test('banc : le tableau des captures est la médiane des passages enregistrés qu\'il cite', () => {
+    const bench = path.join(__dirname, '../benchmarks');
+    const median = (values) => {
+        const v = [...values].sort((a, b) => a - b), rank = (v.length - 1) / 2;
+        return (v[Math.floor(rank)] + v[Math.ceil(rank)]) / 2;
+    };
+    const near = (shown, real, what) => assert.ok(Math.abs(Number(shown.replace(',', '')) - real) <= 0.5, `${what}: ${shown} shown, ${real} recorded`);
+    const lines = fs.readFileSync(path.join(bench, 'README.md'), 'utf8').split(/\r?\n/);
+    const head = lines.findIndex(line => line.startsWith('| Conditions | Task |'));
+    const tools = lines[head].split('|').slice(3, -1).map(cell => cell.trim());
+    const load = (link) => JSON.parse(fs.readFileSync(path.join(bench, path.dirname(link), 'results.json'), 'utf8'));
+    let runs = null, checked = 0;
+    for (const line of lines.slice(head + 2)) {
+        if (!line.startsWith('|')) break;
+        const cells = line.split('|').slice(1, -1).map(cell => cell.trim());
+        const links = [...cells[0].matchAll(/\((results\/[^)]+)\)/g)].map(m => m[1]);
+        if (links.length) runs = links.map(load);
+        tools.forEach((title, column) => {
+            const run = runs[column === 0 ? 0 : 1], name = /^(.*?) [\d.]+$/.exec(title)[1], cell = cells[column + 2].replaceAll('*', '');
+            if (name === 'NexusBrowser') assert.equal(run.versions.NexusBrowser, title.split(' ')[1]);
+            const trials = run.trials.filter(t => t.tool === name && t.scenario === cells[1].replaceAll('`', ''));
+            const ok = trials.filter(t => t.ok);
+            const [, score, whole, capture] = /^(?:(\d+\/\d+), )?([\d,]+) ms \((\d[\d,]*)\)$/.exec(cell);
+            assert.equal(score || '6/6', `${ok.length}/${trials.length}`, line);
+            near(whole, median(ok.map(t => t.ms)), `${title} ${cells[1]}`);
+            near(capture, median(ok.map(t => Number(/\((\d+) ms\)/.exec(t.transcript.findLast(call => /^> \w*screenshot /.test(call)))[1]))), `${title} ${cells[1]} capture`);
+            checked++;
+        });
+    }
+    assert.equal(checked, 16);
 });
 
 // Accord des gestes sortants : sonde trigger_probe.js.
