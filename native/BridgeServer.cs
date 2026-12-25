@@ -545,7 +545,7 @@ public sealed class BridgeServer : IAsyncDisposable
             await SafeCloseWebSocketAsync(ws, WebSocketCloseStatus.EndpointUnavailable, "Bridge update in progress; reconnect shortly");
             return;
         }
-        // An extension that said its version in its hello and is older than this bridge is reloaded. Without it (an
+        // An extension that said its version in its hello and is older than the one shipped with this bridge is reloaded. Without it (an
         // extension before 2.43.2), it is asked its version, as when two different extensions are connected at once
         // (Web Store and unpacked copies, ordered by it).
         if (client.Role == "service_worker")
@@ -918,8 +918,11 @@ public sealed class BridgeServer : IAsyncDisposable
     // Least time between two unaccepted reloads of one extension version: its reconnections cause no churn.
     internal TimeSpan ReloadRetryInterval { get; set; } = TimeSpan.FromMinutes(2);
 
+    /// <summary>The version of the extension shipped with this engine: its own, raised only when the extension changes.</summary>
+    internal string ShippedExtension { get; set; } = ExtensionRefresh.Expected().Version;
+
     /// <summary>
-    /// An extension older than this bridge, once, per extension and version: since 2.43.2 an installer that keeps the
+    /// An extension older than the one shipped with this bridge, once, per extension and version: since 2.43.2 an installer that keeps the
     /// previous bridge (an agent at work) does not reload the extension either, so the two stay on one version; the
     /// bridge that replaces it then brings its extension along. The reload waits for running commands (drain) and the
     /// agents keep their tabs. Only the unpacked extension of this install is reloaded: the Chrome Web Store copy is
@@ -930,7 +933,7 @@ public sealed class BridgeServer : IAsyncDisposable
     /// </summary>
     private async Task ReloadOlderExtensionAsync(BridgeClientConnection client, Version version, JsonNode? ping = null)
     {
-        if (!Version.TryParse(BridgeSecurity.Version.Split('+', '-')[0], out var mine) || version >= mine) return;
+        if (!Version.TryParse(ShippedExtension, out var mine) || version >= mine) return;
         if (client.ExtensionId != ExtensionRefresh.UnpackedExtensionId) return;
         if (ping is not null && !ExtensionRefresh.KeepsTabsAcrossReload(ping)) return;
         string key = $"{client.ExtensionId} {version}";
@@ -940,7 +943,7 @@ public sealed class BridgeServer : IAsyncDisposable
                 Environment.TickCount64 - refused < (long)ReloadRetryInterval.TotalMilliseconds) return;
             if (!_reloadAsked.Add(key)) return;
         }
-        Log("INFO", $"Extension {client.ExtensionId} {version} is older than this bridge ({mine}): reloaded to the installed version");
+        Log("INFO", $"Extension {client.ExtensionId} {version} is older than the one of this bridge ({mine}): reloaded to the installed version");
         string? notAccepted;
         try
         {

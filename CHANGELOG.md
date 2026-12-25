@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [2.47.4] - 2026-12-25
+## [2.47.5] - 2026-12-25
 
 ### Security
 - Deleting a message for everyone in a web conversation asked for nothing. It now needs the user's accord for that exact
@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   everyone without saying so (Discord: "Are you sure you want to delete this message?") is not recognised.
 - Closing an account or a subscription needs the accord in the other languages NexusWindows covers ("Konto löschen",
   "Eliminar cuenta", "Usuń konto", "注销账号"...). It was asked in English and French only.
+
+### Fixed
+- An extension loaded from its folder was reloaded when the engine alone had a new version, although it was up to date: a command
+  under way at that moment was refused. The bridge now compares it with the extension it ships, not with its own version.
 
 ## [2.47.3] - 2026-12-24
 
@@ -3076,8 +3080,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.4...HEAD
-[2.47.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...v2.47.4
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.5...HEAD
+[2.47.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...v2.47.5
 [2.47.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...v2.47.3
 [2.47.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...v2.47.2
 [2.47.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...v2.47.1

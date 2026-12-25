@@ -241,6 +241,25 @@ public sealed class BridgeShutdownTests : IDisposable
         Assert.DoesNotContain("reload_extension", ActionsOf(after));
     }
 
+    /// <summary>A version that changes only the engine keeps the extension's own version: reloading it would bring back the same
+    /// one, and interrupt the commands under way (CI of 2.47.4: extension 2.47.3, up to date, reloaded in the middle of a call).</summary>
+    [Fact]
+    public async Task AnExtensionAtItsShippedVersionIsNotReloadedByANewerEngine()
+    {
+        Assert.Equal((string?)JsonNode.Parse(File.ReadAllText(Repo.File("extension", "manifest.json")))!["version"], new BridgeServer(port: 0, tokenFile: _dir["other"]).ShippedExtension);
+        string tokenFile = _dir["token"];
+        string token = BridgeSecurity.LoadOrCreateToken(tokenFile);
+        await using var bridge = new BridgeServer(port: 0, tokenFile: tokenFile, allowedOrigins: [FakeExtension.Origin]) { ShippedExtension = "2.40.0" };
+        bridge.Start();
+        JsonObject Reply(JsonObject command) => Ok(new JsonObject { ["reloading"] = true });
+        var current = await ConnectExtension(bridge, token, "2.40.0", Reply);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("reload_extension", ActionsOf(current));
+        var older = await ConnectExtension(bridge, token, "2.39.9", Reply);
+        await Until(() => ActionsOf(older).Contains("reload_extension"));
+        Assert.Contains("reload_extension", ActionsOf(older));
+    }
+
     [Fact]
     public async Task TheBridgeNeverReloadsTheChromeWebStoreCopy()
     {
