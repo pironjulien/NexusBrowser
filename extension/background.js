@@ -1751,7 +1751,7 @@ async function routeCommand(req, client = null) {
                 return await hoverElement(params);
 
             case "eval":
-                return await evaluateScript(params);
+                return await evaluateScript(params, true);
 
             case "content":
                 return await getPageContent(params);
@@ -5426,7 +5426,27 @@ const EVAL_NAVIGATED_MESSAGE = "The page navigated, reloaded or closed while bro
     "doing: a location change, a form submitted): its result is lost and the script may have run in part. Read the " +
     "page (browser_content, browser_wait_load) before resending anything.";
 
-async function evaluateScript(params) {
+// Types d'erreur du langage et du DOM : un autre nom vient de la page et n'entre jamais dans le journal.
+const SCRIPT_ERROR_TYPES = new Set(["Error", "TypeError", "ReferenceError", "SyntaxError", "RangeError", "URIError",
+    "EvalError", "AggregateError", "DOMException"]);
+
+/**
+ * Exception levée par le script de browser_eval lui-même : « script error TypeError: … ». Ce début fixe dit au journal
+ * du moteur (Journal.ErreurPropre) que le script a échoué, pas l'outil ; aucune autre erreur ne commence ainsi.
+ */
+function scriptErrorMessage(details) {
+    const desc = String(details.exception?.description || details.text || "Evaluation error in page context");
+    const type = details.exception?.className;
+    if (!SCRIPT_ERROR_TYPES.has(type)) return `script error: ${desc}`;
+    const named = desc.startsWith(type) && /^(:|\r?\n|$)/.test(desc.slice(type.length));
+    return named ? `script error ${desc}` : `script error ${type}: ${desc}`;
+}
+
+/**
+ * `agentScript` : script écrit par l'IA (action eval). Hors de `params`, que l'appelant contrôle : un script de
+ * l'extension qui échoue (transcription YouTube) reste une panne de l'outil.
+ */
+async function evaluateScript(params, agentScript = false) {
     let tabId = await resolveTargetTab(params);
     const code = params.code || params.script || params.expression;
     if (!code) throw new Error("Missing code/expression to evaluate");
@@ -5481,8 +5501,9 @@ async function evaluateScript(params) {
             return { data: outcome.data };
         }
         if (result?.exceptionDetails) {
-            const desc = result.exceptionDetails.exception?.description || result.exceptionDetails.text;
-            outcome = { error: desc || "Evaluation error in page context" };
+            const details = result.exceptionDetails;
+            outcome = { error: agentScript ? scriptErrorMessage(details)
+                : details.exception?.description || details.text || "Evaluation error in page context" };
             throw new Error(outcome.error);
         }
         outcome = { data: result?.result?.value !== undefined ? result.result.value : result?.result };
@@ -8026,6 +8047,10 @@ function handoffProbe() {
     }
     if (has('.g-recaptcha:not([data-size="invisible"]), iframe[src*="/recaptcha/"][src*="/anchor"]:not([src*="size=invisible"]), .h-captcha:not([data-size="invisible"]), iframe[src*="hcaptcha.com"][src*="frame=checkbox"], #px-captcha, iframe[src*="captcha-delivery.com"], iframe[src*="arkoselabs.com"], iframe[src*="funcaptcha.com"], .captcha-box, #captcha-box')) {
         return { handoffRequired: true, type: "captcha", message: "CAPTCHA challenge detected." };
+    }
+    // Page anti-robot vue sur PyPI : rien d'autre que son titre exact ne la distingue.
+    if (shortPage && String(doc.title || "").trim() === "Client Challenge") {
+        return { handoffRequired: true, type: "captcha", message: "Anti-bot verification page detected (Client Challenge)." };
     }
     if (has('input[autocomplete="one-time-code"]')
         || says(/validation en (deux|2) étapes|two-factor|2-step verification|two-step verification|authenticator|code envoyé par sms|appuyez sur oui sur votre téléphone/)) {

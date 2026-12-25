@@ -440,8 +440,9 @@ its model provider under its own privacy policy.
 - **Journal**, under `~\.nexus\journal\browser\<agent>\<YYYY-MM>.jsonl` (or `NEXUS_JOURNAL_HOME`), shared
   format of the Nexus tools: one line per tool call with the calling AI, the action, the outcome, the duration, the
   technique, the registrable domain of the tab (`google.com`, never the address) and the error's type and start,
-  cleaned (no address, path, quoted text or token, 80 characters at most); an AI other than the three is written
-  under `unknown`. For a few weeks (since 2.46.0), the line of a click or a key also says whether the page's structure
+  cleaned (no address, path, quoted text or token, 80 characters at most); an exception thrown by the AI's own
+  `browser_eval` script is written `script error` and its JavaScript type, without its message; an AI other than the
+  three is written under `unknown`. For a few weeks (since 2.46.0), the line of a click or a key also says whether the page's structure
   would have asked for the accord (`garde`: `none`, `words`, `structure` or `both`; `signaux`: fixed words such as
   `text`, `card` or `post`): it only measures, the answer does not change. Never page text, typed value, title or image. Nothing is sent anywhere; months are kept until you
   delete them: delete the `browser` folder (or single month files) at any time. `browser_logs(scope="tool")` lets

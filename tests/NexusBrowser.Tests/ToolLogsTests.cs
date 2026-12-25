@@ -22,6 +22,11 @@ public sealed class ErreurFieldTests
     [InlineData("Element not found for selector \"button[aria-label=\\\"Supprimer\\\"]\". Nothing matched", "InvalidOperationException", "InvalidOperationException: Element not found for selector …. Nothing matched")]
     [InlineData("Element not found for selector 'a[title=\\'Pay now\\']' here", null, "Element not found for selector … here")]
     [InlineData(null, "IOException", "IOException")]
+    // The browser_eval script's own exception: a fixed cause, without its message nor a network code found in it.
+    [InlineData("script error TypeError: Failed to fetch net::ERR_FAILED", null, "script error TypeError")]
+    [InlineData("script error Error\n    at <anonymous>:1:1", null, "script error Error")]
+    [InlineData("script error: Alice's balance", null, "script error")]
+    [InlineData("script error RangeError: x (identical script whose call timed out, finished 21s after its start; it was not run again)", null, "script error RangeError")]
     public void ErreurKeepsTheTypeAndTheStartOfACleanedMessage(string? message, string? type, string expected)
     {
         Assert.Equal(expected, Journal.ErreurPropre(message, type));
@@ -149,6 +154,25 @@ public sealed class JournalCoverageTests : IDisposable
         // The steps that ran keep their own lines, tied to their batch by the same appel.
         var scroll = Lines("codex").Single(l => (string?)l["action"] == "scroll");
         Assert.Equal((string?)batches[1]["appel"], (string?)scroll["appel"]);
+    }
+
+    [Fact]
+    public async Task AnExceptionOfTheScriptIsAFixedCauseATimeoutIsNot()
+    {
+        string error = "script error TypeError: net::ERR_FAILED for Alice\n    at <anonymous>:1:1";
+        using var session = new EngineSession((action, _) => action == "eval" ? throw new InvalidOperationException(error) : new JsonObject { ["ok"] = true });
+        var args = (JsonObject)JsonNode.Parse("""{"tab_id":1,"script":"bad()"}""")!;
+        // The AI still reads the whole message.
+        Assert.Equal(error, (string?)Payload(await session.CallAsync("browser_eval", args))["error"]);
+        await session.CallAsync("browser_batch", (JsonObject)JsonNode.Parse("""{"tab_id":1,"steps":[{"tool":"browser_eval","args":{"script":"bad()"}}]}""")!);
+        error = "Command 'eval' timed out after 20s.";
+        await session.CallAsync("browser_eval", args);
+
+        var lines = Lines("codex");
+        Assert.All(lines, l => Assert.Equal("✗", (string?)l["issue"]));
+        Assert.Equal(["script error TypeError", "script error TypeError", "Command … timed out after 20s. Still running, do not resend"],
+            lines.Where(l => (string?)l["action"] == "eval").Select(l => (string?)l["erreur"]));
+        Assert.Equal("step 0 eval: script error TypeError", (string?)lines.Single(l => (string?)l["action"] == "batch")["erreur"]);
     }
 
     [Fact]

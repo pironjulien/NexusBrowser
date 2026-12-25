@@ -1263,6 +1263,8 @@ public static class Journal
     private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
     private static readonly Regex NetCode = new(@"\bnet::ERR_[A-Z_]{2,60}\b", RegexOptions.Compiled);
     private static readonly Regex ExceptionType = new(@"^[A-Za-z][A-Za-z0-9_]{0,59}$", RegexOptions.Compiled);
+    // Start the extension gives to an exception thrown by the browser_eval script itself (scriptErrorMessage).
+    private static readonly Regex ScriptError = new(@"^script error(?: [A-Za-z]{1,30})?(?=[:\r\n]| [(\[]|$)", RegexOptions.Compiled);
     /// <summary>Length of the erreur field (FORMAT.md of the shared journal).</summary>
     public const int ErreurChars = 80;
 
@@ -1332,10 +1334,13 @@ public static class Journal
     /// The erreur field of the shared journal: the exception type when there is one, then the start of the cleaned
     /// message, cut at its first colon followed by a space, parenthesis, bracket or brace (what follows may come from
     /// the page), a Chrome network code kept (net::ERR_…), <see cref="ErreurChars"/> characters at most. Never a whole
-    /// address, a field's value or a secret. Null without any text.
+    /// address, a field's value or a secret. Null without any text. An exception thrown by the AI's own browser_eval
+    /// script is the fixed cause "script error" and its JavaScript type, which the review does not count as a failure.
     /// </summary>
     public static string? ErreurPropre(string? texte, string? typeException = null)
     {
+        if (typeException is null && ScriptError.Match(texte ?? "") is { Success: true } script)
+            return script.Value;
         string message = Nettoyer(texte, 400);
         int cut = message.IndexOf(": ", StringComparison.Ordinal);
         int bracket = message.IndexOfAny(['(', '[', '{']);

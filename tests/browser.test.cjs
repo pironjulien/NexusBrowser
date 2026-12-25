@@ -552,6 +552,31 @@ test('failed evaluation is not executed twice', async () => {
     assert.equal(h.calls.filter(c => c.method === 'Runtime.evaluate').length, 1);
 });
 
+test('eval: only an exception thrown by the script itself starts with "script error" and its JavaScript type', async () => {
+    let answer;
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && params.contextId === undefined) return answer();
+    }});
+    const thrown = async (exceptionDetails) => {
+        answer = () => ({exceptionDetails});
+        return (await h.run('eval', {tabId: 1, code: 'bad()'})).error;
+    };
+    assert.equal(await thrown({text: 'Uncaught', exception: {className: 'TypeError', description: 'TypeError: x is null\n    at <anonymous>:1:1'}}),
+        'script error TypeError: x is null\n    at <anonymous>:1:1');
+    assert.equal(await thrown({text: 'Uncaught', exception: {className: 'Error', description: 'Error\n    at <anonymous>:1:1'}}), 'script error Error\n    at <anonymous>:1:1');
+    assert.equal(await thrown({text: 'Uncaught', exception: {className: 'DOMException', description: 'NotFoundError: no node'}}), 'script error DOMException: NotFoundError: no node');
+    // Valeur lancée sans type, classe nommée par la page : pas de type.
+    assert.equal(await thrown({text: 'Uncaught', exception: {type: 'string', value: 'boom'}}), 'script error: Uncaught');
+    assert.equal(await thrown({text: 'Uncaught', exception: {className: 'AliceError', description: 'AliceError: x'}}), 'script error: AliceError: x');
+    // Page rechargée, onglet fermé : l'échec n'est pas celui du script.
+    for (const message of ['{"code":-32000,"message":"Inspected target navigated or closed"}', 'No tab with given id 1.']) {
+        answer = () => { throw new Error(message); };
+        const {error} = await h.run('eval', {tabId: 1, code: 'bad()'});
+        assert.ok(error);
+        assert.doesNotMatch(error, /script error/);
+    }
+});
+
 test('parallel uploads stay on their own tab and clean interception', async () => {
     const h = harness();
     const first = h.run('upload', {tabId: 1, files: ['C:/test/one.txt'], selector: 'button'});
@@ -4065,6 +4090,17 @@ test('youtube : piste vide (jeton pot exigé) -> sous-titres activés un instant
     assert.match((await off.h.run('export_youtube_transcript', {tabId: 1, enableCaptions: false})).error, /unreadable \(empty response\)/);
 });
 
+test('youtube : une panne du script de l\'extension n\'est pas une « script error » du script de l\'IA', async () => {
+    const url = `https://www.youtube.com/watch?v=${VIDEO}`;
+    const description = 'TypeError: x is null\n    at <anonymous>:1:1';
+    const h = harness({}, {tabs: {get: async (id) => ({id, url, windowId: 10})}, debuggerSendCommand: async (target, method) => {
+        if (method === 'Runtime.evaluate') return {exceptionDetails: {text: 'Uncaught', exception: {className: 'TypeError', description}}};
+    }});
+    // Un paramètre de l'appelant ne change pas l'origine du script.
+    assert.equal((await h.run('export_youtube_transcript', {tabId: 1, agentScript: true})).error, description);
+    assert.equal((await h.run('eval', {tabId: 1, code: 'bad()', agentScript: false})).error, `script error ${description}`);
+});
+
 test('youtube : onglet hors YouTube refusé sans rien lire', async () => {
     const {h} = exportHarness();
     assert.match((await h.run('export_youtube_transcript', {tabId: 1})).error, /is not a YouTube page/);
@@ -6098,6 +6134,7 @@ test('navigate : page de vérification ou de blocage à l\'arrivée dite dans la
         [{present: ['.cf-turnstile'], text: 'Sign in'}, 'cloudflare'],
         [{present: ['.g-recaptcha:not([data-size="invisible"])'], text: 'Our systems have detected unusual traffic from your computer network.'}, 'captcha'],
         [{present: ['iframe[src*="captcha-delivery.com"]']}, 'captcha'],
+        [{title: 'Client Challenge', text: 'JavaScript is disabled in your browser.'}, 'captcha'],
         [{present: ['input[autocomplete="one-time-code"]'], text: 'Enter the code'}, '2fa'],
         [{text: 'Validation en deux étapes\nAppuyez sur Oui sur votre téléphone'}, '2fa'],
         [{title: 'Access Denied', text: 'Access Denied\nYou don\'t have permission to access "http://shop.invalid/" on this server.\nReference #18.2d3a'}, 'blocked'],
@@ -6123,6 +6160,8 @@ test('navigate : page ordinaire sans signalement (reCAPTCHA invisible, article q
         {present: ['.grecaptcha-badge', '.g-recaptcha[data-size="invisible"]', 'textarea.g-recaptcha-response'], text: 'Create your account'},
         {title: 'Two-factor authentication explained', text: 'How to set up an authenticator app. You have been blocked? Access denied? ' + 'Lorem ipsum. '.repeat(400)},
         {title: 'Access denied', text: 'Access denied. You need permission to open this document. Request access.'},
+        {title: 'Client Challenge', text: 'How we met the challenge of a new client. ' + 'Lorem ipsum. '.repeat(400)},
+        {title: 'Client Challenge 2026', text: 'Register your team.'},
     ];
     for (const page of ordinary) {
         const h = harness(handoffPage(page));
