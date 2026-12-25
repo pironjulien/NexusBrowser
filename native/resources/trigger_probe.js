@@ -239,7 +239,7 @@ function triggerProbe(spec) {
         return name.length > 0 && name.length <= 80 && !/[?？]/.test(name);
     };
     const readDialog = (dialog) => {
-        const texts = [], buttons = [], options = [], links = [];
+        const texts = [], buttons = [], options = [], links = [], chosen = [];
         let line = "", seen = 0;
         const add = (list, v) => { const t = bounded(v); if (t && !list.includes(t)) list.push(t); };
         const flush = () => { add(texts, line); line = ""; };
@@ -260,7 +260,13 @@ function triggerProbe(spec) {
                     const kind = box ? "setting" : kindOf(n);
                     if (kind === "link") add(links, clip(nameOf(n), 120));
                     if (kind === "button" || (kind === "link" && tag(n) !== "A")) { flush(); buttons.push(clip(nameOf(n), 120)); return; }
-                    if (kind === "setting") { flush(); add(options, nameOf(n)); return; }
+                    if (kind === "setting") {
+                        flush();
+                        add(options, nameOf(n));
+                        // Case ou bouton radio coché ; un état illisible compte comme coché (« Supprimer pour tous »).
+                        if ((isChoice(n) || isPick(n)) && checkedOf(n) !== false && attr(boxOf(n), "aria-selected") !== "false") add(chosen, nameOf(n));
+                        return;
+                    }
                 } else if (editable(n)) return;
             }
             const block = !INLINE.has(tag(n));
@@ -275,7 +281,7 @@ function triggerProbe(spec) {
         flush();
         // Une longue liste sous la question : le début et la fin suffisent.
         const kept = texts.length > 16 ? texts.slice(0, 10).concat(texts.slice(-6)) : texts;
-        return { texts: kept, buttons, options: options.slice(0, 5), links: links.slice(0, 20) };
+        return { texts: kept, buttons, options: options.slice(0, 5), chosen: chosen.slice(0, 20), links: links.slice(0, 20) };
     };
     const dialogsRead = new Map();
     // Les boîtes autour d'un contrôle, de la plus proche à la plus large ; une boîte sans texte donne ses boutons à la suivante, et
@@ -286,9 +292,9 @@ function triggerProbe(spec) {
         for (let n = node, i = 0; n && i < 200; i++) {
             if (n.nodeType === 1 && isDialog(n)) {
                 if (!dialogsRead.has(n)) dialogsRead.set(n, readDialog(n));
-                const { texts, buttons, options, links } = dialogsRead.get(n);
+                const { texts, buttons, options, chosen, links } = dialogsRead.get(n);
                 const all = buttons.concat(below);
-                if (texts.length && found.length < 4) found.push({ texts, buttons: all.slice(0, 20), options, ...(links.length ? { links } : {}), ...(found.length ? { own: buttons.slice(0, 20) } : {}) });
+                if (texts.length && found.length < 4) found.push({ texts, buttons: all.slice(0, 20), options, ...(chosen.length ? { chosen } : {}), ...(links.length ? { links } : {}), ...(found.length ? { own: buttons.slice(0, 20) } : {}) });
                 below = all;
             }
             let up = parentOf(n);

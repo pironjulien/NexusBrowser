@@ -8776,6 +8776,20 @@ test('sonde : liens, cases, menus et textes d\'une boîte distingués de ses bou
     assert.ok(!/secret|my text|Permanently/.test(JSON.stringify(dialog)));
 });
 
+test('sonde : l\'option cochée d\'une boîte est rendue à part ; un état illisible compte comme coché', () => {
+    const radio = (h, id, name, attrs) => h('div', {role: 'radio', id, 'aria-label': name, ...attrs}, h('span', {}, name));
+    const read = (...options) => triggerProbeOf(richDom((h) => [h('div', {role: 'dialog'}, h('h2', {}, 'Remove the message?'), ...options.map(o => o(h)), h('button', {id: 'yes'}, 'Remove'), h('button', {}, 'Cancel'))]))({selector: '#yes'}).controls[0].dialog;
+    const all = 'Unsend for everyone', me = 'Unsend for you';
+    let dialog = read(h => radio(h, 'a', all, {'aria-checked': 'true'}), h => radio(h, 'b', me, {'aria-checked': 'false'}));
+    assert.deepEqual([dialog.options, dialog.chosen], [[all, me], [all]]);
+    dialog = read(h => radio(h, 'a', all, {'aria-checked': 'false'}), h => radio(h, 'b', me, {'aria-checked': 'true'}));
+    assert.deepEqual(dialog.chosen, [me]);
+    assert.deepEqual(read(h => radio(h, 'a', all, {})).chosen, [all]);
+    const box = (checked) => read(h => h('label', {}, h('input', {id: 'c', type: 'checkbox', ...(checked ? {checked: ''} : {})}), 'Also delete for Bob'));
+    assert.deepEqual(box(true).chosen, ['Also delete for Bob']);
+    assert.equal(box(false).chosen, undefined);
+});
+
 test('sonde : la question reste entière et bornée sous une longue liste ou un long texte', () => {
     const dom = richDom((h) => [h('div', {role: 'dialog'}, h('p', {}, 'Delete these files?'), h('ul', {}, ...Array.from({length: 90}, (_, i) => h('li', {}, `file${i}.txt`))),
         h('p', {}, 'x'.repeat(5000) + ' This cannot be undone.'), h('button', {id: 'yes'}, 'Yes'), ...Array.from({length: 40}, (_, i) => h('button', {}, `b${i}`)))]);

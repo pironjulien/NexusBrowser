@@ -137,7 +137,7 @@ what no tool does (computing over page data, calling a page API); for everyday n
   user's to pass: tell them, wait, then check again. Never try to solve it or get around it (no clicking through, no
   retry loop, no other route to the same page).
 - Outward gestures (a click, Enter, Alt+letter, accepted dialog or WebMCP call whose trigger says send, pay, order,
-  publish, call, transfer..., a form or WebMCP submission such as "Submit", "Comment", "Share" or "Forward" that carries entered
+  publish, call, transfer..., or that deletes a message for everyone in a conversation, a form or WebMCP submission such as "Submit", "Comment", "Share" or "Forward" that carries entered
   data, or Enter in a filled composer whose send button has no readable name) are
   refused with an exact-action summary and a one-time token. Present the summary concisely. If the user's explicit
   end-to-end instruction or approval in this conversation already covers the same operation, resend with

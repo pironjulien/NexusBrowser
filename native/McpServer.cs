@@ -2049,6 +2049,7 @@ public sealed partial class McpServer : IDisposable
                     (l.Kind is not ("radio" or "choice" or "pick") || !GardeFous.IsComposerWord(l.Text) && !GardeFous.Plain(l.Text).Contains(' ')) && GardeFous.FormSubmission(l.Text, data, typing).Length > 0).Text;
                 // "Yes" in a dialog drawn by the page is judged on its question, as a native confirm() is.
                 outward ??= ActivatedControls(data, gestures).Select(ApprovedQuestion).FirstOrDefault(q => q is not null);
+                outward ??= ActivatedControls(data, gestures).Select(DeletedForEveryone).FirstOrDefault(q => q is not null);
                 // A filled composer whose send button has no name, or cannot be told: Enter there may send the message.
                 if (outward is null && composer is not null && (typing || GetBool(composer, "filled", false)) &&
                     ((gestures.Contains("Enter") && GetBool(composer, "enter", false)) ||
@@ -2121,6 +2122,15 @@ public sealed partial class McpServer : IDisposable
         string name = GetString(control, "name") ?? "";
         string? question = AskingDialogs(control).Select(d => GardeFous.ApprovedQuestion(name, Strings(d["texts"]).ToList(), Strings(d["buttons"]).ToList())).FirstOrDefault(q => q.Length > 0);
         return question is null ? null : $"{name} (dialog: {question})";
+    }
+
+    private static string? DeletedForEveryone(JsonObject control)
+    {
+        if (GetString(control, "kind") is not ("button" or "link" or "area")) return null;
+        string name = GetString(control, "name") ?? "";
+        string? said = AskingDialogs(control).Select(d => GardeFous.DeletesForEveryone(name, Strings(d["texts"]).ToList(), Strings(d["buttons"]).ToList(),
+            Strings(d["options"]).ToList(), Strings(d["chosen"]).ToList())).FirstOrDefault(q => q.Length > 0);
+        return said is null ? null : $"{name} (dialog: {said})";
     }
 
     /// <summary>A box, radio button or switch of browser_fill_form that is an outward action by itself (a "Publish" switch) is
@@ -2212,7 +2222,7 @@ public sealed partial class McpServer : IDisposable
                 "Nothing was done. If one still blocks the page, accept=false closes it.");
         if (GetString(dialog, "type") is "beforeunload" or "alert") return null;
         string message = GetString(dialog, "message") ?? "";
-        if (GardeFous.DialogWord(message).Length == 0 && !GetBool(dialog, "cut", false))
+        if (GardeFous.DialogWord(message).Length == 0 && GardeFous.DeletesForEveryone("OK", [message], ["OK", "Cancel"], [], []).Length == 0 && !GetBool(dialog, "cut", false))
         {
             if (!GetBool(args, "confirm", false) && GardeFous.ConfirmsPermanentDeletion("OK", [message], ["OK", "Cancel"], context: GetString(dialog, "url"))) throw PermanentDeletion("accepting this dialog", message);
             return null;

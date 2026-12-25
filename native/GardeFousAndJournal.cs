@@ -197,7 +197,7 @@ public static class GardeFous
     /// button and only open a page on a link ("Transfer", "Reserve"). Prices are apart: alone, an amount orders nothing.</summary>
     internal sealed record OutwardRules(Rule Any, Rule Anchored, Regex Open, Regex Buttons);
     internal sealed record DeletionRule(Rule Verb, Rule Permanence, Rule Irreversible, Rule Bin, Rule ToBin, Rule Account, Rule Delay, Rule General, Rule OpenQuestion,
-        Rule Refusal, Rule RefusesToKeep, Rule DeniedDeletion, Rule Approval, Rule BinContext, Rule Told, Rule Weak, Rule AboutAction, Rule Acknowledgement);
+        Rule Refusal, Rule RefusesToKeep, Rule DeniedDeletion, Rule Approval, Rule BinContext, Rule Told, Rule Weak, Rule AboutAction, Rule Acknowledgement, Rule Everyone);
     internal sealed record PolicyData(
         OutwardRules Outward,
         Rule Local,
@@ -269,7 +269,7 @@ public static class GardeFous
                 Any(scripts + "formulaires"), Any(scripts + "phrases"), contexts,
                 new DeletionRule(Deleting("verbe"), Deleting("permanence"), Deleting("irreversible"), Deleting("corbeille"), Deleting("vers_corbeille"), Deleting("compte"), Deleting("delai"), Deleting("generalites"),
                     Deleting("questions_ouvertes"), Deleting("refus"), Deleting("refus_de_garder"), Deleting("suppression_niee"), Deleting("approbation"), Deleting("contexte_corbeille"),
-                    Deleting("participe"), Deleting("verbe_faible"), Deleting("sujet_action"), Deleting("acquiescement")),
+                    Deleting("participe"), Deleting("verbe_faible"), Deleting("sujet_action"), Deleting("acquiescement"), Deleting("pour_tous")),
                 [.. List("injection.motifs").Select(m => Compile(m, "injection.motifs", RegexOptions.None))], ttl);
         }
         catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or FormatException or ArgumentException)
@@ -602,6 +602,62 @@ public static class GardeFous
                 answersTitle && !Announces.IsMatch(flat) && !PageNoun.IsMatch(flat) && !Offers.IsMatch(flat) && OutwardWord(asked, kind: "area").Length > 0) return sentence;
         }
         return "";
+    }
+
+    // "Unsend", "Annuler l'envoi": the verb messaging sites use for taking a message back.
+    private static readonly Regex Unsends = new(@"\bunsen[dt]\w*\b|\bannul\w* (de )?l envoi\b", RegexOptions.Compiled);
+    private static readonly Regex TakesAway = new(@"\bretir(er|ez|e|era)\b", RegexOptions.Compiled); // French for Messenger's "Remove"
+    private static readonly Regex NotEveryone = new(@"\b(not|n t|won t|pas|nicht|no|nao|non|niet|nie) (\w+ )?(for|from|pour|fur|para|per|voor|dla|u)\b", RegexOptions.Compiled);
+    private static readonly Regex OnlySelf = new(@"\b(for|pour) (you|me|yourself|vous|moi|toi)\b(?! (and|et)\b)", RegexOptions.Compiled);
+    // "It stays available for everyone else", "Remove the limits and unlock it for everyone": what everyone gets is another verb's.
+    private static readonly Regex KeepsOrGives = new(@"\b(stays?|remains?|keeps?|visible|(is|be|are) (still )?available|unlock\w*|enabl\w*|rest(e|era|ent|eront)|(est|sera|sont) (toujours )?disponibles?|debloqu\w*|bleib\w*|verfugbar|sichtbar|sigue|seguira|permanece\w*|disponivel|resta|restera|rimane|rimarra|blijf\w*|beschikbaar|zostan\w*|dostepn\w*)\b", RegexOptions.Compiled);
+    private static readonly Regex KeepsOrGivesScripts = new("остан|доступ|залиш|保留|可见|可見|残り|表示され|남아|يبقى|ستبقى", RegexOptions.Compiled);
+    // "You can't delete this message for everyone anymore", "This message was deleted for everyone": nothing is asked.
+    private static readonly Regex NotAsked = new(@"\b(can t|cannot|can not|couldn t|unable to|too old to|(pouvez|peux|peut|pourrez|pourras) (pas|plus)|impossible de|was|were|(has|have) been|a ete|ont ete) (be |le |la |les )?(delet|remov|unsen|eras|supprim|retir|effac)", RegexOptions.Compiled);
+    // A box that adds one person of the conversation ("Also delete for Bob"), not a site, a date or a list.
+    private static readonly Regex AlsoFor = new(@"^(also (delete|remove|unsend) for|(delete|remove|unsend) also for|(supprimer|effacer) (aussi|egalement) (pour|chez)|auch (fur|bei)|(eliminar|borrar|apagar|excluir) tamb(ien|em) para|tamb(ien|em) (eliminar|borrar|apagar|excluir) para|elimina(re)? anche per|ook (verwijderen )?voor|usun (tez|takze|rowniez) (u|dla))\b" +
+        @"(?! (this|these|those|the|that|future|past|all|any|each|every|others?|my|your|our|new|old|older|next|following|ce|cet|cette|ces|les|le|la|l|tous|toutes|chaque|mes|vos|nos|d|die|der|das|den|dem|diese\w*|zukunftige\w*|altere\w*|alle|fechas|el|los|las|est[aeo]s?|futur\w*|as|os|o|a|date|il|lo|gli|i|quest\w*|de|het|deze|dit|\d+)\b)", RegexOptions.Compiled);
+    private static readonly Regex AlsoForScripts = new(@"^(также удалить|удалить также|також видалити|видалити також) (у|в|для) (?!(этого|этих|этой|всех|цього|цих|цієї|всіх|усіх)(?!\p{L}))", RegexOptions.Compiled);
+    private static readonly Regex Conversation = new(@"\b(messages?|chats?|conversations?|discussions?|(chat )?history|historique|nachricht(en)?|unterhaltung(en)?|mensajes?|conversacion(es)?|mensage(m|ns)|conversas?|messaggi\w?|conversazion[ei]|bericht(en)?|gesprek(ken)?|wiadomosc\w*|czat\w*|mesaj\w*|sohbet\w*)\b", RegexOptions.Compiled);
+    private static readonly Regex ConversationScripts = new(@"сообщени|переписк|(?<!\p{L})чат|повідомлен|листуван", RegexOptions.Compiled);
+    private static readonly Regex WholeAudience = new("^(everyone|everybody|tout le monde)$", RegexOptions.Compiled);
+
+    /// <summary>What says that pressing this button of a dialog deletes for the other people of a conversation too: the box
+    /// or radio button chosen beside it ("Unsend for everyone" then "Remove", "Also delete for Bob" then "Delete"), or a
+    /// sentence of the dialog ("This message will be deleted for everyone"). It reaches other people: the accord, as for the
+    /// button "Delete for everyone". "" when it does not, or when the dialog offers that choice and it is not taken.</summary>
+    public static string DeletesForEveryone(string? pressed, IReadOnlyList<string> texts, IReadOnlyList<string> buttons, IReadOnlyList<string> options, IReadOnlyList<string> chosen)
+    {
+        string name = pressed ?? "", flat = Plain(name);
+        bool unsends = Unsends.IsMatch(flat), deletes = unsends || Deletes(name);
+        if (!unsends && Refuses(name) || MovesToBin(name) || AsksForConsent(texts)) return "";
+        bool panel = buttons.Count > 8, answers = !panel && (Approves(name) || flat.Length == 0 && ScriptLabel(name).Length == 0);
+        bool aboutTalk = texts.Append(name).Any(t => Conversation.IsMatch(Plain(t)) || ConversationScripts.IsMatch(Script(t)));
+        if (chosen.FirstOrDefault(Reaches) is { } box &&
+            (deletes || !panel && Deletes(box) || answers && texts.SelectMany(Sentences).Any(Deletes))) return box;
+        // The choice is offered and not taken: "Delete for me", or the box left empty.
+        if (!deletes && !answers || options.Any(Reaches) || buttons.Any(b => b != name && ForAll(b))) return "";
+        // One button under a statement only acknowledges it.
+        if (!deletes && buttons.Append(name).Distinct(StringComparer.Ordinal).Count() < 2) return "";
+        return texts.SelectMany(Sentences).FirstOrDefault(Says) ?? "";
+
+        static bool ForAll(string text) => Policy.Deletion.Everyone.In(Plain(text), Script(text)) && !NotEveryone.IsMatch(Plain(text));
+        static bool Deletes(string text) => Read(text).Verb || Unsends.IsMatch(Plain(text)) || TakesAway.IsMatch(Plain(text));
+        // Another verb in the sentence: the deletion and "for everyone" must then share a clause.
+        static bool Says(string sentence) => ForAll(sentence) && Deletes(sentence) && !NotAsked.IsMatch(Plain(sentence)) && (!KeepsOrGives.IsMatch(Plain(sentence)) && !KeepsOrGivesScripts.IsMatch(Script(sentence)) ||
+            Clauses.Split(sentence).Any(c => ForAll(c) && Deletes(c) && !KeepsOrGives.IsMatch(Plain(c)) && !KeepsOrGivesScripts.IsMatch(Script(c))));
+        // A box that names the deletion, or only whom it is for; "Visible for everyone" is a setting.
+        bool Reaches(string option)
+        {
+            string plain = Plain(option), script = Script(option);
+            if (Unsends.IsMatch(plain)) return !OnlySelf.IsMatch(plain) && !NotEveryone.IsMatch(plain);
+            if (AlsoFor.IsMatch(plain) || AlsoForScripts.IsMatch(script)) return aboutTalk;
+            if (WholeAudience.IsMatch(plain)) return true;
+            var everyone = Policy.Deletion.Everyone;
+            // "Delete for me", then the help under it: "The message will still be visible for everyone else".
+            if (OnlySelf.Match(plain) is { Success: true } self && everyone.Latin!.Match(plain) is { Success: true } others && self.Index < others.Index) return false;
+            return ForAll(option) && (Deletes(option) || everyone.Latin!.Match(plain) is { Success: true, Index: 0 } || everyone.Scripts!.Match(script) is { Success: true, Index: 0 });
+        }
     }
 
     // Where a label or a sentence changes subject: "No, delete everything", "Cancel and delete".

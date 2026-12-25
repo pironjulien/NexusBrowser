@@ -119,6 +119,126 @@ public sealed class DeletionGuardTests
         Assert.Equal("confirm", await Clicked("Cancel my account", Dialog(["Your data will be permanently deleted."], ["Cancel my account", "Go back"])));
     }
 
+    private static JsonObject Chosen(JsonObject dialog, params string[] chosen)
+    {
+        dialog["chosen"] = List(chosen);
+        return dialog;
+    }
+
+    // Found by the review of 2.47.4: real labels of Telegram Web, French Messenger, possessive forms, then what only looks like it.
+    [Fact]
+    public async Task TheOtherFormsOfForEveryoneAreHeldToo()
+    {
+        foreach (string label in new[] { "Delete for me and Bob", "Delete for all members", "Delete the group for all members", "Delete for all", "Supprimer pour tous les membres", "Supprimer pour tous les participants", "Supprimer pour moi et Bob",
+            "Elimina il tuo account", "Elimina l'account", "Excluir a minha conta", "Eliminar a minha conta", "Mijn account verwijderen", "Usuń swoje konto", "Hesabını sil", "Удалить мой аккаунт", "Account löschen", "Mein Konto löschen" })
+            Assert.Equal("accord", await Clicked(label, null));
+        foreach (var (text, box, button) in new[] { ("Do you want to delete and leave the channel?", "Delete for all subscribers", "Delete Channel"), ("Delete 3 messages?", "Unsend My Messages", "Delete"),
+            ("Supprimer le canal ?", "Supprimer pour tous les abonnés", "Supprimer"), ("Supprimer 3 messages ?", "Annuler l'envoi de mes messages", "Supprimer"),
+            ("Pour qui voulez-vous annuler l'envoi de ce message ?", "Annuler l'envoi pour tout le monde", "Retirer"), ("Pour qui voulez-vous retirer ce message ?", "Retirer pour tout le monde", "Terminé"),
+            ("Who do you want to delete this message for?", "Everyone", "Done"), ("Delete the chat?", "For everyone", "Delete"), ("Удалить сообщение?", "Также удалить у Ивана", "Удалить") })
+        {
+            Assert.Equal("accord", await Clicked(button, Chosen(Dialog([text], [button, "Cancel"], box), box)));
+            Assert.Equal("free", await Clicked("Cancel", Chosen(Dialog([text], [button, "Cancel"], box), box)));
+        }
+        Assert.Equal("accord", await Clicked("Delete", Dialog(["Delete this message and its replies for everyone?"], ["Delete", "Cancel"])));
+    }
+
+    [Fact]
+    public async Task ASharedItemOrYouAndEveryoneIsHeldAndTheChoiceForMeIsNot()
+    {
+        foreach (string text in new[] { "Delete this shared file for everyone?", "This shared album will be deleted for everyone.", "Supprimer cet album partagé pour tout le monde ?", "Le fichier partagé sera supprimé pour tout le monde.",
+            "This will delete it for everyone still in the chat.", "Delete this available slot for everyone?", "This message will be deleted for you and everyone in the chat.", "Le message sera supprimé pour vous et tous les participants.",
+            "Ce message sera supprimé pour vous et pour tous les autres participants." })
+            Assert.Equal("accord", await Clicked("Delete", Dialog([text], ["Delete", "Cancel"])));
+        foreach (string label in new[] { "Delete for you and everyone else", "Clear chat for everyone", "Vider la discussion pour tout le monde", "Delete for all users", "Supprimer pour tous les utilisateurs", "Delete the 3 selected messages for everyone",
+            "Supprimer les 3 messages sélectionnés pour tout le monde", "Supprimer le message pour tous" })
+            Assert.Equal("accord", await Clicked(label, null));
+        foreach (string label in new[] { "Delete for me and close", "Supprimer pour moi et fermer", "Remove filter for all", "Supprimer le filtre pour tous" })
+            Assert.Equal("free", await Clicked(label, null));
+        foreach (var (box, button) in new[] { ("Delete for me The message will still be visible for everyone else", "Delete"), ("Supprimer pour moi Le message restera visible pour tout le monde", "Supprimer"),
+            ("Retirer pour vous Le message restera visible pour tous les membres", "Retirer") })
+            Assert.Equal("free", await Clicked(button, Chosen(Dialog(["Message"], [button, "Cancel"], box), box)));
+        foreach (string text in new[] { "You can't delete this message for everyone anymore.", "Vous ne pouvez plus supprimer ce message pour tout le monde.", "This message was deleted for everyone." })
+            Assert.Equal("free", await Clicked("OK", Dialog([text], ["OK", "Undo"])));
+    }
+
+    [Fact]
+    public async Task ATitleASettingOrAnotherListStaysFree()
+    {
+        foreach (string title in new[] { "Wie kann ich mein Konto löschen?", "So können Sie Ihr Konto löschen", "Hilfe: Google-Konto löschen", "WhatsApp-Nachrichten für alle löschen", "Berichten voor iedereen verwijderen: hoe?", "Filter für alle entfernen",
+            "How to delete a message for everyone", "Comment supprimer un message pour tout le monde", "アカウントを削除する方法", "계정 삭제 방법", "如何注销账号" })
+            foreach (string kind in new[] { "link", "area" }) Assert.Equal("free", await Clicked(title, null, kind));
+        foreach (string label in new[] { "アカウントを削除しない", "계정 삭제 안내", "계정 삭제 취소", "如何删除账号" }) Assert.Equal("free", await Clicked(label, null));
+        foreach (var (text, box, button) in new[] { ("Delete this site?", "Also delete data for this site", "Delete"), ("Delete this domain?", "Also delete DNS records for this domain", "Delete"), ("Delete this event?", "Also delete for future dates", "Delete"),
+            ("Supprimer cet événement ?", "Supprimer aussi pour les dates suivantes", "Supprimer"), ("Termin löschen?", "Auch für zukünftige Termine löschen", "Löschen"), ("¿Eliminar el evento?", "Eliminar también para fechas futuras", "Eliminar"),
+            ("Eliminare l'evento?", "Elimina anche per le date future", "Elimina"), ("Remove this photo?", "Visible for everyone", "Remove"), ("Delete rule?", "Apply to mail for all users", "Delete"), ("Deleted files are kept 30 days.", "Visible for everyone", "OK") })
+            Assert.Equal("free", await Clicked(button, Chosen(Dialog([text], [button, "Cancel"], box), box)));
+        foreach (var (text, button) in new[] { ("Der Filter wird auch für ältere E-Mails gelöscht.", "Löschen"), ("The file will be removed from your Drive but will stay available for everyone else.", "Remove"),
+            ("Le fichier sera supprimé de votre espace mais restera disponible pour tout le monde.", "Supprimer"), ("Remove the limits and unlock all features for everyone on your team?", "Continue") })
+            Assert.Equal("free", await Clicked(button, Dialog([text], [button, "Cancel"])));
+    }
+
+    /// <summary>Deleting a message in everyone's conversation reaches other people: the accord, as in NexusWindows.</summary>
+    [Fact]
+    public async Task DeletingForEveryoneNeedsTheAccord()
+    {
+        foreach (string label in new[] { "Delete for everyone", "Unsend for everyone", "Remove for everyone", "Delete message for everyone", "Supprimer pour tous", "Supprimer pour tout le monde",
+            "Supprimer le message pour tout le monde", "Annuler l'envoi pour tout le monde", "Für alle löschen", "Eliminar para todos", "Apagar para todos", "Elimina per tutti", "Voor iedereen verwijderen",
+            "Usuń u wszystkich", "Herkesten sil", "Удалить у всех", "Видалити для всіх", "从所有人删除", "全員から削除", "모두에게서 삭제", "الحذف لدى الجميع" })
+        {
+            Assert.Equal("accord", await Clicked(label, null));
+            // confirm=true alone is not enough: the token is bound to the exact action.
+            Assert.Equal("accord", (await Call("browser_click", Click(confirm: true), Pressed(label, null))).State);
+        }
+        // The dialog of WhatsApp Web: only the button for everyone is held.
+        var both = Dialog(["Delete message?"], ["Delete for everyone", "Delete for me", "Cancel"]);
+        Assert.Equal("accord", await Clicked("Delete for everyone", both));
+        Assert.Equal("accord", (await Call("browser_press_key", Key("Enter"), Pressed("Delete for everyone", both))).State);
+        Assert.Equal("free", await Clicked("Delete for me", both));
+        Assert.Equal("free", await Clicked("Cancel", both));
+        foreach (string label in new[] { "Delete for me", "Supprimer pour moi", "Remove for you", "Supprimer pour tous les projets", "Don't delete for everyone", "Undo send", "Annuler l'envoi", "Unsend" })
+            Assert.Equal("free", await Clicked(label, null));
+    }
+
+    [Fact]
+    public async Task ABoxOrASentenceThatSaysForEveryoneCountsForThePlainButtonBesideIt()
+    {
+        string[] pair = ["Unsend for everyone", "Unsend for you"];
+        JsonObject Messenger(params string[] chosen) => Chosen(Dialog(["Who do you want to unsend this message for?"], ["Cancel", "Remove"], pair), chosen);
+        var held = await Call("browser_click", Click(), Pressed("Remove", Messenger(pair[0])));
+        Assert.Equal("accord", held.State);
+        Assert.Contains(pair[0], (string)held.Answer["error"]!, StringComparison.Ordinal);
+        Assert.Equal("free", await Clicked("Remove", Messenger(pair[1])));
+        Assert.Equal("free", await Clicked("Cancel", Messenger(pair[0])));
+        JsonObject Telegram(params string[] chosen) => Chosen(Dialog(["Do you want to delete this message?"], ["Cancel", "Delete"], "Also delete for Bob"), chosen);
+        Assert.Equal("accord", await Clicked("Delete", Telegram("Also delete for Bob")));
+        Assert.Equal("free", await Clicked("Delete", Telegram()));
+        Assert.Equal("accord", await Clicked("Supprimer", Chosen(Dialog(["Supprimer le message ?"], ["Annuler", "Supprimer"], "Supprimer aussi pour Bob"), "Supprimer aussi pour Bob")));
+        // Said by the dialog itself, on its own button, a plain yes or a button without a name.
+        foreach (var (text, button) in new[] { ("This message will be deleted for everyone in the chat.", "Delete"), ("Unsending will remove the message for everyone, but people may have seen it already.", "Unsend"),
+            ("L'annulation de l'envoi supprimera le message pour tout le monde.", "Annuler l'envoi"), ("Delete this message for everyone?", "Yes"), ("Supprimer ce message pour tous ?", "Oui"), ("Удалить сообщение у всех?", "Да"),
+            ("The message will be removed for everyone.", "") })
+            Assert.Equal("accord", await Clicked(button, Dialog([text], [button, "Cancel"])));
+        foreach (string text in new[] { "This deletes the message for you, not for everyone.", "This won't delete the message for everyone.", "Remove this label from all messages?", "Supprimer ce filtre pour tous les projets ?", "The message stays visible for everyone." })
+            Assert.Equal("free", await Clicked("Delete", Dialog([text], ["Delete", "Cancel"])));
+        Assert.Equal("free", await Clicked("OK", Dialog(["The message was deleted for everyone."], ["OK"])));
+        // A setting that has nothing to do with a deletion.
+        Assert.Equal("free", await Clicked("OK", Chosen(Dialog(["Who can see this?"], ["OK", "Cancel"], "Visible for everyone", "Only me"), "Visible for everyone")));
+        // A native confirm().
+        foreach (string message in new[] { "Delete this message for everyone?", "The message will be deleted for everyone.", "Supprimer ce message pour tout le monde ?" })
+            Assert.Equal("accord", (await Call("browser_handle_dialog", Json("""{"tab_id":7,"accept":true}"""), new JsonObject { ["type"] = "confirm", ["message"] = message })).State);
+    }
+
+    [Fact]
+    public async Task ClosingAnAccountNeedsTheAccordInTheLanguagesOfNexusWindows()
+    {
+        foreach (string label in new[] { "Konto löschen", "Konto kündigen", "Abo kündigen", "Eliminar cuenta", "Cancelar suscripción", "Excluir conta", "Cancelar assinatura", "Elimina account", "Annulla abbonamento",
+            "Account verwijderen", "Abonnement opzeggen", "Usuń konto", "Anuluj subskrypcję", "Hesabı sil", "Aboneliği iptal et", "Удалить аккаунт", "注销账号", "アカウントを削除", "계정 삭제" })
+            Assert.Equal("accord", await Clicked(label, null));
+        foreach (string label in new[] { "Konto", "Cuenta", "Mi cuenta", "Cancelar", "Annulla", "Kontoeinstellungen", "Account", "Abonnement", "账户", "계정" })
+            Assert.Equal("free", await Clicked(label, null));
+    }
+
     [Fact]
     public async Task TheTrashAndWhatIsNotTheQuestionStayFree()
     {

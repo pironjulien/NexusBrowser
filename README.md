@@ -354,7 +354,10 @@ Guard rails are held by the extension and the bridge, not by the agent.
   payment, any confirmation is held ("OK", "Confirm with Face ID"), except in a cookie banner or for choices,
   preferences, an address, a promo code or a delivery slot. A plain yes (Yes, OK, Continue) in a dialog drawn by the page
   is judged on its question ("Send this message to everyone?") or on what it announces ("You are about to send..."), as
-  a native `confirm` is; under a mere title ("Buy tickets"), Next, Continue, Apply and Done stay free. Enter or Space
+  a native `confirm` is. Deleting a message for everyone in a conversation is outward too: a button that says it ("Delete for
+  everyone"), or a plain "Delete" or "Yes" when the box or option chosen in the dialog ("Unsend for everyone", "Also delete
+  for Bob") or its text says so; "Delete for me" is free, and a site that
+  deletes for everyone without saying so (Discord) is not recognised. Under a mere title ("Buy tickets"), Next, Continue, Apply and Done stay free. Enter or Space
   after a key that moves the focus (Tab, F6) in the same call is refused with nothing done: sent alone with
   `browser_press_key`, it is checked on the control that has the focus. A space typed after a letter is text ("Paul",
   Tab, "Martin Luther" goes through). The same holds after an arrow, Home, End or Page key when the focus is on a button,

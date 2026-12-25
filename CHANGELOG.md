@@ -5,6 +5,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.47.4] - 2026-12-25
+
+### Security
+- Deleting a message for everyone in a web conversation asked for nothing. It now needs the user's accord for that exact
+  action, as in NexusWindows: a button that says it ("Delete for everyone", "Supprimer pour tous", "Delete for me and Bob"), a
+  plain "Delete", "Remove" or "Yes" when the box or option chosen in the dialog says it ("Unsend for everyone", "Also delete
+  for Bob") or when its text does, and accepting such a `confirm`. "Delete for me" stays free. Limit: a site that deletes for
+  everyone without saying so (Discord: "Are you sure you want to delete this message?") is not recognised.
+- Closing an account or a subscription needs the accord in the other languages NexusWindows covers ("Konto löschen",
+  "Eliminar cuenta", "Usuń konto", "注销账号"...). It was asked in English and French only.
+
 ## [2.47.3] - 2026-12-24
 
 ### Fixed
@@ -3065,7 +3076,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.4...HEAD
+[2.47.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...v2.47.4
 [2.47.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...v2.47.3
 [2.47.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.1...v2.47.2
 [2.47.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.0...v2.47.1
