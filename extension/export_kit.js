@@ -106,6 +106,9 @@ function agyExportKit() {
         } catch (_) { /* style illisible (élément détaché ou d'un autre document) : jugé visible, rien n'est perdu */ }
         return false;
     }
+    // Page de liste rendue en entier (findList) : ses entrées et leurs enveloppes, où tout est gardé sauf code, contrôles, éléments
+    // cachés et boîtes ; les blocs de liens du reste de la page aussi (autre sorte d'entrée).
+    let listed = null;
     // Mémo par export (score et bruit sont recalculés pour chaque ancêtre de chaque paragraphe sinon).
     let memo = null;
     function cache() { if (!memo) memo = { noise: new Map(), len: new Map(), links: new Map() }; return memo; }
@@ -135,10 +138,17 @@ function agyExportKit() {
     /** Bruit : retiré du contenu, sauf la racine choisie et ses ancêtres (protect). */
     function isNoise(el, protect) {
         if (protect && protect.has(el)) return false;
+        if (listed && listed.has(el)) return SKIP_ALWAYS.has(tagOf(el)) || isHidden(el) || attr(el, "aria-modal") === "true";
+        // Au rendu seulement (la racine choisie n'en dépend pas) : panneaux rangés dans un role=tablist (fiche produit, accordéon)
+        // gardés, seules les étiquettes partent.
+        if (protect && holdsPanels(el)) return isHidden(el);
+        if (protect && isRole(el, "tab") && ancestors(el).some(a => holdsPanels(a) && !protect.has(a))) return true;
         const c = cache().noise;
         if (!c.has(el)) c.set(el, computeNoise(el));
         return c.get(el);
     }
+    function isRole(el, role) { return String(attr(el, "role") || "").toLowerCase() === role; }
+    function holdsPanels(el) { return isRole(el, "tablist") && descendants(el).some(d => isRole(d, "tabpanel")); }
     function computeNoise(el) {
         const tag = tagOf(el);
         if (SKIP_ALWAYS.has(tag)) return true;
@@ -158,7 +168,7 @@ function agyExportKit() {
             const hasField = descendants(el).some(d => ["INPUT", "TEXTAREA", "SELECT"].includes(tagOf(d)));
             if (hasField && textLen(el) < 500) return true;
         }
-        if (tag === "UL" || tag === "OL" || tag === "DIV" || tag === "SECTION") {
+        if (!listed && (tag === "UL" || tag === "OL" || tag === "DIV" || tag === "SECTION")) {
             // Liste ou bloc fait presque uniquement de liens (menu, « à lire aussi ») : retiré.
             const len = textLen(el);
             if (len > 0 && len < 1000 && linkDensity(el) > 0.8 && descendants(el).filter(d => tagOf(d) === "A").length >= 3) return true;
@@ -269,6 +279,58 @@ function agyExportKit() {
             if ((s !== undefined && s >= threshold) || (tagOf(sib) === "P" && len > 80 && linkDensity(sib) < 0.25) || holdsTitle(sib)) roots.push(sib);
         }
         return { roots: roots.length ? roots : [best], method: "scored", main: best };
+    }
+
+    // Page de liste (forum, résultats, flux de messages) : ses entrées sont presque tout son texte, mais chacune est courte
+    // et faite de liens, donc prise pour un menu, ou une seule est prise pour l'article.
+    const LIST_ITEM = /^(LI|ARTICLE|TR|article|listitem|row)$/;
+    const LIST_MIN_ITEMS = 5;
+    const KEPT_MIN = 0.2;  // part du texte visible en dessous de laquelle une liste est rendue en entier
+    const KEPT_SAID = 0.5;  // et en dessous de laquelle la réponse dit ce qui manque
+    /** Zone principale de la page : son seul <main>, sinon le corps. */
+    function mainArea(doc) {
+        const body = doc.body || doc.documentElement;
+        const mains = descendants(body).filter(e => (tagOf(e) === "MAIN" || isRole(e, "main")) && !isHidden(e));
+        return mains.length === 1 ? mains[0] : body;
+    }
+    /** La racine choisie porte du texte suivi, et le <h1> (le sien, sinon celui de la zone) est comme lui hors des entrées ou dans la même : un article. */
+    function holdsArticle(roots, items, area) {
+        const all = roots.flatMap(r => [r, ...descendants(r)]);
+        const h1 = [...all, ...descendants(area)].find(e => tagOf(e) === "H1" && !isHidden(e));
+        const entry = (el) => [el, ...ancestors(el)].find(a => items.has(a));
+        return Boolean(h1) && all.some(e => (tagOf(e) === "P" || (["DIV", "SECTION"].includes(tagOf(e)) && !kids(e).some(k => k.nodeType === 1 && BLOCK_TAGS.has(tagOf(k)))))
+            && textLen(e) >= 25 && linkDensity(e) < 0.5 && entry(e) === entry(h1) && !insideNoise(e, null));
+    }
+    /**
+     * Les entrées semblables qui portent l'essentiel du texte de la zone, sinon null. Même balise d'entrée, ou même chemin
+     * jusqu'au premier lien (les parties d'une page ne l'ont pas), comptées dans toute la zone : une liste coupée par jour ou
+     * dont chaque entrée a son enveloppe reste une liste.
+     */
+    function findList(area) {
+        const paths = new Map();  // élément -> balises jusqu'à son premier lien, null sans lien
+        const inner = descendants(area);
+        for (const el of inner.slice().reverse()) {
+            const next = kids(el).find(k => k.nodeType === 1 && (tagOf(k) === "A" || paths.get(k)));
+            paths.set(el, next ? tagOf(next) + " " + (tagOf(next) === "A" ? "" : paths.get(next)) : null);
+        }
+        const groups = new Map();
+        for (const el of inner) {
+            const role = String(attr(el, "role") || "").toLowerCase();
+            const tag = LIST_ITEM.test(role) ? role : tagOf(el);
+            const item = LIST_ITEM.test(tag);
+            if (!item && !(["DIV", "SECTION"].includes(tag) && paths.get(el))) continue;
+            const key = item ? tag : `${tag} ${paths.get(el)}`;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(el);
+        }
+        let best = null;
+        for (const group of groups.values()) {
+            const items = group.filter(k => textLen(k) >= 10 && !isHidden(k) && !insideNoise(k.parentNode, null));
+            const size = items.reduce((sum, k) => sum + textLen(k), 0);
+            if (items.length < LIST_MIN_ITEMS || size * 2 < textLen(area) || (best && size <= best.size)) continue;
+            best = { items: new Set(items), size };
+        }
+        return best && best.items;
     }
 
     // Représentation intermédiaire : blocs {t:h|p|list|pre|quote|table|hr} et éléments en ligne
@@ -633,6 +695,7 @@ function agyExportKit() {
      */
     function pageExport(spec, locatorKit) {
         memo = null;
+        listed = null;
         spec = spec || {};
         const format = String(spec.format || "markdown").toLowerCase();
         const fmt = format === "md" ? "markdown" : format === "txt" ? "text" : format;
@@ -665,20 +728,39 @@ function agyExportKit() {
             const found = findMainRoot(doc);
             roots = found.roots; method = found.method; main = found.main;
         }
-        const protect = new Set();
-        for (const r of roots) { protect.add(r); for (const a of ancestors(r)) protect.add(a); }
-        const stats = { headings: 0, paragraphs: 0, lists: 0, links: 0, images: 0, tables: 0, code_blocks: 0, words: 0 };
-        const ctx = { protect, base, stats, page: String(pageLocation() || base).split("#")[0] };
-        let blocks = convert(roots, ctx);
-        const meta = metadata(doc, main);
-        // Titre en tête quand le contenu n'en a pas (racine choisie sous le <h1>).
-        const firstHeading = blocks.find(b => b.t === "h");
-        const titled = firstHeading && blocks.indexOf(firstHeading) < 3 && clean(inlineText(firstHeading.inl)) === meta.title;
-        if (meta.title && !spec.selector && !spec.locator && !titled) {
-            blocks = [{ t: "h", level: 1, inl: [{ t: "text", v: meta.title }] }, ...blocks];
+        const render = () => {
+            const protect = new Set();
+            for (const r of roots) { protect.add(r); for (const a of ancestors(r)) protect.add(a); }
+            const stats = { headings: 0, paragraphs: 0, lists: 0, links: 0, images: 0, tables: 0, code_blocks: 0, words: 0 };
+            const ctx = { protect, base, stats, page: String(pageLocation() || base).split("#")[0] };
+            let blocks = convert(roots, ctx);
+            const meta = metadata(doc, main);
+            // Titre en tête quand le contenu n'en a pas (racine choisie sous le <h1>).
+            const firstHeading = blocks.find(b => b.t === "h");
+            const titled = firstHeading && blocks.indexOf(firstHeading) < 3 && clean(inlineText(firstHeading.inl)) === meta.title;
+            if (meta.title && !spec.selector && !spec.locator && !titled) {
+                blocks = [{ t: "h", level: 1, inl: [{ t: "text", v: meta.title }] }, ...blocks];
+            }
+            const text = renderText(blocks);
+            stats.words = (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
+            return { blocks, stats, meta, text };
+        };
+        let done = render();
+        // Contenu choisi seul : a-t-il gardé l'essentiel de ce que la page montre ? Sinon, une liste est rendue en entier ; le reste est dit.
+        const area = spec.selector || spec.locator ? null : mainArea(doc);
+        const visible = area ? clean(area.innerText).length : 0;
+        if (clean(done.text).length < visible * KEPT_MIN) {
+            listed = new Set();
+            memo.noise.clear();
+            const items = findList(area);
+            if (items && !holdsArticle(roots, items, area)) {
+                listed = new Set([...items].flatMap(item => [item, ...ancestors(item), ...descendants(item)]));
+                roots = [area]; method = "list"; main = area;
+                done = render();
+            }
         }
-        const text = renderText(blocks);
-        stats.words = (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) || []).length;
+        const { blocks, stats, meta, text } = done;
+        const kept = clean(text).length;
         const full = fmt === "markdown" ? renderMd(blocks) : fmt === "text" ? text : renderHtml(blocks);
         const b = bound(full, maxChars(spec.maxChars));
         if (!b.total_chars) return { error: "No readable content found in the exported area" };
@@ -691,6 +773,8 @@ function agyExportKit() {
             chars: b.content.length,
             total_chars: b.total_chars,
             truncated: b.truncated,
+            ...(visible >= 500 && kept < visible * KEPT_SAID ? { note: `Only ${kept} of the ${visible} visible characters of the page's main area were kept: ` +
+                "for the rest, export it with selector or locator, or read browser_axtree (mode=snapshot)." } : {}),
             metadata: meta,
             root: {
                 method,

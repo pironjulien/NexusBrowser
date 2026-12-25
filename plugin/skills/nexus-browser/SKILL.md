@@ -23,6 +23,9 @@ Do not create a question card just to report progress.
   out: `reuse=False` opens a second tab beside the user's, only for when theirs must keep its page (text being typed, a
   page they asked to keep). To act on any other tab of the user's, only when they asked: `browser_adopt_tab(tab_id, user_asked=True)`,
   then `browser_release_tab(tab_id)` at the end.
+- A page you open or navigate to in your own tab loads at full speed, as if visible (10 s at most), then goes back to
+  the background. Behind, a page that makes sound by itself
+  is muted, not paused, until the user looks at it or you act on it (click, key, scroll...).
 - Tabs your tab opens (`target=_blank` links, popups, sign-in windows) are yours too and stay in the background
   (the tab the user is looking at keeps the foreground): find them with `browser_list_tabs()`, which shows each tab's owner and state; `browser_active_tab()` reads the user's active tab.
   Only your own tabs (opened or adopted) show their full title and URL; the user's and other agents' tabs show their
@@ -71,7 +74,7 @@ Do not create a question card just to report progress.
 - `browser_upload` hands Chrome the file's real path and checks its size in the page (0 bytes or a mismatch: the
   input is emptied, `not_done`); the same file put again in the same field is refused while the page is still
   sending. Before submitting, check that the page lists each file once.
-- `browser_export(tab_id)`: main content as Markdown. Avoid `browser_content(mode="html")` and the raw
+- `browser_export(tab_id)`: main content as Markdown; a `note` says when less than half of the visible text was kept. Avoid `browser_content(mode="html")` and the raw
   `browser_axtree` (default `mode="full"`) on heavy pages.
 - Chrome Web Store and `chrome://` pages are protected by Chrome: no extension can read them (`protected_page`).
   Opening or navigating your tab to them still works. To read or act on them, use NexusWindows when it is

@@ -168,7 +168,9 @@ each other first: they ran together. Each number is recomputed from the linked r
 - agent-browser hid the person's tab in shared mode, as in the earlier runs.
 - Focus emulation (`Emulation.setFocusEmulationEnabled`), which Playwright MCP and agent-browser use, gave nothing in the
   one-off runs: on an idle tab a capture took as long or never came, with it or without, and the page saw
-  `visibilitychange`, `focus` and `blur`. NexusBrowser still never uses it for a read.
+  `visibilitychange`, `focus` and `blur`. NexusBrowser still never uses it for a read. It does
+  use it, for 10 s at most, while a page that the agent asked for loads in its own tab: there it lifts Chrome's one-second
+  limit on the timers of a hidden page, which a tiny screencast does not.
 - `screenshot-changed` clicks first, and a click does turn that emulation on: with software drawing 2.46.6 was already as
   fast there. The image is the page's at the moment of the call: NexusBrowser's showed the new chart in all 20 trials of
   2.47.0 kept here.

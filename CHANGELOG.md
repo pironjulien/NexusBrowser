@@ -5,6 +5,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.48.0] - 2026-12-25
+
+### Changed
+- A page that the agent opens or navigates to (`browser_new_tab`, `browser_navigate`, `browser_reload`, a link that opens a
+  tab) now loads at full speed in the background. Chrome wakes the timers of a hidden page once a second, and a site that
+  loads its scripts in waves paid that second at each wave: the menu of a Magento shop was readable after 6.7 to 7.0 s, now
+  0.2 to 0.5 s. The page believes it is visible until it has been quiet for 1 s, 10 s at most, then is hidden again. The
+  tab is never shown; the user's own tabs, adopted ones included, and a tab in front of the user are left as they are.
+- If such a page makes sound by itself, then or later, the tab is muted at once, until the user looks at it, the agent acts on
+  it, or it is handed back. Nothing is paused, and a tab or a site the user muted stays muted. Limit: Chrome no longer applies a
+  later "Mute site" to a tab that was muted this way.
+
+### Fixed
+- `browser_new_tab` on a page that opens a dialog while loading reports the dialog, as `browser_navigate` does. A page that answers
+  nothing (endless script, dialog opened before the tab could be watched) no longer makes opening, navigating, reloading or
+  closing its tab wait until the 20 s limit.
+- `browser_export` kept almost nothing of some list pages and said `truncated: false`. When it keeps less than a fifth of the
+  visible text, has no article (title and text) and the page is a list of similar entries, it now exports the whole list
+  (`root.method`: `list`): a forum's new posts 165 to 3,556 characters, its front list 89 to 3,926.
+- `browser_export` dropped the open panels placed inside a tab list along with the tab labels: Magento product pages lost their
+  description, accordions everything.
+- `browser_export` says in `note` when it kept less than half of the text visible in the page's main area.
+- `browser_axtree` right after an opening returned an empty tree as a success. While the tree is empty and the page is loading
+  or less than 5 s old, it is read again, for 5 s at most; still empty, the answer says so.
+
 ## [2.47.6] - 2026-12-25
 
 ### Changed
@@ -3091,7 +3116,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...HEAD
+[2.48.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.6...v2.48.0
 [2.47.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.5...v2.47.6
 [2.47.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...v2.47.5
 [2.47.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.2...v2.47.3

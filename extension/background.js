@@ -148,6 +148,7 @@ const OWNERS_KEY = "nexusBrowserTabOwners";
 const STOP_KEY = "nexusBrowserStopUntil";
 const SEEN_KEY = "nexusBrowserClientSeen";
 const DOWNLOADS_KEY = "nexusBrowserDownloadOwners";
+const QUIET_KEY = "nexusBrowserQuietTabs";  // chrome.storage.session
 // Seul client admis à recharger l'extension : l'installeur (NexusBrowser.exe --refresh-extension, lancé par install.ps1).
 const INSTALLER_AGENT = "Installer";
 const DOWNLOAD_OWNERS_MAX = 200;  // téléchargements attribués gardés en mémoire (les plus anciens oubliés)
@@ -155,6 +156,7 @@ const DOWNLOAD_OWNERS_MAX = 200;  // téléchargements attribués gardés en mé
 const SESSION_DEAD_MS = Math.round(1.618 * 60000);
 const SEEN_SAVE_MS = 15000;  // date de vie écrite au plus toutes les 15 s par session (pas une écriture par commande)
 const tabOwners = new Map();  // tabId -> { agent, client, adopted, since }
+const quietTabs = new Set();  // onglets chargés comme visibles, ni vus ni touchés depuis (applySound)
 const clientSeen = new Map();  // clientKey -> dernier signe de vie (ms) ; 0 : session morte (processus disparu)
 const seenSaved = new Map();  // clientKey -> date de vie déjà écrite dans chrome.storage.local
 // downloadId -> { agent, client } : téléchargement attribué par wait_download à un onglet de ce client. Seul ce client
@@ -209,6 +211,10 @@ async function noteClientAlive(client, gone) {
 }
 
 async function loadExtensionState() {
+    try {
+        const stored = await chrome.storage.session.get(QUIET_KEY);
+        for (const tabId of /** @type {number[]} */ (stored[QUIET_KEY] || [])) quietTabs.add(tabId);
+    } catch (error) { swallowed("quiet tabs of the previous worker", error); }
     try {
         const stored = await chrome.storage.local.get([OWNERS_KEY, STOP_KEY, SEEN_KEY, DOWNLOADS_KEY]);
         const owners = stored?.[OWNERS_KEY];
@@ -295,6 +301,7 @@ async function rememberTabOwner(tabId, client, how = "created", extra = {}, prev
 }
 
 async function forgetTabOwner(tabId) {
+    letSound(tabId);
     if (!tabOwners.delete(tabId)) return false;
     await saveExtensionState();
     return true;
@@ -884,6 +891,7 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         if (!params?.frame?.parentId && !source.sessionId) {
             resetNetworkTracking(source.tabId);
             writeGestures.delete(source.tabId);
+            mainDocumentArrived(source.tabId);
         }
         // Cadre hors processus : Chrome n'y annonce pas la fin des mondes. Un numéro d'avant pourrait en désigner un autre.
         if (source.sessionId && params?.frame?.id) {
@@ -985,8 +993,10 @@ if (chrome.tabs?.onActivated?.addListener) {
         if (seen?.current === tabId) return;
         activeTabs.set(windowId, { current: tabId, previous: seen ? seen.current : null, at: Date.now() });
         // Activation annoncée après la boîte : même règle.
-        if (pendingDialogs.has(tabId)) keepDialogTabBehind(tabId).catch(() => {});
-        if (openedTabs.has(tabId)) keepOpenedTabBehind(tabId).catch(() => {});
+        const behind = [pendingDialogs.has(tabId) && keepDialogTabBehind(tabId).catch(() => {}),
+            openedTabs.has(tabId) && keepOpenedTabBehind(tabId).catch(() => {})];
+        // Regardé après coup : l'onglet que Chrome vient de mettre devant tout seul est déjà rendu à l'arrière.
+        Promise.all([extensionStateReady, ...behind]).then(() => tabShown(tabId));
     });
     // Service worker (re)lancé : onglets actifs du moment, pour connaître celui d'avant à la prochaine activation.
     Promise.resolve(chrome.tabs.query?.({ active: true })).then((tabs) => {
@@ -995,6 +1005,17 @@ if (chrome.tabs?.onActivated?.addListener) {
         }
     }).catch(() => {});
 }
+
+// Fenêtre restaurée ou revenue devant : son onglet actif est vu.
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+    if (windowId < 0) return;
+    Promise.all([chrome.tabs.query({ active: true, windowId }), extensionStateReady])
+        .then(([[tab]]) => tab && tabShown(tab.id)).catch(error => swallowed("tab of the focused window", error));
+});
+// Son qui commence après le chargement.
+chrome.tabs?.onUpdated?.addListener((tabId, change) => {
+    if (change.audible) extensionStateReady.then(() => { if (quietTabs.has(tabId)) applySound(tabId); });
+});
 
 if (chrome.tabs?.onRemoved?.addListener) {
     chrome.tabs.onRemoved.addListener((tabId) => {
@@ -1020,6 +1041,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
             pending.reject(new Error("Tab closed during file upload"));
         }
         activeUploads.delete(tabId);
+        awaitedLoads.delete(tabId);
         extensionStateReady.then(() => forgetTabOwner(tabId)).catch(() => {});
     });
 }
@@ -1030,7 +1052,7 @@ if (chrome.tabs?.onRemoved?.addListener) {
 // (lien target=_blank, window.open). Jamais openerTabId de tabs.onCreated : Chrome le renseigne aussi pour un onglet
 // que l'utilisateur ouvre lui-même (Ctrl+T, bouton +, Alt+Entrée dans la barre d'adresse) pendant que l'onglet de
 // l'agent est devant, et cet onglet de l'utilisateur passait à l'agent, qui pouvait le piloter ou le fermer.
-function inheritOpenerOwner(tabId, openerTabId) {
+function inheritOpenerOwner(tabId, openerTabId, url) {
     extensionStateReady.then(async () => {
         const opener = Number.isInteger(openerTabId) ? tabOwners.get(openerTabId) : null;
         if (!Number.isInteger(tabId) || !opener || opener.adopted || tabOwners.has(tabId)) return;
@@ -1038,8 +1060,11 @@ function inheritOpenerOwner(tabId, openerTabId) {
             agent: opener.agent, client: opener.client, adopted: false, since: Date.now(), openedBy: openerTabId
         });
         openedTabs.set(tabId, { opener: openerTabId, since: Date.now() });
-        keepOpenedTabBehind(tabId).catch(() => {});
+        const behind = keepOpenedTabBehind(tabId).catch(() => {});
         await saveExtensionState();
+        await behind;
+        // Ouvert par un geste de l'agent (pas par la page seule) : chargé à pleine vitesse, comme un onglet qu'il ouvre.
+        if (Date.now() - (lastActionAt.get(openerTabId) || 0) < DIALOG_ACTIVATION_MS) await renderOpenedTab(tabId, url);
     }).catch(() => {});
 }
 
@@ -1076,7 +1101,7 @@ async function keepOpenedTabBehind(tabId) {
     } catch (error) { swallowed("opened tab kept behind", error); }
 }
 if (chrome.webNavigation?.onCreatedNavigationTarget?.addListener) {
-    chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => inheritOpenerOwner(details?.tabId, details?.sourceTabId));
+    chrome.webNavigation.onCreatedNavigationTarget.addListener((details) => inheritOpenerOwner(details?.tabId, details?.sourceTabId, details?.url));
 }
 // Onglet remplacé par Chrome (prérendu, navigation instantanée) : la propriété suit le nouvel identifiant.
 if (chrome.tabs?.onReplaced?.addListener) {
@@ -1278,6 +1303,7 @@ async function handleCommand(req) {
     const gestureAt = Date.now();
     // Avant le geste : une navigation qu'il déclenche efface la trace (page neuve).
     if (tabId !== null && WRITE_GESTURES.has(action)) writeGestures.set(tabId, gestureAt);
+    if (tabId !== null && GESTURE_ACTIONS.has(action) && !SILENT_GESTURES.has(action)) letSound(tabId);
     let result;
     try {
         result = await routeCommand({ action, params }, client);
@@ -1459,6 +1485,7 @@ async function waitSaved(params = {}) {
 // jointes à sa réponse ; les lectures n'en déclenchent pas.
 const GESTURE_ACTIONS = new Set(["click", "fill", "check", "type_keys", "press_key", "select_option", "hover", "scroll",
     "drag_and_drop", "upload", "handle_dialog", "navigate", "reload"]);
+const SILENT_GESTURES = new Set(["handle_dialog", "navigate", "reload"]);  // ne disent pas que l'agent veut entendre la page
 const PAGE_ERRORS_LISTED = 3;
 const PAGE_ERROR_MESSAGE_CHARS = 200;
 const PAGE_ERROR_FILE_CHARS = 60;
@@ -3401,7 +3428,140 @@ const focusEmulatedTabs = new Set();
 
 function forgetFocusEmulation(tabId) {
     for (const key of [...focusEmulatedTabs]) if (key.startsWith(`${tabId}|`)) focusEmulatedTabs.delete(key);
+    endLoading(tabId).catch(error => swallowed("end of a loading hold", error));
 }
+
+// Chargement d'une page de l'agent. Chrome ne réveille les minuteries d'une page cachée qu'une fois par seconde : un site qui
+// charge ses scripts par vagues (RequireJS de Magento : une minuterie par vague) était prêt 20 fois plus tard qu'un onglet
+// visible (mesuré le 25/12 : 6,9 s contre 0,3 s). Seule l'émulation du focus lève ce frein (ni le flux d'images ni
+// setWebLifecycleState). Elle est donc tenue pendant le chargement que l'agent a demandé, dans ses propres onglets et jamais
+// devant l'utilisateur, puis levée : une lecture ne l'active toujours pas. Une page cachée ne lance pas ses vidéos ; une page
+// qui se croit visible, si : voir applySound.
+const LOADING_QUIET_MS = 1000;  // page chargée et plus aucune requête utile depuis ce temps : prête
+const LOADING_MAX_MS = 10000;  // au plus, par chargement demandé, même si la page se recharge sans cesse
+const LOADING_POLL_MS = 100;
+const loadingTabs = new Map();  // tabId -> { on: début de l'émulation, at: début du chargement }
+const awaitedLoads = new Map();  // tabId -> heure d'une navigation demandée dont le document n'est pas encore là
+
+/**
+ * Navigation demandée par l'agent : l'émulation part quand le nouveau document arrive (Page.frameNavigated), pas avant,
+ * sinon la page quittée se croirait regardée (message marqué lu, vidéo lancée).
+ */
+function awaitLoad(tabId) {
+    awaitedLoads.set(tabId, Date.now());
+}
+
+function mainDocumentArrived(tabId) {
+    const asked = awaitedLoads.get(tabId);
+    awaitedLoads.delete(tabId);
+    if (asked && Date.now() - asked < NAVIGATION_SETTLE_MS) {
+        startLoading(tabId).catch(error => swallowed("rendering while loading", error));
+    }
+}
+
+/** Onglet tout juste ouvert par l'agent, derrière : débogueur attaché et rendu dès le début de sa page. */
+async function renderOpenedTab(tabId, url) {
+    if (!/^https?:/i.test(String(url || "")) || isChromeProtectedPage(url) || stopActive()) return;
+    if (await tryDebugger(tabId, "debugger of a new tab")) {
+        await startLoading(tabId).catch(error => swallowed("rendering of a new tab", error));
+    }
+}
+
+/** Onglet que l'utilisateur a sous les yeux : actif dans une fenêtre qui n'est pas réduite. */
+async function isInFront(tab) {
+    return Boolean(tab?.active) && (await chrome.windows.get(tab.windowId)).state !== "minimized";
+}
+
+async function startLoading(tabId) {
+    const owner = tabOwners.get(tabId);
+    if (!owner || owner.adopted) return;  // l'onglet de l'utilisateur, même confié, n'est pas concerné
+    quietTabs.add(tabId);
+    saveQuietTabs();
+    const held = loadingTabs.get(tabId);
+    if (held) held.at = Date.now();  // autre page demandée avant la fin
+    await applySound(tabId);
+    const target = { tabId };
+    // Devant l'utilisateur ou touché pendant cette attente ; émulation déjà là : chargement tenu, ou geste, qui la garde.
+    if (!quietTabs.has(tabId) || focusEmulatedTabs.has(sessionKey(target))) return;
+    const load = { on: Date.now(), at: Date.now() };
+    loadingTabs.set(tabId, load);
+    focusEmulatedTabs.add(sessionKey(target));
+    // Surveillé tout de suite : une page bloquée (boîte, script sans fin) ne répond pas à la commande.
+    Promise.all([watchLoading(tabId, load), chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: true })]).catch(async error => {
+        swallowed("rendering while loading", error);
+        if (loadingTabs.get(tabId) === load) await endLoading(tabId);
+    });
+}
+
+/** Fin du chargement : page prête, délai atteint, boîte de dialogue, ou onglet venu devant l'utilisateur. */
+async function watchLoading(tabId, load) {
+    let busyAt = load.at;
+    while (loadingTabs.get(tabId) === load) {
+        // Pas sleepMs : l'arrêt d'urgence détache le débogueur, ce qui termine cette attente.
+        await new Promise(resolve => { setTimeout(resolve, LOADING_POLL_MS); });
+        const tab = await chrome.tabs.get(tabId);
+        const now = Date.now();
+        if (tab.pendingUrl || tab.status === "loading" || openRequests(tabId).active.length) busyAt = now;
+        if (pendingDialogs.has(tabId) || now - busyAt >= LOADING_QUIET_MS || now - load.at >= LOADING_MAX_MS || await isInFront(tab)) break;
+    }
+    if (loadingTabs.get(tabId) === load) await endLoading(tabId);
+}
+
+/** Seule fin d'un chargement tenu, quel qu'en soit le motif. keepVisible : le geste qui arrive garde l'émulation. */
+async function endLoading(tabId, keepVisible = false) {
+    if (!loadingTabs.delete(tabId)) return;
+    const target = { tabId };
+    if (!keepVisible && focusEmulatedTabs.delete(sessionKey(target))) {
+        chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: false })
+            .catch(error => swallowed("end of rendering while loading", error));
+    }
+    await applySound(tabId);
+}
+
+function saveQuietTabs() {
+    chrome.storage.session.set({ [QUIET_KEY]: [...quietTabs] }).catch(error => swallowed("quiet tabs", error));
+}
+
+/**
+ * Son d'un onglet suivi (quietTabs) : coupé dès qu'il en sort, jusqu'à ce que l'onglet soit vu, touché par un geste de l'agent,
+ * rendu ou fermé (letSound). Jamais coupé d'avance : Chrome n'applique plus à un onglet dont une extension a touché le son le
+ * réglage du site (« Couper le son du site »). Rien n'est mis en pause. Appelé à chaque changement ; ce que l'utilisateur a
+ * coupé ou rétabli reste (Chrome dit qui a changé le son).
+ */
+async function applySound(tabId) {
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        if (quietTabs.has(tabId) && await isInFront(tab) && quietTabs.delete(tabId)) saveQuietTabs();
+        // Plus aucune attente d'ici à la commande : un geste passé entre-temps est vu.
+        const { muted, reason, extensionId } = tab.mutedInfo || {};
+        const quiet = quietTabs.has(tabId) && tab.audible;
+        if (quiet && !muted && reason !== "user") await chrome.tabs.update(tabId, { muted: true });
+        else if (!quiet && muted && extensionId === chrome.runtime.id) await chrome.tabs.update(tabId, { muted: false });
+    } catch (error) { if (!TAB_GONE.test(String(error?.message || error))) swallowed("sound of a tab", error); }
+}
+
+/** Onglet touché par un geste de l'agent, rendu ou fermé : plus suivi, son rendu. */
+function letSound(tabId) {
+    if (!quietTabs.delete(tabId)) return;
+    saveQuietTabs();
+    applySound(tabId);
+}
+
+async function tabShown(tabId) {
+    try {
+        if (quietTabs.has(tabId) && await isInFront(await chrome.tabs.get(tabId))) letSound(tabId);
+    } catch (error) { if (!TAB_GONE.test(String(error?.message || error))) swallowed("sound of a tab shown", error); }
+}
+
+// Service worker relancé : un chargement tenu est fini (le débogueur, lui, est resté attaché) ; un onglet que l'extension avait
+// coupé et ne suit plus (chrome.storage.session est vidé par un rechargement de l'extension) retrouve son son.
+extensionStateReady.then(async () => {
+    for (const tabId of quietTabs) {
+        if (loadingTabs.has(tabId)) continue;
+        chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});  // plus attaché
+    }
+    for (const tab of await chrome.tabs?.query?.({ muted: true }) || []) if (tab.mutedInfo?.extensionId === chrome.runtime.id) await applySound(tab.id);
+}).catch(error => swallowed("sound after an extension restart", error));
 const FOCUS_EMULATION_SETTLE_MS = 150;
 const FOCUS_EMULATION_SAFE_MS = 30;
 // Iframe hors processus : son propre processus de rendu prend l'émulation plus tard (mesuré le 15/10 : premier clic
@@ -3442,13 +3602,19 @@ async function pageSays(target, expression) {
  * Page d'un onglet en arrière-plan : Chrome y ignore les appuis de souris CDP tant qu'elle ne se croit pas active
  * (mesuré le 15/10 sur le vrai Chrome : page HTTP, mouseMoved reçu mais mousePressed/Released perdus, aucun
  * pointerdown ; émulation du focus activée → clic de confiance reçu). Elle rend aussi la page visible (rendu et
- * chargement paresseux repris). Activée seulement avant une action de souris, de clavier ou un défilement, jamais sur
- * une simple lecture ; levée par Chrome au détachement du débogueur.
+ * chargement paresseux repris). Activée avant une action de souris, de clavier ou un défilement, et le temps d'un
+ * chargement demandé (startLoading), jamais sur une simple lecture ; levée par Chrome au détachement du débogueur.
  */
 async function ensureFocusEmulation(target, quick = false) {
-    if (!target?.tabId || focusEmulatedTabs.has(sessionKey(target))) return;
+    if (!target?.tabId) return;
+    const loading = loadingTabs.get(target.tabId);
+    const on = focusEmulatedTabs.has(sessionKey(target));
+    if (on && !loading) return;
+    await endLoading(target.tabId, true);
+    // Active depuis plus longtemps que le délai ci-dessous : rien à attendre.
+    if (on && Date.now() - loading.on >= FOCUS_EMULATION_SETTLE_MS + FOCUS_EMULATION_SAFE_MS) return;
     try {
-        await chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: true });
+        if (!on) await chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: true });
         focusEmulatedTabs.add(sessionKey(target));
         // Prise d'effet asynchrone (mesuré : le tout premier clic juste après l'activation était perdu, les suivants
         // arrivaient) ; une seule fois par session de débogage. Page principale : on attend qu'elle se dise active
@@ -4508,12 +4674,24 @@ async function ensureDebugger(tabId) {
             attaching = attachDebugger(target).finally(() => debuggerAttaching.delete(tabId));
             debuggerAttaching.set(tabId, attaching);
         }
-        await attaching;
+        // Une boîte ouverte pendant l'attachement bloque ses commandes : la suite répond quand même (boîte dite, handle_dialog).
+        const watch = waitForDialog(tabId);
+        try { if (!pendingDialogs.has(tabId)) await Promise.race([attaching, watch.promise]); } finally { watch.cancel(); }
+        attaching.catch(() => {});
     }
     scheduleDebuggerDetach(tabId);
     return target;
 }
 const debuggerAttaching = new Map();  // tabId -> attachement en cours
+const ATTACH_OPTIONAL_MS = 3000;
+
+/**
+ * Débogueur utile mais pas indispensable (ouvrir, naviguer, recharger, fermer) : null s'il est refusé ou si la page n'y répond pas
+ * (script sans fin, boîte ouverte avant l'attachement), et l'action se fait quand même, au lieu d'attendre jusqu'au délai du pont.
+ */
+async function tryDebugger(tabId, why, limitMs = ATTACH_OPTIONAL_MS) {
+    try { return await withTimeout(ensureDebugger(tabId), limitMs, "page not answering"); } catch (error) { swallowed(why, error); return null; }
+}
 
 async function attachDebugger(target) {
     const tabId = target.tabId;
@@ -5037,13 +5215,21 @@ async function createTab(params, client = null) {
         active = true;
     }
 
+    // Une boîte ouverte par la page pendant l'ouverture est dite, comme pour navigate.
+    const opened = (tab, extra) => {
+        const dialog = pendingDialogs.get(tab.id);
+        if (!dialog && debuggerAttaching.has(tab.id)) extra.note = "The page has not answered yet: it may still be loading, be kept busy by a script, or show a " +
+            "dialog opened before the tab could be watched. Read it again in a moment; if it stays silent, browser_navigate to the same address shows such a dialog.";
+        return { data: { ...newTabFields(tab, url), ...extra, owner: client?.agent || null, ...(dialog ? dialogInterruption(dialog) : {}) } };
+    };
     const windowId = active ? undefined : await backgroundWindowId();
     if (windowId === null) {
         // Seule une fenêtre d'application existe : nouvelle fenêtre normale réduite, sans focus.
         const win = await chrome.windows.create({ url, focused: false, state: "minimized", type: "normal" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...newTabFields(createdTab, url), windowCreated: true, owner: client?.agent || null } };
+        await renderOpenedTab(createdTab.id, active ? null : url);
+        return opened(createdTab, { windowCreated: true });
     }
 
     let tab;
@@ -5053,10 +5239,12 @@ async function createTab(params, client = null) {
         const win = await chrome.windows.create(active ? { url, focused: true } : { url, focused: false, state: "minimized" });
         const createdTab = await tabOfNewWindow(win);
         await ownOrClose(createdTab.id, client);
-        return { data: { ...newTabFields(createdTab, url), windowCreated: true, owner: client?.agent || null } };
+        await renderOpenedTab(createdTab.id, active ? null : url);
+        return opened(createdTab, { windowCreated: true });
     }
     // Seul l'échec de chrome.tabs.create mène à la fenêtre de repli : un onglet ouvert n'est jamais doublé.
     await ownOrClose(tab.id, client);
+    await renderOpenedTab(tab.id, active ? null : url);
     let assignedGroupId = tab.groupId !== undefined ? tab.groupId : -1;
 
     const groupParam = params.group !== undefined ? params.group : "Nexus";
@@ -5079,7 +5267,7 @@ async function createTab(params, client = null) {
 
     const busyNote = userBusy ? { note: "The user is working in their own tab on this site (the tab shown in the Chrome window " +
         "they are using): it was left to them and this new tab opened instead. If the site asks to sign in here, ask the user." } : {};
-    return { data: { ...newTabFields(tab, url), groupId: assignedGroupId, owner: client?.agent || null, ...busyNote } };
+    return opened(tab, { groupId: assignedGroupId, ...busyNote });
 }
 
 /**
@@ -5222,7 +5410,7 @@ async function closeTab(params = {}) {
     const open = pendingDialogs.get(tabId);
     if (open) throw new Error(`${describeDialog(open)}. Answer it first with handle_dialog (browser_handle_dialog), then close the tab.`);
     // Débogueur attaché d'abord, comme pour navigate : le beforeunload de la page est vu.
-    try { await ensureDebugger(tabId); } catch (error) { swallowed("debugger before closing a tab", error); }
+    await tryDebugger(tabId, "debugger before closing a tab");
     const watch = waitForDialog(tabId);
     const removal = chrome.tabs.remove(tabId);
     try {
@@ -5253,6 +5441,7 @@ async function navigateTab(params) {
         if (!entry) throw new Error(`No ${params.history === "back" ? "previous" : "next"} page in this tab's history`);
         // Même contrat que la navigation explicite : un onglet adopté peut avoir file:// ou chrome:// dans son passé.
         checkNavigableUrl(entry.url);
+        awaitLoad(tabId);
         await chrome.debugger.sendCommand(target, "Page.navigateToHistoryEntry", { entryId: entry.id });
         scheduleDebuggerDetach(tabId);
         return { data: { success: true, history: params.history } };
@@ -5263,8 +5452,7 @@ async function navigateTab(params) {
 
     resetNetworkTracking(tabId);
     // Débogueur attaché d'abord : une boîte beforeunload de la page quittée est vue (rapportée, onglet gardé derrière).
-    let target = null;
-    try { target = await ensureDebugger(tabId); } catch (error) { swallowed("debugger before navigation", error); }
+    const target = await tryDebugger(tabId, "debugger before navigation");
     let before = null;
     try { before = (await chrome.tabs.get(tabId))?.url || null; } catch (error) { swallowed("address before navigation", error); }
     const loader = target ? () => mainDocumentLoader(target) : null;
@@ -5272,6 +5460,7 @@ async function navigateTab(params) {
     const startedAt = Date.now();
     // A new navigation replaces the download of the previous one.
     navigationDownloads.delete(tabId);
+    awaitLoad(tabId);
     const updatedTab = await chrome.tabs.update(tabId, { url });
     return await withHandoff(tabId, slimTabAnswer(await settleNavigation(tabId, updatedTab, { before, url, loader, loaderBefore, startedAt })));
 }
@@ -5397,6 +5586,8 @@ async function stopNetworkRecording(params = {}) {
 async function reloadTab(params) {
     const tabId = await resolveTargetTab(params);
     resetNetworkTracking(tabId);
+    await tryDebugger(tabId, "debugger before a reload");
+    awaitLoad(tabId);
     await chrome.tabs.reload(tabId, { bypassCache: params.bypassCache || false });
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (error) { swallowed("tab to reload", error); }
@@ -5787,15 +5978,46 @@ function snapshotChanges(before, after) {
     return { added, removed };
 }
 
+const READ_SETTLE_MS = 5000;
+
+/**
+ * Arbre AX de la page (ou d'une zone) et ses nœuds utiles. Vide juste après une ouverture ou une navigation : le document ou
+ * son premier contenu n'est pas encore là, et l'arbre vide passait pour la page. Il est relu jusqu'au premier contenu, tant que la page
+ * charge ou a moins de READ_SETTLE_MS ; toujours vide, la réponse le dit (said).
+ */
+async function readAxTree(tabId, target, selector = "") {
+    const started = Date.now();
+    for (;;) {
+        const scopeNode = selector ? await snapshotScopeNode(target, selector) : null;
+        const { raw, byId, masked } = await maskedAxNodes(target);
+        if (scopeNode && !raw.some(n => n.backendDOMNodeId === scopeNode)) {
+            throw new Error(`The element of ${JSON.stringify(selector)} is not in the accessibility tree (hidden or empty)`);
+        }
+        const read = { raw, masked, ...snapshotTree(raw, byId, masked, scopeNode) };
+        if (read.tree.length || pendingDialogs.has(tabId)) return { ...read, said: {} };
+        const tab = await chrome.tabs.get(tabId);
+        const loading = Boolean(tab?.pendingUrl || tab?.status === "loading");
+        if (Date.now() - started >= READ_SETTLE_MS || !(loading || await justOpened(tabId, tab?.url))) {
+            return { ...read, said: { ...(loading ? { loading } : {}), note: loading
+                ? "The page is still loading and shows nothing yet: wait for it (browser_wait_load or browser_wait_for), then read again."
+                : "Nothing readable here: an empty page, one that fills itself later (browser_wait_for), or one drawn as an image (browser_screenshot)." } };
+        }
+        await sleepMs(pollMs(started));
+    }
+}
+
+/** Document de moins de READ_SETTLE_MS : une application peut encore se remplir, même chargement fini. */
+async function justOpened(tabId, url) {
+    if (/^about:/.test(url || "")) return false;
+    try {
+        return (await evaluateIsolated({ tabId, code: "performance.now()" }))?.data < READ_SETTLE_MS;
+    } catch (error) { return isContextLost(error); }  // emporté par une navigation : le nouveau document arrive
+}
+
 async function getAccessibilitySnapshot(tabId, params = {}) {
     const target = await ensureDebugger(tabId);
     const selector = typeof params.selector === "string" && params.selector.trim() ? params.selector.trim() : "";
-    const scopeNode = selector ? await snapshotScopeNode(target, selector) : null;
-    const { raw, byId, masked } = await maskedAxNodes(target);
-    const { tree, candidates, frames } = snapshotTree(raw, byId, masked, scopeNode);
-    if (scopeNode && !raw.some(n => n.backendDOMNodeId === scopeNode)) {
-        throw new Error(`The element of ${JSON.stringify(selector)} is not in the accessibility tree (hidden or empty)`);
-    }
+    const { tree, candidates, frames, said } = await readAxTree(tabId, target, selector);
     let url = "";
     let title = "";
     try { ({ url = "", title = "" } = await chrome.tabs.get(tabId)); } catch (error) { swallowed("tab address and title for the snapshot", error); }
@@ -5809,7 +6031,7 @@ async function getAccessibilitySnapshot(tabId, params = {}) {
     const snapshot = renderSnapshot(tree, maxLines);
     const lines = snapshot.split("\n");
     snapshotStates.set(tabId, { url, selector, refs: numbering.refs, next: numbering.next, lines });
-    const data = { url, title, refs };
+    const data = /** @type {any} */ ({ url, title, refs, ...said });
     if (selector) data.selector = selector;
     const wantChanges = params.changesOnly === true || params.changes_only === true;
     if (wantChanges && same && prev.selector === selector) {
@@ -5831,7 +6053,7 @@ async function getAccessibilityTree(params = {}) {
     if (String(params.mode || "full") === "snapshot") return await getAccessibilitySnapshot(tabId, params);
 
     const target = await ensureDebugger(tabId);
-    const { raw, masked } = await maskedAxNodes(target);
+    const { raw, masked, said } = await readAxTree(tabId, target);
     const nodes = raw.map(n => {
         const hide = masked.has(n.nodeId);
         const isText = hide && n.role?.value !== "textbox";
@@ -5846,7 +6068,7 @@ async function getAccessibilityTree(params = {}) {
         };
     }).filter(n => !n.ignored && (n.name || n.value || n.role === "button" || n.role === "link"));
 
-    return { data: { nodeCount: nodes.length, nodes: nodes.slice(0, 100) } };
+    return { data: { nodeCount: nodes.length, nodes: nodes.slice(0, 100), ...said } };
 }
 
 async function getConsoleLogs(params = {}) {
@@ -7703,12 +7925,15 @@ async function sendCdpCommand(params) {
         if (result?.__dialog) return { data: dialogInterruption(result.__dialog) };
         return { data: { ...result, world } };
     }
-    if (method.startsWith("Input.")) assertNotStopped();
+    if (method.startsWith("Input.")) { assertNotStopped(); letSound(tabId); }
+    const focusSet = method === "Emulation.setFocusEmulationEnabled";
+    if (focusSet) await endLoading(tabId, commandParams.enabled === true);  // réglée par l'agent : plus levée d'office
     // Image brute (capture, PDF) : champs sensibles masqués comme dans browser_screenshot et browser_pdf.
     const send = () => method === "Page.captureScreenshot" ? captureScreenshot(target, commandParams)
         : chrome.debugger.sendCommand(target, method, commandParams);
     const result = CDP_IMAGE_METHODS.has(method)
         ? await withSensitiveFieldsMasked(tabId, send, method === "Page.captureScreenshot") : await send();
+    if (focusSet) focusEmulatedTabs[commandParams.enabled ? "add" : "delete"](sessionKey(target));
     if (method === "Page.captureScreenshot" && (result?.blankedFields || result?.hiddenFrames)) {
         const { blankedFields, hiddenFrames, ...raw } = result;
         return { data: { ...raw, ...captureReadiness(null, { blankedFields, hiddenFrames }) } };

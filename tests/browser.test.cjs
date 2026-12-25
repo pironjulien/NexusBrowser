@@ -328,6 +328,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
     let nextWorld = 1000;
     let scriptingWorld = null;  // monde ISOLATED de chrome.scripting (repli sans débogueur)
     let onEvent;
+    let onDetach;
     let onMessage;
     let onRemoved;
     let onCreated;
@@ -364,6 +365,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
             ...(chromeOverrides.tabs || {})
         },
         windows: {
+            get: async (id) => ({id, state: 'normal'}),
             update: async () => { focusCalls.windows++; },
             ...(chromeOverrides.windows || {})
         },
@@ -401,7 +403,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
             }
         },
         debugger: {
-            onEvent: {addListener(fn) { onEvent = fn; }}, onDetach: event,
+            onEvent: {addListener(fn) { onEvent = fn; }}, onDetach: {addListener(fn) { onDetach = fn; }},
             attach: async () => {
                 if (chromeOverrides.attachError) throw new Error(chromeOverrides.attachError);
             },
@@ -507,6 +509,7 @@ function harness(pageOverrides = {}, chromeOverrides = {}) {
         browserStartup: () => onStartup?.(),
         event: (tabId) => onEvent({tabId}, 'Page.fileChooserOpened', {backendNodeId: 9}),
         emit: (tabId, method, params = {}) => onEvent({tabId}, method, params),
+        detachedByChrome: (tabId) => onDetach({tabId}),
         emitFrom: (source, method, params = {}) => onEvent(source, method, params),
         removeTab: (tabId) => onRemoved(tabId),
         createdTab: (tab) => onCreated?.(tab),  // tabs.onCreated de Chrome ; aucun écouteur n'est requis
@@ -1447,6 +1450,7 @@ test('onglets partagés : après new_tab, une commande de page sans tab_id est r
     });
     // L'agent A ouvre son onglet ; l'agent B (même extension) envoie une commande sans tab_id.
     assert.equal((await h.run('create_tab', { url: 'https://example.com/isolated' })).data.id, 88);
+    h.calls.length = 0;  // l'ouverture attache le débogueur au nouvel onglet (chargement à pleine vitesse)
     const pageCommands = [
         ['click', {selector: 'button'}], ['fill', {selector: 'input', value: 'x'}], ['eval', {code: '1'}],
         ['upload', {files: ['C:/test/one.txt']}], ['press_key', {key: 'Enter'}], ['get_cookies', {}],
@@ -4331,6 +4335,7 @@ test('propriété : l\'agent A n\'agit ni sur l\'onglet de B ni sur ceux de Juli
     const a = (await h.run('create_tab', {url: 'https://a.invalid', group: false}, AGENT_A)).data.id;
     const b = (await h.run('create_tab', {url: 'https://b.invalid', group: false}, AGENT_B)).data.id;
     assert.deepEqual([a, b], [200, 201]);
+    h.calls.length = 0;  // l'ouverture attache le débogueur au nouvel onglet (chargement à pleine vitesse)
     const pageCommands = [
         ['click', () => ({selector: 'button'})], ['eval', () => ({code: '1'})], ['fill', () => ({selector: 'input', value: 'x'})],
         ['content', () => ({mode: 'text'})], ['screenshot', () => ({})], ['cdp_send', () => ({method: 'DOM.getDocument'})],
@@ -4433,7 +4438,7 @@ test('rechargement de l\'extension (chrome.storage.session effacé) : onglets ga
     const first = harness({}, {autoOwn: false, virtualTime: true, tabs});
     await first.run('create_tab', {url: 'https://a.invalid', group: false}, old);
     await first.run('create_tab', {url: 'https://b.invalid', group: false}, AGENT_B);
-    assert.deepEqual(first.sessionData, {});
+    assert.ok(!('nexusBrowserTabOwners' in first.sessionData));
     // Rechargement : chrome.storage.session vide, chrome.storage.local intact.
     const reloaded = harness({}, {autoOwn: false, virtualTime: true, tabs, localStorage: plain(first.localData), sessionStorage: {}});
     // La session encore vivante garde son onglet ; les autres le voient « other », jamais « user ».
@@ -4834,6 +4839,7 @@ test('2.1 orphelins : processus disparu (signalé par le pont) -> onglets repris
     const fresh = {agent: 'Claude', id: 'claude-nouvelle-2'};
     const alive = {agent: 'Claude', id: 'claude-vivante-3'};
     for (const client of [old, old, alive, AGENT_B]) await h.run('create_tab', {url: 'https://a.invalid', group: false}, client);
+    h.calls.length = 0;  // l'ouverture attache le débogueur au nouvel onglet (chargement à pleine vitesse)
     // Serveur MCP redémarré : le pont signale que le processus de l'ancienne session ne tourne plus.
     const listed = (await h.run('list_tabs', {}, fresh, {gone: ['claude-ancienne-1']})).data;
     assert.deepEqual(plain(listed.map(t => [t.id, t.state, t.mine])),
@@ -7364,7 +7370,7 @@ test('2.44.0 deux agents prennent le même onglet de l\'utilisateur au même ins
     const together = (value) => { let arrive; const all = new Promise(resolve => { arrive = resolve; }); let n = 0; return async () => { if (++n === 2) arrive(); await all; return value; }; };
     const make = () => harness({}, {autoOwn: false, windows: {getLastFocused: together({id: 10, type: 'normal', focused: false})}, tabs: {
         create: async (p) => ({id: next++, url: p.url, active: false, windowId: 10}), query: async () => tabs,
-        get: together(tabs[0]), group: async () => 101
+        get: ((user) => async (id) => id === 7 ? user() : {id, windowId: 10})(together(tabs[0])), group: async () => 101
     }});
     let h = make();
     const ask = (client) => h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, client);
@@ -9071,4 +9077,529 @@ test('sonde : route de la page, menuitem avec adresse, tuile, élément visé da
     assert.deepEqual([read('tile').controls[0].pressed, read('plain').controls[0].pressed], [true, undefined]);
     assert.deepEqual(['send', 'icon', 'buy', 'dp', 'plain'].map(id => read(id).controls[0].own), ['Send', 'Send', 'Buy now', undefined, undefined]);
     assert.deepEqual(['combo', 'menu', 'plain'].map(id => read(id).popup), [true, true, undefined]);
+});
+
+// =============================================================================
+// Chargement à pleine vitesse des onglets de l'agent, exports de listes, arbre lu trop tôt (répétition WebArena, 25/12).
+// =============================================================================
+/** Onglets simulés : état, son coupé (et par qui), appels à tabs.update, événements de Chrome. */
+function loadingHarness(chromeOverrides = {}, page = {}) {
+    const win = {state: 'normal'};
+    const tab = {id: 99, url: '', pendingUrl: 'https://a.invalid/', status: 'loading', active: false, windowId: 10, mutedInfo: {muted: false}};
+    const muted = [];
+    const on = {};
+    const listen = (name) => ({addListener: (fn) => { on[name] = fn; }});
+    const {tabs, windows, ...others} = chromeOverrides;
+    const h = harness(page, {virtualTime: true, runtime: {id: 'nexus'}, windows: {get: async () => ({...win}), onFocusChanged: listen('focus'), ...windows}, tabs: {
+        create: async () => ({...tab}),
+        get: async (id) => ({...tab, id}),
+        query: async (q) => q.active ? (tab.active ? [{...tab}] : []) : q.muted ? (tab.mutedInfo.muted ? [{...tab}] : []) : [],
+        update: async (id, p) => {
+            if (p.muted !== undefined) { muted.push(p.muted); tab.mutedInfo = {muted: p.muted, reason: 'extension', extensionId: 'nexus'}; }
+            if (p.url) Object.assign(tab, {pendingUrl: p.url, status: 'loading'});
+            if (p.active !== undefined && id === 99) tab.active = p.active;
+            if (p.active && id !== 99) tab.active = false;
+            return {...tab, id};
+        },
+        onActivated: listen('activated'), onUpdated: listen('updated'), ...tabs
+    }, ...others});
+    const focus = () => h.calls.filter(c => c.method === 'Emulation.setFocusEmulationEnabled').map(c => c.params.enabled);
+    const loaded = () => { Object.assign(tab, {url: tab.pendingUrl || tab.url, status: 'complete'}); delete tab.pendingUrl; };
+    const wait = (ms) => new Promise(resolve => { h.ctx.setTimeout(resolve, ms); });  // temps simulé
+    const audible = (value) => { tab.audible = value; on.updated(99, {audible: value}, {...tab}); };
+    const visit = () => { tab.active = true; on.activated({tabId: 99, windowId: 10}); };
+    const leave = () => { tab.active = false; on.activated({tabId: 1, windowId: 10}); };
+    const followed = () => plain(h.sessionData.nexusBrowserQuietTabs || []);
+    return {h, tab, win, on, muted, focus, loaded, wait, audible, visit, leave, followed};
+}
+/** Onglet ouvert par l'agent, chargement tenu fini, resté derrière. */
+async function loadedBehind(sound = false) {
+    const s = loadingHarness();
+    await s.h.run('create_tab', {url: 'https://a.invalid/', group: false});
+    if (sound) s.audible(true);
+    s.loaded();
+    await s.wait(1500);
+    return s;
+}
+
+test('new_tab : la page se charge comme visible, puis redevient cachée une fois prête ; jamais mise devant', async () => {
+    const {h, tab, muted, focus, loaded, wait} = loadingHarness();
+    await h.run('create_tab', {url: 'https://a.invalid/', group: false});
+    assert.deepEqual(focus(), [true]);
+    await wait(3000);
+    assert.deepEqual(focus(), [true]);  // charge encore
+    loaded();
+    await wait(1500);
+    assert.deepEqual(focus(), [true, false]);
+    assert.deepEqual(muted, []);  // aucun son : son réglage reste à l'utilisateur (site coupé dans Chrome)
+    assert.equal(tab.active, false);
+    assert.ok(!h.calls.some(c => /bringToFront/.test(c.method)));
+    assert.equal(h.scriptCalls.length, 0);  // rien d'injecté dans la page
+});
+
+test('chargement sans fin, ou page qui se recharge sans cesse : rendu borné à 10 s', async () => {
+    for (const reloads of [false, true]) {
+        const {h, focus, muted, wait} = loadingHarness();
+        await h.run('create_tab', {url: 'https://a.invalid/', group: false});
+        for (let i = 0; i < 13; i++) {
+            if (reloads) await h.emit(99, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://a.invalid/'}});
+            await wait(700);
+        }
+        assert.deepEqual(focus(), [true]);
+        await wait(1500);
+        assert.deepEqual([focus(), muted], [[true, false], []]);
+    }
+});
+
+test('un geste pendant le chargement garde la page visible et rend le son', async () => {
+    const {h, muted, focus, loaded, wait, audible} = loadingHarness();
+    await h.run('create_tab', {url: 'https://a.invalid/', group: false});
+    loaded();
+    audible(true);
+    await wait(50);
+    assert.deepEqual(muted, [true]);
+    const click = h.run('press_key', {tabId: 99, key: 'k'});
+    await wait(500);
+    assert.equal((await click).error, undefined);
+    audible(true);
+    await wait(9000);
+    assert.deepEqual(focus(), [true]);
+    assert.deepEqual(muted, [true, false]);
+});
+
+test('navigate : rendu à l\'arrivée du nouveau document (la page quittée n\'en voit rien), jamais sur l\'onglet confié par l\'utilisateur', async () => {
+    for (const [how, expected] of [['created', [true]], ['adopted', []]]) {
+        const {h, tab, focus, muted, loaded, wait, audible} = loadingHarness();
+        loaded();
+        await h.own(99, undefined, how);
+        const going = h.run('navigate', {tabId: 99, url: 'https://b.invalid/'});
+        for (let i = 0; i < 20 && !tab.pendingUrl; i++) await wait(1);
+        assert.equal(tab.pendingUrl, 'https://b.invalid/');
+        assert.deepEqual(focus(), []);
+        await h.emit(99, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://b.invalid/'}});
+        loaded();
+        audible(true);
+        await wait(300);
+        assert.equal((await going).error, undefined);
+        assert.deepEqual([focus(), muted], [expected, expected], how);
+        // Une navigation de la page elle-même, plus tard, ne la rend pas visible.
+        await wait(3000);
+        const before = focus().length;
+        await h.emit(99, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://b.invalid/2'}});
+        await wait(300);
+        assert.equal(focus().length, before);
+    }
+});
+
+test('son : muet dès que l\'onglet en sort et pas avant, tout de suite ou plus tard, jusqu\'à ce qu\'il soit vu, touché ou rendu', async () => {
+    const ends = {
+        visited: ({visit}) => visit(),
+        restored: async ({tab, win, on}) => { tab.active = true; win.state = 'minimized'; await on.focus(10); await new Promise(r => setTimeout(r, 5)); assert.equal(tab.mutedInfo.muted, true); win.state = 'normal'; on.focus(10); },
+        gesture: ({h}) => h.run('press_key', {tabId: 99, key: 'k'}),
+        raw: ({h}) => h.run('cdp_send', {tabId: 99, method: 'Input.dispatchKeyEvent', commandParams: {type: 'keyDown'}}),
+        released: ({h}) => h.run('release_tab', {tabId: 99})
+    };
+    for (const early of [true, false]) for (const [how, end] of Object.entries(ends)) {
+        const s = await loadedBehind(early);
+        if (!early) {
+            assert.deepEqual(s.muted, [], how);  // silencieux : jamais touché
+            s.audible(true);
+            await s.wait(50);
+        }
+        const during = [true];
+        assert.deepEqual(s.muted, during, how);
+        s.audible(false);  // silence passager : reste coupé
+        await s.wait(50);
+        s.leave();
+        await s.h.run('content', {tabId: 99, mode: 'text'});  // une lecture n'est pas un geste
+        await s.wait(50);
+        assert.deepEqual([s.muted, s.followed()], [during, [99]], how);
+        s.tab.audible = true;
+        await end(s);
+        await s.wait(300);
+        assert.deepEqual([s.muted, s.followed()], [[...during, false], []], how);
+        s.leave();
+        s.audible(true);  // vu, touché ou rendu : plus jamais coupé
+        await s.wait(300);
+        assert.deepEqual(s.muted, [...during, false], how);
+    }
+    // Fermé : oublié.
+    const s = await loadedBehind(true);
+    s.h.removeTab(99);
+    await s.wait(50);
+    assert.deepEqual(s.followed(), []);
+});
+
+test('son : nouvelle page demandée dans un onglet déjà vu ou cliqué, suivie à nouveau ; émulation du geste gardée', async () => {
+    const s = await loadedBehind();
+    const press = s.h.run('press_key', {tabId: 99, key: 'k'});
+    await s.wait(500);
+    await press;
+    const before = s.focus();
+    s.tab.audible = true;
+    assert.deepEqual(s.muted, []);
+    s.h.evalInContext('awaitLoad')(99);
+    await s.h.emit(99, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://b.invalid/'}});
+    await s.wait(50);
+    assert.deepEqual(s.muted, [true]);
+    await s.wait(1500);
+    assert.deepEqual([s.muted, s.focus(), s.followed()], [[true], before, [99]]);
+});
+
+test('fin du chargement tenu : boîte, détachement, rendu, onglet venu devant, page qui ne répond jamais ; son rendu', async () => {
+    const ends = {
+        dialog: ({h}) => h.emit(99, 'Page.javascriptDialogOpening', {type: 'alert', message: 'hi'}),
+        detached: ({h}) => h.detachedByChrome(99),
+        released: ({h}) => h.run('release_tab', {tabId: 99}),
+        visited: ({tab}) => { tab.active = true; },
+        limit: ({wait}) => wait(10000)
+    };
+    for (const stuck of [false, true]) for (const [how, end] of Object.entries(ends)) {
+        const s = loadingHarness({debuggerSendCommand: (target, method) => stuck && method.startsWith('Emulation.') ? new Promise(() => {}) : undefined});
+        await s.h.run('create_tab', {url: 'https://a.invalid/', group: false});
+        s.audible(true);
+        await s.wait(300);
+        assert.deepEqual([s.muted, s.focus()], [[true], [true]], how);
+        s.tab.audible = false;  // un bip, fini avant le chargement
+        await end(s);
+        await s.wait(300);
+        assert.deepEqual(s.muted, [true, false], how);
+        if (how !== 'detached' && how !== 'released') assert.deepEqual(s.focus(), [true, false], how);
+    }
+});
+
+test('onglet déjà devant l\'utilisateur : jamais tenu ni muet ; son coupé ou rétabli par l\'utilisateur : laissé', async () => {
+    const front = loadingHarness();
+    front.tab.active = true;  // lien target=_blank depuis l'onglet qu'il regarde
+    await front.h.own(99);
+    await front.h.evalInContext('renderOpenedTab')(99, 'https://a.invalid/');
+    await front.wait(300);
+    assert.deepEqual([front.muted, front.focus(), front.followed()], [[], [], []]);
+    const quiet = loadingHarness();
+    await quiet.h.run('create_tab', {url: 'https://a.invalid/', group: false});
+    await quiet.wait(1000);
+    quiet.tab.mutedInfo = {muted: true, reason: 'user'};  // site coupé : Chrome le pose quand le document arrive
+    quiet.loaded();
+    quiet.audible(true);
+    await quiet.wait(1500);
+    quiet.visit();
+    await quiet.wait(50);
+    assert.deepEqual(quiet.focus(), [true, false]);
+    assert.deepEqual(quiet.muted, []);
+    const back = await loadedBehind(true);
+    back.tab.mutedInfo = {muted: false, reason: 'user'};  // rétabli par lui sur l'onglet de fond
+    back.audible(true);
+    await back.wait(50);
+    assert.deepEqual(back.muted, [true]);
+});
+
+test('lien target=_blank : mis devant par Chrome puis rendu à l\'arrière, il n\'est pas « vu » ; visité 5 s plus tard, il l\'est', async () => {
+    const s = loadingHarness();
+    await s.h.own(1);
+    s.on.activated({tabId: 7, windowId: 10});  // l'utilisateur
+    s.h.evalInContext('lastActionAt').set(1, s.h.evalInContext('Date.now()'));
+    s.tab.active = true;
+    s.h.navigationTarget({tabId: 99, sourceTabId: 1, url: 'https://a.invalid/'});
+    s.on.activated({tabId: 99, windowId: 10});
+    await s.wait(300);
+    s.audible(true);
+    await s.wait(50);
+    assert.equal(s.tab.active, false);
+    assert.deepEqual([s.muted, s.followed()], [[true], [99]]);
+    s.on.activated({tabId: 7, windowId: 10});
+    s.loaded();
+    await s.wait(5000);
+    assert.deepEqual(s.muted, [true]);
+    s.h.evalInContext('openedTabs').set(99, {opener: 1, since: 0});  // ouvert derrière d'emblée : l'entrée est restée
+    s.visit();
+    await s.wait(50);
+    assert.deepEqual([s.muted, s.tab.active, s.followed()], [[true, false], true, []]);
+});
+
+test('son : annoncé actif alors que Chrome vient de le mettre devant tout seul, il n\'est pas « vu » ; naviguer ou répondre à une boîte ne rend pas le son', async () => {
+    const s = await loadedBehind(true);
+    s.on.activated({tabId: 7, windowId: 10});
+    s.h.evalInContext('openedTabs').set(99, {opener: 1, since: s.h.evalInContext('Date.now()')});
+    s.visit();
+    await s.wait(50);
+    assert.deepEqual([s.tab.active, s.muted, s.followed()], [false, [true], [99]]);
+    await s.h.emit(99, 'Page.javascriptDialogOpening', {type: 'alert', message: 'hi'});
+    assert.equal((await s.h.run('handle_dialog', {tabId: 99, accept: true})).data.success, true);
+    const going = s.h.run('reload', {tabId: 99});
+    await s.wait(300);
+    assert.deepEqual([s.muted, s.followed()], [[true], [99]]);
+    await s.wait(20000);
+    await going;
+});
+
+test('autre page demandée pendant un chargement tenu : 10 s de plus, et suivie même après un geste', async () => {
+    const s = loadingHarness();
+    await s.h.run('create_tab', {url: 'https://a.invalid/', group: false});
+    s.audible(true);
+    await s.wait(8000);
+    s.h.evalInContext('letSound')(99);
+    await s.wait(50);
+    s.h.evalInContext('awaitLoad')(99);
+    await s.h.emit(99, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://b.invalid/'}});
+    await s.wait(4000);
+    assert.deepEqual([s.focus(), s.muted, s.followed()], [[true], [true, false, true], [99]]);
+    await s.wait(7000);
+    assert.deepEqual(s.focus(), [true, false]);
+});
+
+test('extension relancée : onglet suivi qui sort du son, gardé muet ; tout autre coupé par elle, rendu ; jamais celui de l\'utilisateur', async () => {
+    const mutes = [];
+    const infos = {4: {muted: true, extensionId: 'nexus'}, 5: {muted: true, extensionId: 'nexus'}, 6: {muted: true, reason: 'user'}, 7: {muted: true, extensionId: 'other'}, 8: {muted: true, extensionId: 'nexus'}};
+    const tabs = Object.entries(infos).map(([id, mutedInfo]) => ({id: Number(id), mutedInfo, windowId: 10, audible: id !== '4'}));
+    const h = harness({}, {runtime: {id: 'nexus'}, sessionStorage: {nexusBrowserQuietTabs: [4, 5]}, tabs: {
+        query: async (q) => q.muted ? tabs : [], get: async (id) => tabs.find(t => t.id === id), update: async (id, p) => { mutes.push([id, p.muted]); }
+    }});
+    await until(() => mutes.length > 1, 'sound restored');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(mutes, [[4, false], [8, false]]);
+    assert.deepEqual(plain(h.calls.map(c => [c.target.tabId, c.params])), [[4, {enabled: false}], [5, {enabled: false}]]);
+});
+
+test('Emulation.setFocusEmulationEnabled envoyée par l\'agent pendant un chargement : son réglage reste, un onglet qui sort du son reste muet', async () => {
+    for (const enabled of [true, false]) {
+        const {h, muted, focus, loaded, wait, audible} = loadingHarness();
+        await h.run('create_tab', {url: 'https://a.invalid/', group: false});
+        audible(true);
+        await wait(200);
+        assert.equal((await h.run('cdp_send', {tabId: 99, method: 'Emulation.setFocusEmulationEnabled', commandParams: {enabled}})).error, undefined);
+        assert.deepEqual(muted, [true]);
+        loaded();
+        await wait(12000);
+        assert.equal(focus().at(-1), enabled);
+        const known = () => h.evalInContext('focusEmulatedTabs.has("99|")');
+        assert.equal(known(), enabled);
+        await h.run('cdp_send', {tabId: 99, method: 'Emulation.setFocusEmulationEnabled', commandParams: {enabled: !enabled}});
+        assert.equal(known(), !enabled);  // hors chargement aussi : un clic suivant sait s'il doit l'activer
+    }
+});
+
+test('new_tab sur une page bloquée (alert au chargement, script sans fin) : l\'onglet est rendu, la boîte dite et réglable, la fermeture passe', async () => {
+    for (const how of ['dialog', 'slow', 'never']) {
+        const s = loadingHarness({debuggerSendCommand: (target, method) => {
+            if (method !== 'Runtime.enable') return undefined;
+            if (how === 'dialog') s.h.emit(99, 'Page.javascriptDialogOpening', {type: 'alert', message: 'hi', url: 'https://a.invalid/'});
+            return how === 'slow' ? s.wait(2500) : new Promise(() => {});
+        }});
+        const started = s.h.evalInContext('Date.now()');
+        const {data} = await s.h.run('create_tab', {url: 'https://a.invalid/', group: false});
+        assert.equal(data.id, 99);
+        assert.ok(s.h.evalInContext('Date.now()') - started <= {dialog: 100, slow: 2600, never: 3100}[how]);
+        assert.equal(data.dialogOpened, how === 'dialog' || undefined);
+        if (how === 'dialog') {
+            assert.equal(data.dialog.message, 'hi');
+            assert.equal((await s.h.run('handle_dialog', {tabId: 99, accept: true})).data.success, true);
+        } else if (how === 'slow') {
+            assert.equal(data.note, undefined);  // première réponse lente, pas une page bloquée
+            assert.deepEqual(s.focus(), [true]);
+        } else {
+            assert.match(data.note, /not answered yet: it may.*browser_navigate/);
+        }
+        assert.equal((await s.h.run('close_tab', {tabId: 99})).data.success, true);
+    }
+});
+
+const POST = (h, i, body = '') => h('article', {class: 'submission'},
+    h('h2', {}, h('a', {href: `https://site${i}.invalid/`}, `Question number ${i} about money`)),
+    h('p', {}, 'Submitted by ', h('a', {href: `/user/u${i}`}, `user${i}`), ' 4 years ago'), body && h('div', {class: 'submission__body'}, h('p', {}, body)),
+    h('nav', {}, h('ul', {}, h('li', {}, h('a', {href: `/f/x/${i}`}, `${i} comments`)))));
+const LONG = 'I have been saving for ten years, and I would like to know, before I retire, what I should do with it all. ';
+
+test('export : une page de liste (forum) rend toutes ses entrées, pas une seule ni presque rien', async () => {
+    for (const body of ['', LONG.repeat(3)]) {
+        const {h} = exportHarness((h) => [h('nav', {}, h('a', {href: '/'}, 'Site menu')), h('main', {id: 'main'}, h('h1', {}, 'personalfinance'),
+            ...Array.from({length: 25}, (_, i) => POST(h, i, i === 7 ? body : ''))), h('aside', {}, h('p', {}, 'Sidebar rules'))]);
+        const {data} = await h.run('export_content', {tabId: 1, format: 'text'});
+        for (let i = 0; i < 25; i++) assert.ok(data.content.includes(`Question number ${i} about money`), `entry ${i} missing (${data.root.method}, body ${body.length})`);
+        if (body) assert.equal(data.root.method, 'list');
+        assert.ok(!/Site menu|Sidebar rules/.test(data.content));
+        assert.equal(data.note, undefined);
+    }
+});
+
+test('export : liste coupée par jour, ou entrées enveloppées une à une : toutes les entrées', async () => {
+    const link = (h, i) => h('li', {}, h('a', {href: `/p/${i}`}, `Question number ${i} about money`), ' ', h('a', {href: `/u/${i}`}, `user${i}`));
+    const days = (h, entry) => Array.from({length: 5}, (_, d) => h('section', {}, h('h2', {}, `Day ${d}`), h('ul', {}, ...Array.from({length: 8}, (_, i) => entry(d * 8 + i)))));
+    const pages = {
+        grouped: (h) => days(h, i => h('li', {}, POST(h, i, i === 7 ? LONG.repeat(5) : ''))),
+        links: (h) => days(h, i => link(h, i)),
+        wrapped: (h) => Array.from({length: 40}, (_, i) => h('div', {}, POST(h, i, i === 7 ? LONG.repeat(5) : '')))
+    };
+    for (const [name, build] of Object.entries(pages)) {
+        const {h} = exportHarness((h) => [h('main', {}, ...build(h))]);
+        const {data, error} = await h.run('export_content', {tabId: 1, format: 'text'});
+        assert.equal(error, undefined, name);
+        for (let i = 0; i < 40; i++) assert.ok(data.content.includes(`Question number ${i} about money`), `${name}: entry ${i}`);
+    }
+});
+
+test('export : un court article suivi d\'une longue liste « à lire aussi » reste seul, et la réponse dit ce qui manque', async () => {
+    const next = (h) => h('ul', {}, ...Array.from({length: 60}, (_, i) => h('li', {}, h('a', {href: `/n${i}`}, `Another headline of the news site, number ${i}, with quite a long title`))));
+    for (const page of [
+        (h) => [h('main', {}, h('article', {id: 'brief'}, h('h1', {}, 'Brief'), h('p', {}, LONG.repeat(4))), h('section', {}, h('h2', {}, 'Read next'), next(h)))],
+        (h) => [h('div', {id: 'brief'}, h('h1', {}, 'Brief'), h('p', {}, LONG.repeat(4))), h('div', {class: 'bottom'}, next(h))]
+    ]) {
+        const {h} = exportHarness(page);
+        const {data} = await h.run('export_content', {tabId: 1, format: 'text'});
+        assert.equal(data.root.id, 'brief');
+        assert.ok(!data.content.includes('Another headline'));
+        assert.match(data.note, /Only \d+ of the \d+ visible characters/);
+    }
+});
+
+test('export : fiche produit, le panneau ouvert d\'un role=tablist est gardé avec le prix, seules les étiquettes partent', async () => {
+    const {h} = exportHarness((h) => [h('main', {}, h('h1', {}, 'Tea'), h('div', {class: 'product-info-main'}, h('span', {}, '$14.47')),
+        h('div', {class: 'product data items', role: 'tablist'},
+            h('div', {role: 'tab'}, h('a', {href: '#d'}, 'Details label')), h('div', {role: 'tabpanel'}, h('div', {}, h('p', {}, LONG.repeat(3)), h('p', {}, LONG.repeat(2))), h('div', {}, h('p', {}, 'Second module, short.'))),
+            h('div', {role: 'tab'}, h('a', {href: '#r'}, 'Reviews label'))))]);
+    const {data} = await h.run('export_content', {tabId: 1, format: 'text'});
+    for (const kept of ['$14.47', 'before I retire', 'Second module']) assert.ok(data.content.includes(kept), kept);
+    assert.ok(!/Details label|Reviews label/.test(data.content));
+});
+
+/**
+ * Formes de pages : [nom, page, ce que l'export contient (toute autre marque : absente), note attendue]. HEAD : le contenu
+ * était déjà juste dans la 2.47.6, il doit rester le même.
+ */
+const PAGE_SHAPES = (() => {
+    const S = 'The council met on Tuesday, and after a long debate, it agreed to repair the old bridge, which had been closed since spring, before winter comes. ';
+    const times = (n, fn) => Array.from({length: n}, (_, i) => fn(i));
+    const paras = (h, n, mark = 'Para', k = 2) => times(n, i => h('p', {}, `${mark}${i} ${S.repeat(k)}`));
+    const title = (h) => h('h1', {}, 'Bridge repaired');
+    const next = (h, n) => h('section', {}, h('h2', {}, 'Read next'), h('ul', {}, ...times(n, i => h('li', {}, h('a', {href: `/n${i}`}, `Headline${i} of the news site, with quite a long title`)))));
+    const entry = (h, i, tag, attrs = {}, body = '') => h(tag, attrs, h('a', {href: `/p/${i}`}, `Entry${i} about money`), ' ', h('a', {href: '/u'}, 'user'), ' ', h('a', {href: '/c'}, '3 comments'), body && h('p', {}, body));
+    const entries = (h, n, tag, attrs = () => ({})) => times(n, i => entry(h, i, tag, attrs(i)));
+    const days = (h, build, box = 'ul') => times(5, d => h('section', {}, h('h2', {}, `Day ${d}`), h(box, {}, ...times(8, i => build(d * 8 + i)))));
+    const tabs = (h, ...labels) => h('ul', {role: 'tablist'}, ...labels.map(l => h('li', {role: 'presentation'}, h('a', {role: 'tab', href: '#'}, `Label ${l}`))));
+    const panel = (h, ...kids) => h('div', {role: 'tabpanel'}, ...kids);
+    const main = (build) => (h) => [h('main', {}, ...build(h))];
+    const HEAD = true;
+    return [
+        // Articles : le titre dedans ou à côté, les liens dedans ou dehors, court ou long.
+        ['short, 10 links in the same root', main(h => [title(h), ...paras(h, 1, 'Para', 3), next(h, 10)]), {Para: 1}, true, HEAD],
+        ['short in <article>, 10 links inside', main(h => [h('article', {}, title(h), ...paras(h, 1, 'Para', 3), next(h, 10))]), {Para: 1}, true, HEAD],
+        ['short, title in a sibling header, 60 links', main(h => [h('header', {class: 'entry-header'}, title(h)), h('div', {class: 'entry-content'}, ...paras(h, 1, 'Para', 3)), next(h, 60)]), {Para: 1}, true, HEAD],
+        ['short, title in a sibling div, 60 links', main(h => [h('div', {class: 'title'}, title(h)), h('div', {class: 'text'}, ...paras(h, 3, 'Para', 1)), next(h, 60)]), {Para: 3}, true, HEAD],
+        ['short in <article>, 60 links outside', main(h => [h('article', {}, title(h), ...paras(h, 1, 'Para', 3)), next(h, 60)]), {Para: 1}, true, HEAD],
+        ['long, 12 links in the same root', main(h => [title(h), ...paras(h, 6), next(h, 12)]), {Para: 6}, false, HEAD],
+        ['long, comments outside', main(h => [h('article', {}, title(h), ...paras(h, 4)), h('div', {class: 'thread'}, ...entries(h, 60, 'div', () => ({class: 'reply'})))]), {Para: 4}, true, HEAD],
+        ['long, paragraphs as div with links, 10 cards', main(h => [h('div', {}, title(h), ...times(6, i => h('div', {}, `Para${i} ${S} `, h('a', {href: '/x'}, 'source')))),
+            h('div', {class: 'more'}, ...times(10, i => h('div', {class: 'card'}, h('a', {href: `/n${i}`}, `Headline${i} of the news site`))))]), {Para: 6}, false, HEAD],
+        // Listes.
+        ['list, two alternating classes', main(h => entries(h, 30, 'div', i => ({role: 'article', class: `x${i % 2}`}))), {Entry: 30}, false],
+        ['list, unread entries', main(h => [h('h1', {}, 'Inbox'), ...entries(h, 30, 'div', i => ({class: i < 10 ? 'unread thread' : 'thread'}))]), {Entry: 30}, false],
+        ['list, featured entries', main(h => [h('h1', {}, 'Results'), ...entries(h, 30, 'div', i => ({class: i < 3 ? 'featured result' : 'result'}))]), {Entry: 30}, false],
+        ['list, entries of three builds', main(h => [h('ul', {}, ...times(24, i => h('li', {}, i % 3 ? h('div', {}, i % 3 > 1 ? entry(h, i, 'b') : entry(h, i, 'div')) : entry(h, i, 'i'))))]), {Entry: 24}, false],
+        ['list, entries and their parts have classes of noise', main(h => times(30, i => h('div', {class: 'comment'}, entry(h, i, 'div', {class: 'share'}), h('span', {hidden: ''}, 'Label')))), {Entry: 30}, false],
+        ['list by day, title, a remark in an entry, links and rules around', main(h => [h('h1', {}, 'Forum'), h('p', {}, h('a', {href: '/new'}, 'Sort by the newest first'), ' ', h('a', {href: '/top'}, 'Sort by the best')),
+            ...days(h, i => entry(h, i, 'li', {}, i === 7 ? 'A short remark, and nothing more.' : '')), h('footer', {}, h('p', {}, 'Please read the rules of this forum.'))]), {Entry: 40}, false],
+        ['product, its price, its options as links', main(h => [title(h), h('div', {class: 'cost'}, 'Price $19.99 in stock, sold by the shop'), h('ul', {}, ...times(20, i => h('li', {}, h('a', {href: `/c${i}`}, `Headline${i} midnight blue edition`))))]), {Price: 1}, true, HEAD],
+        ['remarks left out, only a few links', main(h => [h('p', {}, `Para0 ${S}`), h('div', {class: 'comments'}, ...paras(h, 6, 'Headline')), h('ul', {}, ...entries(h, 6, 'li'))]), {Para: 1}, true, HEAD],
+        ['list, blocks without class', main(h => [h('div', {}, ...entries(h, 30, 'div'))]), {Entry: 30}, false],
+        ['list, two kinds of entries', main(h => [h('h1', {}, 'Hits'), h('div', {class: 'grp'}, ...entries(h, 20, 'div', () => ({class: 'hit'}))), h('ul', {}, ...times(12, i => entry(h, i + 20, 'li')))]), {Entry: 32}, false],
+        ['list by day', main(h => days(h, i => entry(h, i, 'li'))), {Entry: 40}, false],
+        ['list by day, blocks', main(h => days(h, i => entry(h, i, 'div', {class: i % 3 ? 'row' : 'unread row'}), 'div').slice(0, 4)), {Entry: 32}, false],
+        ['list by day, nested', main(h => [h('ul', {}, ...times(4, d => h('li', {}, h('b', {}, `Day ${d}`), h('ul', {}, ...times(10, i => entry(h, d * 10 + i, 'li'))))))]), {Entry: 40}, false],
+        ['list, an entry with a long text', main(h => times(40, i => entry(h, i, 'article', {}, i === 7 ? S.repeat(2).slice(0, 220) : ''))), {Entry: 40}, false],
+        ['list, an entry with a third of the text', main(h => times(40, i => entry(h, i, 'article', {}, i === 7 ? S.repeat(5) : ''))), {Entry: 1}, true, HEAD],
+        ['list, one wrapper per entry', main(h => times(40, i => h('div', {}, entry(h, i, 'article', {}, i === 7 ? S.repeat(2).slice(0, 220) : '')))), {Entry: 40}, false],
+        ['list, one row and column per entry, no main', h => [h('div', {class: 'row'}, h('div', {class: 'col'}, ...times(30, i => h('div', {class: 'row'}, entry(h, i, 'div', {class: 'col'})))))], {Entry: 30}, false],
+        ['list in a table', main(h => [h('table', {}, ...times(40, i => h('tr', {}, h('td', {}, h('a', {href: `/p/${i}`}, `Entry${i} about money`)), h('td', {}, 'open'))))]), {Entry: 40}, false, HEAD],
+        ['table layout, the menu row looks like an entry, no main', h => [h('table', {}, h('tr', {}, h('td', {}, h('a', {href: '/new'}, 'Headline0 menu'))), h('tr', {}, h('td', {}, h('table', {},
+            ...times(30, i => h('tr', {}, h('td', {}, h('a', {href: `/v${i}`}, `Entry${i} about money and savings`), ' ', S.slice(0, 40)), h('td', {}, 'open')))))))], {Entry: 30}, false, HEAD],
+        ['long introduction, then a list', main(h => [h('h1', {}, 'Lamps'), ...paras(h, 2), h('div', {}, ...entries(h, 30, 'div', () => ({class: 'item'})))]), {Para: 2}, true, HEAD],
+        // Onglets.
+        ['article in a tab panel, title inside', main(h => [tabs(h, 'Story', 'Data'), panel(h, h('div', {class: 'post'}, title(h), ...paras(h, 4))), next(h, 60)]), {Para: 4}, true, HEAD],
+        ['two open panels, no main', h => [h('div', {}, title(h), panel(h, ...paras(h, 5)), panel(h, ...paras(h, 3, 'Panel')))], {Para: 5, Panel: 3}, false, HEAD],
+        ['product, two open panels, no main', h => [h('div', {}, h('div', {class: 'product-info'}, title(h), ...paras(h, 2, 'Intro')), h('div', {class: 'tabs'}, tabs(h, 'Details'), panel(h, ...paras(h, 6)), panel(h, ...paras(h, 3, 'Panel'))))], {Para: 6, Panel: 3}, false, HEAD],
+        ['product, panels inside the tablist', main(h => [title(h), h('div', {class: 'price'}, 'Price $14.47'), h('div', {role: 'tablist'}, h('div', {role: 'tab'}, 'Label Details'), panel(h, ...paras(h, 4)), h('div', {role: 'tab'}, 'Label More'), panel(h, ...paras(h, 1, 'Panel')))]), {Price: 1, Para: 4, Panel: 1}, false],
+        ['accordion, no main', h => [h('div', {}, h('h2', {}, 'FAQ of the shop'), h('div', {role: 'tablist'}, ...times(4, q => h('div', {}, h('h3', {role: 'tab'}, 'Label'), panel(h, h('p', {}, `Para${q} ${S.repeat(2)}`))))))], {Para: 4}, false]
+    ];
+})();
+
+test('export : table des formes de pages, article entier, liste entière, ce qui manque est dit', async () => {
+    const wrong = [];
+    for (const [name, build, expected, note] of PAGE_SHAPES) {
+        const {h} = exportHarness(build);
+        const {data, error} = await h.run('export_content', {tabId: 1, format: 'text'});
+        const got = {};
+        for (const mark of new Set((data?.content || '').match(/\b(Para|Headline|Entry|Panel|Intro|Price)\d*\b|Label/g) || [])) got[mark.replace(/\d+/, '')] = (got[mark.replace(/\d+/, '')] || 0) + 1;
+        const sorted = (o) => JSON.stringify(Object.entries(o).sort());
+        if (error || sorted(got) !== sorted(expected) || Boolean(data.note) !== note) wrong.push(`${name}: ${error || `${sorted(got)} ${data.root.method} note: ${data.note}`}`);
+    }
+    assert.deepEqual(wrong, []);
+});
+
+test('export : un article suivi de nombreux commentaires reste l\'article', async () => {
+    const {h} = exportHarness((h) => [h('main', {}, h('article', {id: 'story'}, h('h1', {}, 'Story'), h('p', {}, LONG.repeat(4)), h('p', {}, LONG.repeat(4))),
+        h('div', {class: 'thread'}, ...Array.from({length: 40}, (_, i) => h('div', {class: 'reply'}, h('a', {href: `/u${i}`}, `reader${i}`), h('p', {}, 'Nice story, thank you!')))))]);
+    const {data} = await h.run('export_content', {tabId: 1, format: 'text'});
+    assert.equal(data.root.id, 'story');
+    assert.ok(!data.content.includes('reader3'));
+});
+
+test('export : titre hors du corps de l\'article, suivi ou précédé d\'une longue liste : l\'article seul, comme avant, et ce qui manque est dit', async () => {
+    const list = (h, n = 120) => h('ol', {class: 'cmt'}, ...Array.from({length: n}, (_, i) => h('li', {}, h('a', {href: `/u${i}`}, `reader${i}`), ` Nice story, number ${i}, thank you`)));
+    const body = (h) => h('div', {class: 'body'}, h('p', {}, LONG.repeat(4)), h('p', {}, LONG.repeat(4)));
+    const pages = {
+        beside: (h) => [h('main', {}, h('h1', {}, 'Story'), body(h), list(h))],
+        wrapped: (h) => [h('main', {}, h('div', {class: 'head'}, h('h1', {}, 'Story')), body(h), list(h))],
+        noMain: (h) => [h('div', {}, h('h1', {}, 'Story')), body(h), list(h)],
+        contentsFirst: (h) => [h('div', {class: 'wrap'}, h('div', {class: 'toc'}, list(h, 200)), h('div', {}, h('h1', {}, 'Story')), body(h))]
+    };
+    for (const [how, page] of Object.entries(pages)) {
+        const {data} = await exportHarness(page).h.run('export_content', {tabId: 1, format: 'text'});
+        assert.notEqual(data.root.method, 'list', how);
+        assert.ok(data.content.includes('Story') && data.content.includes('saving for ten years') && !data.content.includes('reader3'), how);
+        assert.match(data.note, /visible characters/, how);
+    }
+});
+
+test('axtree juste après new_tab : relit tant que l\'arbre est vide, même chargement fini ; toujours rien, le dit', async () => {
+    const nodes = [{nodeId: '1', role: {value: 'RootWebArea'}, name: {value: ''}, childIds: ['2']}, {nodeId: '2', role: {value: 'heading'}, name: {value: 'Shop'}}];
+    for (const mode of ['snapshot', 'full']) {
+        let filled = false;
+        let age = 0;
+        const {h, loaded, wait} = loadingHarness({debuggerSendCommand: async (target, method) => {
+            if (method === 'Accessibility.getFullAXTree') return {nodes: filled ? nodes : []};
+            if (method === 'Runtime.callFunctionOn') return {result: {value: 0}};
+        }}, {performance: {now: () => age}});
+        await h.own(99);
+        const clock = () => h.evalInContext('Date.now()');
+        const read = async () => { const at = clock(); const {data} = await h.run('axtree', {tabId: 99, mode}); return {data, ms: clock() - at}; };
+        // Contenu présent (racine ombrée comprise : seul l'arbre compte) : rendu aussitôt, même si la page charge encore.
+        filled = true;
+        assert.ok((await read()).ms < 50);
+        // Rempli après coup par la page, chargement fini.
+        for (const complete of [false, true]) {
+            filled = false;
+            if (complete) loaded();
+            const early = read();
+            await wait(1500);
+            filled = true;
+            const {data} = await early;
+            assert.match(JSON.stringify(data), /Shop/, mode);
+            assert.equal(data.note, undefined);
+        }
+        filled = false;
+        const empty = await read();
+        assert.ok(empty.ms >= 5000 && empty.ms < 5500);
+        assert.match(empty.data.note, /Nothing readable/);
+        assert.equal(empty.data.loading, undefined);
+        age = 60000;  // page ancienne : vide pour de bon, dit sans attendre
+        const old = await read();
+        assert.ok(old.ms < 50);
+        assert.match(old.data.note, /Nothing readable/);
+    }
+    const {h, wait} = loadingHarness({debuggerSendCommand: async (target, method) => method === 'Accessibility.getFullAXTree' ? {nodes: []} : undefined});
+    await h.own(99);
+    const slow = h.run('axtree', {tabId: 99, mode: 'snapshot'});
+    await wait(6000);
+    const {data} = await slow;
+    assert.equal(data.loading, true);
+    assert.match(data.note, /still loading/);
 });
