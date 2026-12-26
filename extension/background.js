@@ -1634,6 +1634,7 @@ function annotatePendingDialogs(result, tabId = null) {
     if (!result || tabId === null || !pendingDialogs.has(tabId)) return result;
     const dialogs = [publicDialog(pendingDialogs.get(tabId))];
     if (result.error) {
+        if (String(result.error).includes(describeDialog(pendingDialogs.get(tabId)))) return result;
         return { ...result, error: `${result.error} [${dialogs.map(d => describeDialog(d)).join("; ")}: answer with handle_dialog]` };
     }
     if (result.data && typeof result.data === "object" && !Array.isArray(result.data)) {
@@ -1704,6 +1705,10 @@ function dialogAlreadyOpen(dialog) {
     };
 }
 
+// Commands Chrome leaves without any answer while a dialog blocks the page: they waited for the bridge's limit (20 s), and a gesture
+// then came back with an unknown outcome. The other page commands already say the dialog themselves.
+const DIALOG_BLOCKED_ACTIONS = new Set(["axtree", "screenshot", "pdf", "vision_inspect", "fill", "check", "select_option", "hover", "navigate", "reload", "upload"]);
+
 async function routeCommand(req, client = null) {
     const action = normalizedAction(req);
     const rawParams = req.params || req.payload || {};
@@ -1717,6 +1722,8 @@ async function routeCommand(req, client = null) {
     }
 
     try {
+        const blocking = DIALOG_BLOCKED_ACTIONS.has(action) ? pendingDialogs.get(params.tabId) : null;
+        if (blocking) return { error: `${describeDialog(blocking)}. The page is blocked: answer it first with browser_handle_dialog. Nothing was done.` };
         switch (action) {
             case "ping":
                 return {
@@ -5600,9 +5607,19 @@ async function settleNavigation(tabId, tab, { before = null, url = null, loader 
             return { error: `The tab is back on ${before} after opening ${url}: Chrome refused it, or the site loaded it ` +
                 "and redirected back (the navigation may have run). Read the page before resending." };
         }
-        return { data: current };
+        return { data: { ...current, ...await failedLoad(tabId, loader) } };
     }
     return { data: { ...current, note: `Still loading after ${NAVIGATION_SETTLE_MS / 1000} s: browser_wait_load or browser_wait_for before acting.` } };
+}
+
+/** Chrome's own error page (site down, unknown name, refused connection) ends like a page that loaded, under the address asked. */
+async function failedLoad(tabId, loader) {
+    if (!loader) return {};
+    try {
+        const { frameTree } = await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree");
+        if (!frameTree?.frame?.unreachableUrl) return {};
+    } catch (error) { swallowed("error page after navigation", error); return {}; }
+    return { load_failed: true, note: "The site did not answer: the tab shows Chrome's error page (browser_axtree mode=\"snapshot\" reads its reason)." };
 }
 
 /**
@@ -5852,7 +5869,7 @@ async function maskedAxNodes(target) {
 // en retrait selon l'arbre. Les numéros [#N] sont des marqueurs : browser_click(mark=N), browser_fill(mark=N)...
 const SNAPSHOT_REF_ROLES = new Set(["button", "link", "textbox", "searchbox", "checkbox", "radio", "combobox",
     "listbox", "option", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "switch", "slider", "spinbutton",
-    "treeitem", "DisclosureTriangle", "ToggleButton", "PopUpButton", "InputTime", "date", "DateTime", "ColorWell"]);
+    "treeitem", "DisclosureTriangle", "ToggleButton", "PopUpButton", "InputTime", "date", "Date", "DateTime", "ColorWell"]);
 // Rôles sans valeur propre : leurs enfants remontent d'un cran (div, span, mise en page, mise en forme du texte).
 const SNAPSHOT_FLAT_ROLES = new Set(["generic", "none", "presentation", "InlineTextBox", "LineBreak", "Ignored", "LabelText",
     "LayoutTable", "LayoutTableRow", "LayoutTableCell", "Pre", "Abbr", "Ruby", "Mark", "Time", "Section", "ListMarker",
@@ -5860,8 +5877,9 @@ const SNAPSHOT_FLAT_ROLES = new Set(["generic", "none", "presentation", "InlineT
     "SvgRoot", "graphics-document", "graphics-symbol", "graphics-object"]);
 // Cadres : l'arbre AX s'arrête à leur bord ; une ligne dit qu'ils existent, sinon l'agent croyait leurs champs absents.
 const SNAPSHOT_FRAME_ROLES = new Set(["Iframe", "IframePresentational"]);
-const SNAPSHOT_OPAQUE_ROLES = new Set(["InputTime", "date", "DateTime"]);
+const SNAPSHOT_OPAQUE_ROLES = new Set(["InputTime", "date", "Date", "DateTime"]);
 const SNAPSHOT_STATES = ["checked", "pressed", "selected", "expanded", "disabled", "required", "invalid", "readonly"];
+const SNAPSHOT_CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
 const SNAPSHOT_TEXT_MAX = 100;
 const SNAPSHOT_MAX_LINES = 400;
 // A closed drop-down list (<select>) longer than SNAPSHOT_LIST_MAX options: its first ones, the selected one and the count of
@@ -5871,6 +5889,10 @@ const SNAPSHOT_LIST_FIRST = 5;
 // Kept first when the snapshot is cut (0 before 1), with their ancestors; the rest of the page keeps a quarter of the lines.
 const SNAPSHOT_FIRST_ROLES = new Map([["dialog", 0], ["alertdialog", 0], ["alert", 0], ["main", 1]]);
 const SNAPSHOT_REST_SHARE = 0.25;
+
+function isEmptyCell(node) {
+    return SNAPSHOT_CELL_ROLES.has(node.role) && !node.name && !node.value && !node.states.length && !node.children.length;
+}
 
 function snapshotText(value) {
     const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -5936,8 +5958,11 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
             const options = popup ? shortenList(popup, node) : null;
             if (options) lists.push({ owner: node, id: n.backendDOMNodeId, options });
         }
+        // An empty cell holds its column: left out, the cells after it were read under the wrong heading. A row of empty cells says nothing.
+        if (role === "row" && node.children.every(isEmptyCell)) node.children = [];
         // Conteneur anonyme sans contenu (groupe vide, liste vide) : omis.
-        if (!name && !value && !node.backendNodeId && !node.children.length && role !== "img" && role !== "separator") return [];
+        if (!name && !value && !node.backendNodeId && !node.children.length && role !== "img" && role !== "separator" &&
+            !SNAPSHOT_CELL_ROLES.has(role)) return [];
         return [node];
     };
     const tree = root ? build(root.nodeId, 0, "") : [];

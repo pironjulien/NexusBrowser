@@ -10103,3 +10103,48 @@ test('2.50.0 find : le texte est celui que la page montre, blocs séparés', asy
     styles.off = {visibility: 'hidden'};
     assert.equal((await find({testId: 'off', includeHidden: true})).text, 'Off');
 });
+
+test('axtree snapshot : une cellule vide garde sa colonne, une ligne de cellules vides ne dit rien', async () => {
+    const cell = (id, name = '', role = 'cell') => ({nodeId: id, role: {value: role}, name: {value: name}});
+    const row = (id, ...cells) => [{nodeId: id, role: {value: 'row'}, childIds: cells.map(c => c.nodeId)}, ...cells];
+    const {snapshot} = axPage(() => pageAx(['t'], {nodeId: 't', role: {value: 'table'}, childIds: ['h', 'a', 'z']},
+        row('h', cell('h1', 'Name', 'columnheader'), cell('h2', 'Price', 'columnheader'), cell('h3', 'Stock', 'columnheader')),
+        row('a', cell('a1', 'Tea'), cell('a2'), cell('a3', '12')),
+        row('z', cell('z1'), cell('z2'))));
+    assert.equal((await snapshot()).data.snapshot, ['- document', '  - table', '    - row', '      - columnheader "Name"', '      - columnheader "Price"',
+        '      - columnheader "Stock"', '    - row', '      - cell "Tea"', '      - cell', '      - cell "12"'].join('\n'));
+});
+
+test('boîte ouverte : lecture, capture, saisie et navigation refusées aussitôt, rien d\'envoyé à la page', async () => {
+    const page = axPage(() => pageAx([]));
+    await page.snapshot();
+    await page.h.emit(1, 'Page.javascriptDialogOpening', {type: 'confirm', message: 'Sure?'});
+    for (const [action, params] of [['axtree', {mode: 'snapshot'}], ['screenshot', {}], ['pdf', {}], ['vision_inspect', {}], ['fill', {selector: 'input', value: 'a'}], ['hover', {selector: 'a'}],
+        ['check', {selector: 'input'}], ['select_option', {selector: 'select', text: 'a'}], ['navigate', {url: 'https://example.invalid/b'}], ['reload', {}]]) {
+        const {error} = await page.h.run(action, {tabId: 1, ...params});
+        assert.match(error, /^JavaScript confirm dialog open in tab 1: "Sure\?"\. The page is blocked: answer it first with browser_handle_dialog\. Nothing was done\.$/, action);
+    }
+    await page.h.emit(1, 'Page.javascriptDialogClosed', {result: true});
+    assert.equal((await page.snapshot()).error, undefined);
+});
+
+test('axtree snapshot : un champ date est une seule ligne, avec sa mark', async () => {
+    const {snapshot} = axPage(() => pageAx(['d'], {nodeId: 'd', role: {value: 'Date'}, name: {value: 'Arrival'}, value: {value: '2027-01-07'}, backendDOMNodeId: 5, childIds: ['m']},
+        {nodeId: 'm', role: {value: 'spinbutton'}, name: {value: 'Month Month'}, value: {value: '1'}, backendDOMNodeId: 6}));
+    assert.equal((await snapshot()).data.snapshot, '- document\n  - Date "Arrival" [#1]: "2027-01-07"');
+});
+
+test('navigate : la page d\'erreur de Chrome est dite, une page chargée non', async () => {
+    let down = true;
+    const h = harness({}, {
+        tabs: {get: async (id) => ({id, windowId: 10, status: 'complete', url: 'https://down.invalid/', title: 'down.invalid'}),
+            update: async (id, changes) => ({id, windowId: 10, status: 'loading', url: 'https://old.invalid/', pendingUrl: changes.url})},
+        debuggerSendCommand: async (target, method) => method === 'Page.getFrameTree' ? {frameTree: {frame: {loaderId: 'L', ...(down ? {unreachableUrl: 'https://down.invalid/'} : {})}}} : undefined});
+    const failed = (await h.run('navigate', {tabId: 1, url: 'https://down.invalid/'})).data;
+    assert.equal(failed.load_failed, true);
+    assert.match(failed.note, /did not answer/);
+    down = false;
+    const loaded = (await h.run('navigate', {tabId: 1, url: 'https://down.invalid/'})).data;
+    assert.equal(loaded.load_failed, undefined);
+    assert.equal(loaded.note, undefined);
+});

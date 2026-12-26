@@ -22,7 +22,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `browser_select_option` answers the option now selected, not the whole state of the field with the text of every option.
 
 ### Fixed
+- Page snapshots left out the empty cells of a table: the cells after one were read under the wrong heading. An empty cell is now
+  `""` in its row (needs the extension of this version).
+- With a JavaScript dialog open, `browser_axtree`, `browser_screenshot`, `browser_fill`, `browser_hover` and `browser_navigate` waited
+  20 s, then failed without naming the dialog, the last three with an unknown outcome. These, `browser_check`,
+  `browser_select_option`, `browser_reload`, `browser_pdf`, `browser_vision_inspect` and `browser_upload` now say at once that the
+  dialog must be answered first and that nothing was done (needs the extension of this version).
 - `include_changes=True` on an action that opens a dialog took 25 s to answer: it no longer tries to read the page behind it.
+- `browser_navigate` to a site that does not answer said success like any page. The answer now has `load_failed` and a note: the
+  tab shows Chrome's error page (needs the extension of this version).
+- Page snapshots: a date field was eight lines of its inner parts, none of which was the field. It is one line with its mark, as time
+  and month fields already were (needs the extension of this version).
 - `browser_select_option` without a matching option, and `browser_fill` on a read-only or disabled field, say `outcome: not_done`.
 
 ## [2.50.0] - 2026-12-26
