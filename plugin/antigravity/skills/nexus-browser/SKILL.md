@@ -35,13 +35,18 @@ Do not create a question card just to report progress.
 - On the shared HTTP service, conversations of the same agent can share one identity: use and close only the `tab_id`
   values this conversation opened.
 - After a server restart, your old tabs show as `orphan`: `browser_adopt_tab(tab_id)` takes them back.
-- Close your tabs at the end (`browser_close_tab`), in the same turn as the last check: last step of its
+- `browser_new_tab(url, auto_close=True)` when nothing in the tab is left for the user: it closes by itself 10 min after its
+  last command, so the work ends without a closing call. Without it for a page the user must find open (a draft to check,
+  a form to finish). A tab in front of the user, one that waits for their agreement or for a verification, and a page
+  that asks before closing stay open.
+- Close your other tabs at the end (`browser_close_tab`), in the same turn as the last check: last step of its
   `browser_batch`, which stops before closing if the check fails. Allowed URLs: http, https, data:, about:blank.
 
 ## Read cheaply, failures and waits
 - `browser_interactive_map(tab_id)`: visible interactive elements with `mark` numbers (far fewer tokens than HTML).
 - `browser_axtree(tab_id, mode="snapshot")`: the whole page as compact lines (`- button "Send" [#4]`), like
-  Playwright MCP's snapshot; each `[#N]` is a mark for `browser_click(mark=N)`, `browser_fill(mark=N)`... Lighter
+  Playwright MCP's snapshot; each `[#N]` is a mark for `browser_click(mark=N)`, `browser_fill(mark=N)`... A small group,
+  a drop-down's options and a table row (`- row: 170 | 5/17/23 | link "View" [#21]`) are on one line. Lighter
   than the map for forms, heavier for a long page. Numbers stay the same from one snapshot to the next of the same
   page: after an action, `changes_only=True` returns only the added and removed lines (or `changes="none"`), and
   `selector="form#checkout"` reads one part of the page. `include_changes=True` on `browser_click`, `browser_fill`,

@@ -431,4 +431,19 @@ public sealed class ReadShapingTests : IDisposable
         Assert.Equal("diff", (string)batch["changes"]!["changes"]!);
         Assert.Equal(before + 1, session.Actions.Count(a => a == "axtree"));  // one diff after the last step
     }
+
+    [Fact]
+    public async Task AnActionThatOpensADialogReadsNoChangesBehindIt()
+    {
+        // 25 s went by before: the page answers nothing until the dialog is closed.
+        using var session = new EngineSession((action, _) => action == "click"
+            ? new JsonObject { ["success"] = true, ["dialogOpened"] = true, ["message"] = "Hi" }
+            : new JsonObject { ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["label"] = "Go", ["clickable"] = true } } });
+        var clicked = Payload(await session.CallAsync("browser_click", Args("""{"tab_id":7,"selector":"#b","include_changes":true}""")));
+        Assert.True((bool)clicked["data"]!["dialogOpened"]!);
+        Assert.Null(clicked["changes_error"]);
+        await session.CallAsync("browser_batch", Args("""{"tab_id":7,"include_changes":true,"steps":[{"tool":"browser_click","args":{"selector":"#b"}}]}"""));
+        Assert.DoesNotContain("axtree", session.Actions);
+        Assert.DoesNotContain("wait-network-idle", session.Actions);
+    }
 }

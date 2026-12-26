@@ -5,6 +5,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- `browser_new_tab(auto_close=True)`: the tab closes by itself 10 min after its last command, so a task that ends with a reading no
+  longer spends a whole model call on closing its tab (5 of the 6 tasks of the last paid rehearsal did). The server instructions
+  ask for it unless the user must find the page open. A tab in front of the user, one that waits for their agreement or for a
+  verification (until the agent goes on there), and a page that asks before closing stay open; a user's tab taken over is handed
+  back, as with `browser_close_tab`. A command sent after the closing says why the tab is gone. The local bridge does it, no new
+  extension is needed. Limit: a bridge that restarts forgets it, and the tab stays.
+
+### Changed
+- Page snapshots (`browser_axtree(mode="snapshot")`, `snapshot=True`) say the same page with 30 % fewer tokens, measured on the 28
+  snapshots of three paid rehearsals (48,321 to 33,913, public o200k_base encoding; 11 to 36 % depending on the page). A table
+  row, a drop-down's options and a small group without fields take one line each; a label is not repeated before the field that
+  has it as its name, nor a picture that says its link's name again; wrappers without a name are left out. Every mark is kept, in
+  the same order, and every field keeps its own line outside tables. `max_lines` still counts one line per element.
+- `browser_select_option` answers the option now selected, not the whole state of the field with the text of every option.
+
+### Fixed
+- `include_changes=True` on an action that opens a dialog took 25 s to answer: it no longer tries to read the page behind it.
+- `browser_select_option` without a matching option, and `browser_fill` on a read-only or disabled field, say `outcome: not_done`.
+
 ## [2.50.0] - 2026-12-26
 
 ### Changed

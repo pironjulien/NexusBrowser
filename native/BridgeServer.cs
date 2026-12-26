@@ -25,7 +25,7 @@ public sealed class CommandCancelledException : Exception
     public CommandCancelledException(string message) : base(message) { }
 }
 
-public sealed class BridgeServer : IAsyncDisposable
+public sealed partial class BridgeServer : IAsyncDisposable
 {
     public const int DefaultPort = 9224;
     public const int MaxHeaderBytes = 64 * 1024;
@@ -1069,8 +1069,10 @@ public sealed class BridgeServer : IAsyncDisposable
         BridgeClientConnection? target = null,
         List<string>? gone = null,
         bool shutdownProbe = false,
-        bool strictTarget = false)
+        bool strictTarget = false,
+        bool housekeeping = false)
     {
+        // housekeeping: the bridge's own (AutoClose.cs), not an agent at work.
         // strictTarget: the command goes to that exact connection or nowhere (never SelectTarget, no retry elsewhere).
         if (strictTarget && target is null) throw new ArgumentNullException(nameof(target), "A strict command needs its target.");
         string normalizedAction = NormalizeAction(action);
@@ -1128,7 +1130,7 @@ public sealed class BridgeServer : IAsyncDisposable
             {
                 if (_draining && !shutdownProbe) throw new InvalidOperationException("Bridge update in progress: no command was sent; retry after reconnecting.");
                 _pendingRequests[reqId] = new PendingCommand(chosen, tcs, normalizedAction, Environment.TickCount64);
-                if (!shutdownProbe && client.HasValue && client.Value.Agent != ExtensionRefresh.InstallerAgent &&
+                if (!shutdownProbe && !housekeeping && client.HasValue && client.Value.Agent != ExtensionRefresh.InstallerAgent &&
                     !BookkeepingActions.Contains(normalizedAction)) _lastAgentCommandAt = Environment.TickCount64;
             }
 
@@ -1637,7 +1639,7 @@ public sealed class BridgeServer : IAsyncDisposable
 
                     try
                     {
-                        var result = await SendCommandToChromeAsync(action, @params, timeout, client, null, gone);
+                        var result = await SendTabCommandAsync(action, normalized, @params, timeout, client, gone);
                         await SendJsonResponseAsync(stream, 200, new JsonObject
                         {
                             ["success"] = true,

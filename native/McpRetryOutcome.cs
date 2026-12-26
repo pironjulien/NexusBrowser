@@ -12,7 +12,7 @@ public sealed partial class McpServer
 {
     // A failure before anything reached the page: resending once fixed is safe (outcome "not_done").
     internal static readonly Regex NotDoneError = new(
-        @"nothing was (sent|done)|no (mouse )?(action|command) (was )?sent|element not found|no element (matches|registered|with text|has focus)|ambiguous locator|out of range|frame of mark #\d+ is gone|mark #\d+ is stale|is covered by|is not reachable|refused|^(invalid tool arguments|unknown tool)|no chrome browser extension connected|cannot reach the nexusbrowser bridge",
+        @"nothing was (sent|done)|no (mouse )?(action|command) (was )?sent|element not found|no element (matches|registered|with text|has focus)|ambiguous locator|out of range|frame of mark #\d+ is gone|mark #\d+ is stale|is covered by|no option matches|nothing typed|is not reachable|refused|^(invalid tool arguments|unknown tool)|no chrome browser extension connected|cannot reach the nexusbrowser bridge",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // A failure after the command left: it may have acted, so it is never resent blindly (outcome "unknown").

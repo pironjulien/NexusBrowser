@@ -32,6 +32,18 @@ public sealed partial class McpServer
         "browser_logs(level=\"error\") has them with their details.";
 
     /// <summary>
+    /// A drop-down's answer says the option now selected, not the field's whole state: its text is every option of the list
+    /// (250 countries), and its value is selectedValue again.
+    /// </summary>
+    internal static void SlimSelection(JsonObject? data)
+    {
+        if (data is null || !data.ContainsKey("selectedText")) return;
+        foreach (string key in new[] { "text", "value", "type", "kind", "editable", "isContentEditable", "focused" }) data.Remove(key);
+        foreach (string key in new[] { "disabled", "readOnly", "sensitive" })
+            if (!GetBool(data, key, true)) data.Remove(key);
+    }
+
+    /// <summary>
     /// Uncaught page errors the extension joined to a gesture's data (pageErrors: count, errors [{message, at}]),
     /// taken out of it as the answer's page_errors: count, errors ["message (file:line)"] and a note. Null without any.
     /// </summary>
@@ -467,6 +479,9 @@ public sealed partial class McpServer
     private async Task<string> WithChangesAsync(string answer, int tabId, (string Agent, string Id) identity, int? pid, CancellationToken ct)
     {
         if (JsonNode.Parse(answer) is not JsonObject envelope || GetString(envelope, "status") != "success") return answer;
+        // A dialog the action opened blocks the page: nothing can be read before its answer (25 s were spent finding out).
+        var last = (envelope["steps"] as JsonArray)?.LastOrDefault()?["result"] ?? envelope;
+        if (last["data"] is JsonObject acted && GetBool(acted, "dialogOpened", false)) return answer;
         await SettleNetworkAsync(tabId, identity, pid, ct);
         var p = new JsonObject { ["tab_id"] = tabId, ["mode"] = "snapshot", ["maxLines"] = 400, ["changesOnly"] = true };
         var snap = JsonNode.Parse(await CallBridgeFormattedAsync("axtree", p, 20.0, identity, pid, checkPageNote: true, ct: ct)) as JsonObject;
