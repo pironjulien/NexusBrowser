@@ -99,13 +99,65 @@ public sealed partial class ToolContractTests
         Assert.Contains("without asking again", McpServer.Instructions);
         Assert.Contains("otherwise ask once for that exact operation", McpServer.Instructions);
         Assert.Contains("matching, unexpired", McpServer.Instructions);
-        foreach (var tool in Tools.Values)
+        foreach (var (name, tool) in Tools)
         {
             if (tool["inputSchema"]?["properties"]?["accord"] is not JsonObject accord) continue;
             string description = (string)accord["description"]!;
             Assert.Contains("already covers the same operation", description);
+            Assert.Contains("never authorizes", description);
             Assert.DoesNotContain("only after", description);
+            // browser_click and browser_webmcp_call still asked for a new yes there, against the parameter and the instructions.
+            string text = (string)tool["description"]!;
+            Assert.False(text.Contains("only after", StringComparison.Ordinal) || text.Contains("explicit yes", StringComparison.Ordinal), name);
+            Assert.True(text.Contains("accord", StringComparison.Ordinal), name);
         }
+    }
+
+    /// <summary>What every conversation carries before the first call. The texts had grown to 34,600 characters: a detail goes in the
+    /// answer or the error of the case it is about, and a limit here moves only on purpose.</summary>
+    [Fact]
+    public void ToolTextsStayShort()
+    {
+        var lengths = Tools.ToDictionary(t => t.Key, t => ((string)t.Value["description"]!).Length);
+        Assert.Empty(lengths.Where(l => l.Value > 1300).Select(l => $"{l.Key}: {l.Value}"));
+        Assert.InRange(lengths.Values.Sum(), 1, 20_000);
+        Assert.InRange(McpServer.Instructions.Length, 1, 3_300);
+        var parameters = Tools.SelectMany(t => t.Value["inputSchema"]!["properties"]!.AsObject().Select(p => (Where: $"{t.Key}.{p.Key}", Text: (string?)p.Value!["description"] ?? "")));
+        Assert.Empty(parameters.Where(p => p.Text.Length > 220).Select(p => $"{p.Where}: {p.Text.Length}"));
+    }
+
+    /// <summary>browser_axtree told to pass mark=N to browser_select_option, which has no such parameter.</summary>
+    [Fact]
+    public void AToolSaidToTakeAMarkHasIt()
+    {
+        int named = 0;
+        foreach (var (name, tool) in Tools)
+            foreach (Match said in Regex.Matches((string)tool["description"]!, @"as mark to ((?:browser_\w+(?:, )?)+)"))
+                foreach (Match target in Regex.Matches(said.Groups[1].Value, @"browser_\w+"))
+                {
+                    named++;
+                    Assert.True(Tools[target.Value]["inputSchema"]!["properties"]!["mark"] is not null, $"{name}: {target.Value} has no mark");
+                }
+        Assert.True(named >= 5, $"{named}");
+        Assert.Contains("\"#N\"", (string)Tools["browser_select_option"]["description"]!);
+        Assert.Contains("\"#N\"", (string)Tools["browser_axtree"]["inputSchema"]!["properties"]!["selector"]!["description"]!);
+    }
+
+    /// <summary>Shortened texts that had become wrong: index goes with selector only (with text it was silently ignored and another
+    /// element clicked), a refused step is not resent on its token alone, a file path is absolute.</summary>
+    [Fact]
+    public void ShortenedTextsKeepWhatChangesTheEffect()
+    {
+        string click = (string)Tools["browser_click"]["description"]!;
+        Assert.Contains("selector (CSS; index picks among several matches)", click);
+        Assert.DoesNotMatch(@"text \([^)]*index", click);
+        Assert.Contains("selector only", (string)Tools["browser_click"]["inputSchema"]!["properties"]!["index"]!["description"]!);
+        string batch = (string)Tools["browser_batch"]["description"]!;
+        Assert.Contains("once the user's instruction or yes covers that exact action", batch);
+        Assert.Contains("confirm=true and accord", batch);
+        foreach (var (name, tool) in Tools)
+            if (tool["inputSchema"]!["properties"]!["output_path"] is JsonObject path)
+                Assert.True(((string?)path["description"])?.StartsWith("Absolute", StringComparison.Ordinal), name);
     }
 
     private const string Accents = "àâçéèêëîïôöûùüÀÂÇÉÈÊËÎÏÔÖÛÙÜ«»";
@@ -260,7 +312,7 @@ public sealed partial class ToolContractTests
         var tool = Tools["browser_new_tab"];
         var reuse = tool["inputSchema"]!["properties"]!["reuse"]!;
         Assert.True((bool)reuse["default"]!);
-        Assert.Contains("only when that tab must keep its page", (string?)reuse["description"] ?? "", StringComparison.Ordinal);
+        Assert.Contains("only when the user's tab must keep its page", (string?)reuse["description"] ?? "", StringComparison.Ordinal);
         Assert.Contains("only for when theirs must keep its page", (string)tool["description"]!, StringComparison.Ordinal);
     }
 

@@ -5,6 +5,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.50.0] - 2026-12-26
+
+### Changed
+- The tool definitions that every conversation loads are a third lighter: 14,279 to about 9,650 tokens for the 49 tools (counted with
+  the public o200k_base encoding), server instructions 744 to 700. No tool, parameter or default changed, and the rules on
+  agreements, unknown outcomes, verification pages, page text, tab ownership and `browser_eval` are all still there. Details that
+  only matter in one case are left to the answer or the error of that case.
+- `browser_axtree(mode="snapshot")`, and every answer that carries a snapshot: a closed drop-down of more than 10 options shows
+  its first 5, the selected one and how many are left out, instead of all of them. The line says how to read them all
+  (`selector="#12"`, the list's mark) and that `browser_select_option` picks one by its text. On a test form with lists of 250,
+  60 and 20 options, 13,439 to 2,195 characters. An open list and a list box shown on the page stay complete, and
+  `changes_only` says when options left out have changed. A disabled list says that it is.
+- A snapshot longer than `max_lines` keeps the open dialogs and the main content first, with a quarter of the lines for the menus
+  and the rest, in page order, and says at each place how many nodes are left out. It used to keep the start of the page,
+  sometimes only its menus. `snapshot=True` on `browser_new_tab` and `browser_navigate` follows the same rule and keeps its limit
+  of 400 lines. The changes since the previous snapshot (`changes_only`, `include_changes`) compare whole pages: a line that only
+  the cut left out is not said to be removed, and a change past the cut is said.
+- `browser_axtree` accepts a mark as `selector` (`"#12"`), as `browser_select_option` already did.
+- `browser_find` has `untrusted_note` when the text it returns looks like instructions aimed at an AI, as the other reads.
+
+### Fixed
+- `browser_find`, and the candidates of an ambiguous locator: an element without an accessible name (a plain text) says its own
+  text (`text`) instead of an empty name: what the page shows, never the value of a field.
+- `browser_axtree(mode="snapshot")` after `browser_interactive_map` or `browser_vision_inspect`, or after an address change without
+  a new page, numbered from 1 again: a number given before could then click another element, with a success. An element now keeps
+  the number it has, and the others take the next ones.
+- `browser_click` and `browser_webmcp_call` said to resend an outward action only after a new yes, against the rule everywhere
+  else: an instruction that already covers the same operation is enough.
+- `browser_axtree` said to pass `mark` to `browser_select_option`, which takes it as `selector="#12"`; `browser_fill_form` said to
+  call `browser_interactive_map` first, although the marks of a snapshot work too.
+
 ## [2.49.0] - 2026-12-26
 
 ### Added
@@ -3152,7 +3183,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...HEAD
+[2.50.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...v2.50.0
 [2.49.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...v2.49.0
 [2.48.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.6...v2.48.0
 [2.47.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.5...v2.47.6

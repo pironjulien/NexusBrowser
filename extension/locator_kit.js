@@ -588,6 +588,47 @@ function agyLocatorKit(install) {
         }
         return null;
     }
+    /** Start of the text of an element without an accessible name (a span, a paragraph), the only thing that says what matched.
+     * Fields and what is not rendered are left out; masked inside a sensitive one. */
+    const FIELDS = new Set(["INPUT", "SELECT", "TEXTAREA"]);
+    /** What the user types in: a native field, an editable zone or a text box by its role. */
+    function typedIn(el) {
+        const edit = attr(el, "contenteditable");
+        return FIELDS.has(tagOf(el)) || (edit !== null && edit !== undefined && String(edit).toLowerCase() !== "false")
+            || /^(textbox|searchbox)$/i.test(String(attr(el, "role") || "").trim());
+    }
+    function rendered(el, st) {
+        if (st && st.display === "none") return false;
+        // No box of its own, but its content has one.
+        if (st && st.display === "contents") return true;
+        // Closed <details>, content-visibility: hidden. (visibility is inherited and read for each text.)
+        return typeof el.checkVisibility !== "function" || el.checkVisibility();
+    }
+    function plainText(el, max) {
+        for (let n = el, i = 0; n && i < 200; n = up(n), i++) if (sensitiveField(n)) return MASKED_VALUE;
+        let out = "", cut = false, left = 2000;
+        const unseen = (st) => !!st && (st.visibility === "hidden" || st.visibility === "collapse");
+        const whole = unseen(style(el)) || !rendered(el, style(el));  // itself hidden (includeHidden): its text all the same
+        const read = (node, depth, shown) => {
+            if (depth > 200) return;
+            // A text written straight in a closed <details> has no element to ask.
+            if (!whole && tagOf(node) === "DETAILS" && attr(node, "open") === null) shown = false;
+            for (const c of Array.from(node.childNodes || [])) {
+                if (out.length > max * 4 || left-- <= 0) { cut = true; return; }
+                if (c.nodeType === 3) { if (shown) out += c.data || ""; continue; }
+                if (c.nodeType !== 1 || SKIP.has(tagOf(c))) continue;
+                const st = style(c);
+                if (!whole && !rendered(c, st)) continue;
+                const sep = tagOf(c) === "BR" || (st && st.display && !/^(inline|contents)/.test(st.display)) ? " " : "";
+                out += sep;
+                if (!typedIn(c) && !sensitiveField(c)) read(c, depth + 1, whole || !unseen(st));
+                out += sep;
+            }
+        };
+        read(el, 0, true);
+        const text = norm(out);
+        return cut || text.length > max ? text.slice(0, max - 1) + "…" : text;
+    }
     function describe(m, around) {
         const el = m.el;
         let box = null;
@@ -617,6 +658,10 @@ function agyLocatorKit(install) {
         if (sensitiveField(el)) out.value = MASKED_VALUE;
         else if (typeof el.value === "string" && tagOf(el) !== "BUTTON" && tagOf(el) !== "OPTION") out.value = el.value.slice(0, 120);
         else if (el.isContentEditable) out.value = norm(el.innerText !== undefined ? el.innerText : el.textContent).slice(0, 120);
+        if (!out.name && !out.value && !typedIn(el)) {
+            const text = plainText(el, 120);
+            if (text) out.text = text;
+        }
         const testId = attr(el, "data-testid");
         if (testId) out.testId = testId;
         if (around) out.around = controlAround(el);

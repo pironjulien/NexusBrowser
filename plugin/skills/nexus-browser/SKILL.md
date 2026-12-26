@@ -46,6 +46,9 @@ Do not create a question card just to report progress.
   page: after an action, `changes_only=True` returns only the added and removed lines (or `changes="none"`), and
   `selector="form#checkout"` reads one part of the page. `include_changes=True` on `browser_click`, `browser_fill`,
   `browser_press_key` or `browser_batch` returns that diff (`changes`) with the action itself.
+  A closed drop-down of more than 10 options shows its first 5, the selected one and how many are left out:
+  `browser_select_option` picks any of them by its text, `selector="#4"` (the list's mark) reads them all. Past
+  `max_lines` (400, up to 2000), open dialogs and the main content are kept first and a line says what is left out.
 - Large reads to a file: `output_path` (absolute) on `browser_export`, `browser_export_gsuite`, `browser_axtree`,
   `browser_network_response` and `browser_logs` writes the payload there and answers only its path, size and an
   excerpt. `json_path="$.data.items[*].id"` returns one part of a JSON response body (secrets already masked).
@@ -124,7 +127,7 @@ what no tool does (computing over page data, calling a page API); for everyday n
   resend the one you mean as it is. No match → the closest accessible names, each with its locator, else use
   `browser_find` with a looser locator. `browser_find` lists without acting (each candidate with its `nth`).
 - `browser_fill(tab_id=..., locator={"label": "Email"}, value=...)` reads the value back (`verified`).
-- Whole form in one call: `browser_interactive_map` then `browser_fill_form(tab_id=..., fields=[{"mark": 1,
+- Whole form in one call: a snapshot or `browser_interactive_map` for the marks, then `browser_fill_form(tab_id=..., fields=[{"mark": 1,
   "value": "..."}, {"mark": 4, "option": "..."}, {"mark": 6, "checked": false}])`; never submits.
 - Several steps in one call: `browser_batch(tab_id=..., steps=[{"tool": "browser_fill", "args": {...}}, {"tool":
   "browser_click", "args": {...}}, {"tool": "browser_wait_for", "args": {"text": "Welcome"}}])`, at most 30 steps,

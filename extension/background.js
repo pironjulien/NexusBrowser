@@ -2373,7 +2373,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
         }
         if (loc && loc.active) return { notFound: true, error: "No field has focus (give selector, mark or locator)" };
         if (loc && loc.mark !== undefined && loc.mark !== null) {
-            return { notFound: true, error: "No element registered for mark #" + loc.mark + ". Run vision-inspect or interactive_map first." };
+            return { notFound: true, error: "No element registered for mark #" + loc.mark + ". Take a browser_axtree snapshot or a browser_interactive_map first." };
         }
         const didYouMean = loc && loc.selector ? selectorSuggestions(String(loc.selector)) : [];
         const hint = didYouMean.length ? " Did you mean: " + JSON.stringify(didYouMean) + "?"
@@ -4251,7 +4251,7 @@ async function findAcrossRoots(target, locator, options = {}) {
 
 function describeCandidate(c, index) {
     const id = c.id ? `#${c.id}` : "";
-    return `[${index}] ${c.role || c.tag} "${String(c.name || "").slice(0, 60)}" <${c.tag}${id}> frame ${c.frame || "top"}`;
+    return `[${index}] ${c.role || c.tag} "${String(c.name || c.text || "").slice(0, 60)}" <${c.tag}${id}> frame ${c.frame || "top"}`;
 }
 
 // Text criteria that exact:true makes exact (locator_kit): a candidate's own name can replace the locator's only
@@ -5864,6 +5864,13 @@ const SNAPSHOT_OPAQUE_ROLES = new Set(["InputTime", "date", "DateTime"]);
 const SNAPSHOT_STATES = ["checked", "pressed", "selected", "expanded", "disabled", "required", "invalid", "readonly"];
 const SNAPSHOT_TEXT_MAX = 100;
 const SNAPSHOT_MAX_LINES = 400;
+// A closed drop-down list (<select>) longer than SNAPSHOT_LIST_MAX options: its first ones, the selected one and the count of
+// the others. Two lists of countries and states were 88 % of an address form.
+const SNAPSHOT_LIST_MAX = 10;
+const SNAPSHOT_LIST_FIRST = 5;
+// Kept first when the snapshot is cut (0 before 1), with their ancestors; the rest of the page keeps a quarter of the lines.
+const SNAPSHOT_FIRST_ROLES = new Map([["dialog", 0], ["alertdialog", 0], ["alert", 0], ["main", 1]]);
+const SNAPSHOT_REST_SHARE = 0.25;
 
 function snapshotText(value) {
     const text = String(value ?? "").replace(/\s+/g, " ").trim();
@@ -5876,11 +5883,15 @@ function snapshotQuote(text) {
 
 /**
  * Arbre réduit aux nœuds utiles ; les candidats à un numéro (contrôles actifs) sont listés dans l'ordre du document.
- * scopeNode (backendNodeId) : seulement le sous-arbre de cet élément.
+ * scopeNode (backendNodeId) : seulement le sous-arbre de cet élément. Une longue liste fermée y est abrégée (shortenList), sauf
+ * si elle est elle-même la zone ; lists : toutes ses options, pour dire un changement parmi celles laissées de côté.
  */
 function snapshotTree(raw, byId, masked, scopeNode = null) {
     const candidates = [];
+    const lists = [];
     let frames = 0;
+    const root = scopeNode ? raw.find(n => n.backendDOMNodeId === scopeNode)
+        : (raw.find(n => n.role?.value === "RootWebArea") || raw[0]);
     const build = (id, depth, parentName) => {
         const n = byId.get(id);
         if (!n || depth > 256) return [];
@@ -5920,23 +5931,61 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
         // Parties internes d'un champ date ou heure (heures, minutes, bouton du sélecteur) : le champ suffit.
         node.children = SNAPSHOT_OPAQUE_ROLES.has(role) ? []
             : childrenOf([name, value].filter(Boolean).join(" ") || parentName);
+        if (role === "combobox" && n !== root && !states.includes("expanded")) {
+            const popup = node.children.find(child => child.role === "MenuListPopup");
+            const options = popup ? shortenList(popup, node) : null;
+            if (options) lists.push({ owner: node, id: n.backendDOMNodeId, options });
+        }
         // Conteneur anonyme sans contenu (groupe vide, liste vide) : omis.
         if (!name && !value && !node.backendNodeId && !node.children.length && role !== "img" && role !== "separator") return [];
         return [node];
     };
-    const root = scopeNode ? raw.find(n => n.backendDOMNodeId === scopeNode)
-        : (raw.find(n => n.role?.value === "RootWebArea") || raw[0]);
-    return { tree: root ? build(root.nodeId, 0, "") : [], candidates, frames };
+    const tree = root ? build(root.nodeId, 0, "") : [];
+    return { tree, candidates: candidates.filter(node => !node.leftOut), frames, lists };
 }
 
+/** Closed list: keeps its first options and the selected ones; every option as one text, null when the list is short. */
+function shortenList(popup, owner) {
+    const options = [];
+    const collect = (node) => { for (const child of node.children) { if (child.role === "option") options.push(child); else collect(child); } };
+    collect(popup);
+    if (options.length <= SNAPSHOT_LIST_MAX) return null;
+    const kept = new Set(options.filter((o, i) => i < SNAPSHOT_LIST_FIRST || o.states.includes("selected")));
+    for (const o of options) if (!kept.has(o)) o.leftOut = true;
+    const prune = (node) => {
+        node.children = node.children.filter(child => (child.role === "option" ? kept.has(child) : (prune(child), child.children.length > 0)));
+    };
+    prune(popup);
+    popup.children.push({ role: "more", count: options.length - kept.size, owner, children: [] });
+    return options.map(o => o.name).join("\n");
+}
+
+/**
+ * text: lines of the tree, at most maxLines plus the lines saying what is missing. Cut: the open dialogs and the main content first,
+ * a quarter of the lines for the rest (menus, header), everything in page order; without them, the start of the page.
+ * all: every line, cut or not, for the comparison with the next snapshot: a line the cut pushed out has not left the page.
+ */
 function renderSnapshot(tree, maxLines) {
-    const lines = [];
-    let omitted = 0;
+    const entries = [];
+    const rankOf = (node, inherited) => {
+        const own = Math.min(inherited, SNAPSHOT_FIRST_ROLES.get(node.role) ?? 2);
+        node.rank = node.children.reduce((rank, child) => Math.min(rank, rankOf(child, own)), own);
+        return node.rank;
+    };
+    for (const node of tree) rankOf(node, 2);
     const walk = (nodes, indent) => {
         for (const node of nodes) {
-            if (lines.length >= maxLines) { omitted++; walk(node.children, indent); continue; }
             const pad = "  ".repeat(indent);
-            if (node.role === "text") { lines.push(`${pad}- text: ${snapshotQuote(node.name)}`); continue; }
+            const add = (text, count = 1) => entries.push({ text, pad, rank: node.rank, count });
+            if (node.role === "text") { add(`${pad}- text: ${snapshotQuote(node.name)}`); continue; }
+            if (node.role === "more") {
+                // A disabled list has no mark, and none of its options can be picked.
+                const { ref, states } = node.owner;
+                const how = states.includes("disabled") ? ", disabled" : (ref ? `; all: browser_axtree mode="snapshot" selector="#${ref}"` : "") +
+                    "; pick one by its text: browser_select_option";
+                add(`${pad}- … ${node.count} more options (closed list${how})`, node.count);
+                continue;
+            }
             // Nœud anonyme dont le seul contenu est un texte : sur une ligne (« - paragraph: "..." »).
             const only = !node.name && !node.value && node.children.length === 1 && node.children[0].role === "text"
                 ? node.children[0] : null;
@@ -5946,13 +5995,28 @@ function renderSnapshot(tree, maxLines) {
             if (node.ref) line += ` [#${node.ref}]`;
             if (node.value) line += `: ${snapshotQuote(node.value)}`;
             else if (only) line += `: ${snapshotQuote(only.name)}`;
-            lines.push(line);
+            add(line);
             if (!only) walk(node.children, indent + 1);
         }
     };
     walk(tree, 0);
-    if (omitted) lines.push(`- … ${omitted} more nodes (snapshot cut at ${maxLines} lines: max_lines)`);
-    return lines.join("\n");
+    const all = entries.map(e => e.text);
+    if (entries.length <= maxLines) return { text: all.join("\n"), all };
+    const rest = entries.filter(e => e.rank === 2);
+    const first = entries.filter(e => e.rank < 2).sort((a, b) => a.rank - b.rank);  // stable: page order within a rank
+    const share = Math.min(rest.length, Math.max(Math.floor(maxLines * SNAPSHOT_REST_SHARE), maxLines - first.length));
+    const kept = new Set([...first.slice(0, maxLines - share), ...rest.slice(0, share)]);
+    const lines = [];
+    let omitted = 0;
+    let gap = 0;
+    for (const entry of entries) {
+        if (!kept.has(entry)) { gap += entry.count; omitted += entry.count; continue; }
+        if (gap) lines.push(`${entry.pad}- … ${gap} nodes left out here`);
+        gap = 0;
+        lines.push(entry.text);
+    }
+    lines.push(`- … ${omitted} more nodes (snapshot cut at ${maxLines} lines${first.length && rest.length ? ", dialogs and main content first" : ""}: max_lines)`);
+    return { text: lines.join("\n"), all };
 }
 
 /**
@@ -5973,6 +6037,7 @@ async function registerSnapshotRefs(target, candidates, numbering) {
                     if (res?.object?.objectId) handles.push({ node, objectId: res.object.objectId });
                 } catch (error) { swallowed("snapshot node resolution", error); }
             }
+            if (numbering.resume) await resumeMarks(target, contextId, handles, numbering);
             // Un élément déjà numéroté par l'instantané précédent du même document garde son numéro ; les nouveaux
             // prennent la suite (numbering.refs : backendNodeId -> numéro).
             const refs = handles.map(h => {
@@ -5995,7 +6060,7 @@ async function registerSnapshotRefs(target, candidates, numbering) {
                 expression: SOM_META_SCRIPT, contextId, returnByValue: true
             });
             handles.forEach((h, i) => { h.node.ref = refs[i]; });
-            markRoots.delete(target.tabId);
+            if (numbering.clear) markRoots.delete(target.tabId);  // a zone keeps the marks set elsewhere, frames included
             return handles.length;
         } catch (error) {
             if (attempt === 0 && isContextLost(error)) continue;
@@ -6004,14 +6069,44 @@ async function registerSnapshotRefs(target, candidates, numbering) {
     }
 }
 
-// tabId -> dernier instantané : document (url), zone (selector), numéros (backendNodeId -> [#N]) et lignes rendues.
+/**
+ * First snapshot after browser_interactive_map or browser_vision_inspect, or after an address change without a new document: the
+ * page still holds the marks the agent was given. An element that has one keeps it and the others take the next numbers, so a
+ * number never moves to another element. A new document has no table: numbers start at 1.
+ */
+async function resumeMarks(target, contextId, handles, numbering) {
+    const { result } = await chrome.debugger.sendCommand(target, "Runtime.callFunctionOn", {
+        executionContextId: contextId,
+        functionDeclaration: "function(...els) { const table = window.__nexus_som_elements; if (!(table instanceof Map)) return null; " +
+            "const known = new Map(); let last = 0; for (const [mark, el] of table) { known.set(el, mark); last = Math.max(last, mark); } " +
+            "return { last, marks: els.map(el => known.get(el) || 0) }; }",
+        arguments: handles.map(h => ({ objectId: h.objectId })),
+        returnByValue: true
+    }) || {};
+    const held = result?.value;
+    if (!held?.marks) { markRoots.delete(target.tabId); return; }
+    numbering.next = Math.max(numbering.next, numbering.resume, held.last + 1, ...[...(markRoots.get(target.tabId)?.keys() || [])].map(mark => mark + 1));
+    held.marks.forEach((mark, i) => { if (mark) numbering.refs.set(handles[i].node.backendNodeId, mark); });
+}
+
+// tabId -> dernier instantané : document (url), zone (selector), numéros (backendNodeId -> [#N]) et toutes ses lignes.
 // Effacé par browser_interactive_map et vision_inspect, qui renumérotent les marks à partir de 1.
 const snapshotStates = new Map();
 // Numéros gardés au plus pour un document (application monopage ouverte longtemps) ; au-delà, renumérotés de 1.
 const SNAPSHOT_MAX_REFS = 5000;
 
-/** Nœud DOM (backendNodeId) du premier élément du sélecteur CSS dans le cadre principal. */
+/** Nœud DOM (backendNodeId) du premier élément du sélecteur CSS dans le cadre principal, ou de l'élément d'une mark (« #12 »,
+ * jamais un sélecteur CSS valide). */
 async function snapshotScopeNode(target, selector) {
+    if (/^#[0-9]+$/.test(selector)) {
+        const expression = `window.__nexus_som_elements instanceof Map ? window.__nexus_som_elements.get(${Number(selector.slice(1))}) : undefined`;
+        const read = async (refresh) => await chrome.debugger.sendCommand(target, "Runtime.evaluate",
+            { expression, contextId: await rootContextId(rootOf(target), refresh) });
+        const { result } = await read(false).catch(error => { if (isContextLost(error)) return read(true); throw error; });
+        if (!result?.objectId) throw new Error(`No element of the main frame has the mark ${selector} any more: take a new snapshot of the page`);
+        const { node } = await chrome.debugger.sendCommand(target, "DOM.describeNode", { objectId: result.objectId });
+        return node.backendNodeId;
+    }
     const { root } = await chrome.debugger.sendCommand(target, "DOM.getDocument", { depth: 0 });
     let nodeId = 0;
     try {
@@ -6085,25 +6180,35 @@ async function justOpened(tabId, url) {
 async function getAccessibilitySnapshot(tabId, params = {}) {
     const target = await ensureDebugger(tabId);
     const selector = typeof params.selector === "string" && params.selector.trim() ? params.selector.trim() : "";
-    const { tree, candidates, frames, said } = await readAxTree(tabId, target, selector);
+    const { tree, candidates, frames, lists, said } = await readAxTree(tabId, target, selector);
     let url = "";
     let title = "";
     try { ({ url = "", title = "" } = await chrome.tabs.get(tabId)); } catch (error) { swallowed("tab address and title for the snapshot", error); }
-    // Même document : numéros gardés. Autre document : table repartie de 1 (les marks d'avant sont mortes).
+    // Même document : numéros gardés, relus dans la page (resume) si l'état manque ou si l'adresse a changé. Autre document : table
+    // repartie de 1 (les marks d'avant sont mortes).
     const prev = snapshotStates.get(tabId);
     const same = !!prev && prev.url === url && prev.refs.size < SNAPSHOT_MAX_REFS;
     // Instantané de toute la page : seules ses marks restent ; d'une zone : celles d'ailleurs sont gardées.
-    const numbering = same ? { refs: prev.refs, next: prev.next, clear: !selector } : { refs: new Map(), next: 1, clear: true };
+    const numbering = same ? { refs: prev.refs, next: prev.next, clear: !selector, resume: prev.partial ? prev.next : 0 }
+        : { refs: new Map(), next: 1, clear: !selector, resume: !selector && prev && prev.refs.size >= SNAPSHOT_MAX_REFS ? 0 : (prev?.next || 1) };
     const refs = await registerSnapshotRefs(target, candidates, numbering);
     const maxLines = Math.max(20, Math.min(2000, parseInt(params.maxLines ?? params.max_lines, 10) || SNAPSHOT_MAX_LINES));
-    const snapshot = renderSnapshot(tree, maxLines);
-    const lines = snapshot.split("\n");
-    snapshotStates.set(tabId, { url, selector, refs: numbering.refs, next: numbering.next, lines });
+    const { text: snapshot, all: lines } = renderSnapshot(tree, maxLines);
+    const options = new Map(lists.map(list => [list.id, list.options]));
+    snapshotStates.set(tabId, { url, selector, refs: numbering.refs, next: numbering.next, lines, options,
+        // Marks of the page that refs does not know: a zone read after a map.
+        partial: Boolean(selector && numbering.resume) });
     const data = /** @type {any} */ ({ url, title, refs, ...said });
     if (selector) data.selector = selector;
     const wantChanges = params.changesOnly === true || params.changes_only === true;
     if (wantChanges && same && prev.selector === selector) {
         const { added, removed } = snapshotChanges(prev.lines, lines);
+        for (const { owner, id, options: now } of lists) {
+            // A list whose options left out changed (states of another country): its lines may be the same.
+            if (prev.options.has(id) && prev.options.get(id) !== now) {
+                added.push(`- … the options of combobox ${snapshotQuote(owner.name)}${owner.ref ? ` [#${owner.ref}]` : ""} changed`);
+            }
+        }
         if (!added.length && !removed.length) {
             return { data: { ...data, changes: "none", ...(frames ? { note: `${frames} iframe(s) not compared: a change inside one ` +
                 "is not seen here (browser_find or browser_interactive_map read them)." } : {}) } };
