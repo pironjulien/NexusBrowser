@@ -7,14 +7,13 @@ namespace NexusBrowser.Native;
 /// Tabs opened with auto_close: closed by the bridge once their agent has sent them no command for a while, so an agent whose
 /// work ends with a reading does not spend a whole model turn on closing its tab. The bridge does it, not the engine: it outlives
 /// the conversation and an engine change. It closes the way browser_close_tab does, with the same agent's identity: the
-/// extension's ownership check applies, and a user's tab taken over is handed back, never closed.
-/// Kept open: a tab the user has in front, one that waits for the user (agreement, verification page), one whose page asks
-/// before closing (unsaved input) or shows a dialog. A bridge that restarts forgets the list: its tabs stay, as without the option.
+/// extension's ownership check applies.
+/// Only a tab that its agent has just read closes. Anything else keeps it open for good, and its agent closes it: a command that is
+/// not a known read (a click, a field filled, a script, the check that asks for an agreement...), a verification page, a click or a key of the user in the page. Kept too: a tab in front, one whose page asks before closing or shows a dialog, one whose
+/// state cannot be read. A user's tab taken over is never watched. A bridge that restarts forgets the list: its tabs stay.
 /// </summary>
 public sealed partial class BridgeServer
 {
-    internal const string HoldTabAction = "hold-tab";
-
     /// <summary>Time without a command before an auto_close tab is closed: an agent that works elsewhere finds it again.</summary>
     internal TimeSpan AutoCloseAfter { get; set; } = TimeSpan.FromMinutes(10);
 
@@ -23,8 +22,20 @@ public sealed partial class BridgeServer
         public (string Agent, string Id) Owner { get; } = owner;
         public long LastUsed = Environment.TickCount64;
         public int Running;
-        public bool Held;
+        public bool Held;     // for good: nothing says when what was filled or asked there is over
+        public bool Closing;
     }
+
+    // Commands that leave nothing in the page: any other one holds the tab, one added later included.
+    private static readonly HashSet<string> TabReads = new(
+        BridgeSecurity.ReadOnlyActions.Concat(["navigate", "reload", "scroll", "hover", "wait-saved", "get-cookies", "export-youtube-transcript"]).Select(NormalizeAction),
+        StringComparer.Ordinal);
+
+    /// <summary>The engine's own probe of the page's age (snapshot=True) is a read; any other DevTools command may write. The one that
+    /// reads a gesture's trigger holds the tab too: an agreement is never asked without it, or without pending-dialog.</summary>
+    internal static bool LeavesNothing(string normalized, JsonObject @params) => TabReads.Contains(normalized) ||
+        (normalized == "cdp_send" && @params["method"] is JsonValue method && method.TryGetValue(out string? name) && name == "Runtime.evaluate" &&
+         @params["commandParams"]?["expression"] is JsonValue code && code.TryGetValue(out string? script) && script == McpServer.PageAgeExpression);
 
     private readonly Dictionary<int, TemporaryTab> _temporaryTabs = [];  // under _stateLock
     private readonly Queue<int> _autoClosed = [];                         // the last ones closed, to say why a tab is gone
@@ -35,20 +46,17 @@ public sealed partial class BridgeServer
         (string Agent, string Id)? client, List<string>? gone)
     {
         int? tabId = @params["tab_id"] is JsonValue given && given.TryGetValue(out int id) ? id : null;
-        if (normalized == NormalizeAction(HoldTabAction))
-        {
-            lock (_stateLock)
-                if (tabId is int held && _temporaryTabs.TryGetValue(held, out var waiting) && waiting.Owner == client) waiting.Held = true;
-            return new JsonObject { ["held"] = true };
-        }
-        bool asked = @params["autoClose"] is JsonValue wanted && wanted.GetValueKind() == JsonValueKind.True;
+        // A tab opened in front is for the user to see: never watched.
+        bool asked = IsTrue(@params["autoClose"]) && !IsTrue(@params["active"]);
         @params.Remove("autoClose");
         TemporaryTab? tab = null;
         lock (_stateLock)
         {
             if (tabId is int used && _temporaryTabs.TryGetValue(used, out tab))
             {
-                if (tab.Owner == client) { tab.Running++; tab.Held = false; }
+                if (tab.Closing) throw new InvalidOperationException($"Tab {used} is closing by itself (auto_close). Nothing was done: open the page again with browser_new_tab.");
+                if (!LeavesNothing(normalized, @params)) tab.Held = true;
+                if (tab.Owner == client) tab.Running++;
                 else tab = null;  // another session: the extension refuses it, or it takes the tab over (below)
             }
         }
@@ -56,7 +64,10 @@ public sealed partial class BridgeServer
         {
             var result = await SendCommandToChromeAsync(action, @params, timeout, client, null, gone);
             var data = result as JsonObject;
-            if (normalized == "create_tab" && asked && client is { } owner && data?["id"] is JsonValue opened && opened.TryGetValue(out int newTab))
+            // A verification or block page: the user's to pass in this tab.
+            if (tab is not null && (data?["handoff"] is JsonObject || IsTrue(data?["handoffRequired"]))) lock (_stateLock) tab.Held = true;
+            // A user's tab taken over is handed back by its agent (browser_close_tab), at the end of its work.
+            if (normalized == "create_tab" && asked && !IsTrue(data?["adopted"]) && !IsTrue(data?["reused_user_tab"]) && client is { } owner && data?["id"] is JsonValue opened && opened.TryGetValue(out int newTab))
             {
                 lock (_stateLock)
                 {
@@ -75,7 +86,7 @@ public sealed partial class BridgeServer
             {
                 lock (_stateLock)
                     foreach (var taken in reclaimed.OfType<JsonValue>())
-                        if (taken.TryGetValue(out int inherited) && _temporaryTabs.TryGetValue(inherited, out var former))
+                        if (taken.TryGetValue(out int inherited) && _temporaryTabs.TryGetValue(inherited, out var former) && !former.Closing)
                             _temporaryTabs[inherited] = new TemporaryTab(heir) { LastUsed = former.LastUsed, Held = former.Held };
             }
             // Closed, handed back or taken by another conversation: no longer this one's to close.
@@ -129,6 +140,8 @@ public sealed partial class BridgeServer
         }
     }
 
+    private static bool IsTrue(JsonNode? node) => node is JsonValue value && value.GetValueKind() == JsonValueKind.True;
+
     /// <summary>True when the tab is settled (closed, or left to stay); false when it must be tried again later.</summary>
     private async Task<bool> CloseTemporaryTabAsync(int id, TemporaryTab tab)
     {
@@ -136,25 +149,39 @@ public sealed partial class BridgeServer
         {
             var tabs = await SendCommandToChromeAsync("list-tabs", new JsonObject(), 5, tab.Owner, housekeeping: true) as JsonArray;
             var state = tabs?.OfType<JsonObject>().FirstOrDefault(t => t["id"] is JsonValue v && v.TryGetValue(out int listed) && listed == id);
-            bool inFront = state?["active"] is JsonValue active && active.GetValueKind() == JsonValueKind.True;
+            // Whether the user has clicked or typed in this page: a form they filled there says so nowhere else, and an ordinary page
+            // does not ask before closing. A page that does not answer keeps its tab.
+            bool untouched = state is not null && !IsTrue(state["active"]) &&
+                await SendCommandToChromeAsync("cdp-send", new JsonObject
+                {
+                    ["tab_id"] = id, ["method"] = "Runtime.evaluate",
+                    ["commandParams"] = new JsonObject { ["expression"] = "navigator.userActivation.hasBeenActive", ["returnByValue"] = true },
+                }, 5, tab.Owner, housekeeping: true) is JsonObject read &&
+                read["result"]?["value"] is JsonValue touched && touched.GetValueKind() == JsonValueKind.False;
             lock (_stateLock)
             {
                 // A command came meanwhile: its time starts again.
                 if (tab.Held || tab.Running > 0 || Environment.TickCount64 - tab.LastUsed < AutoCloseAfter.TotalMilliseconds) return true;
-                _temporaryTabs.Remove(id);
-                if (state is null || inFront) return true;
-                _autoClosed.Enqueue(id);
-                while (_autoClosed.Count > 64) _autoClosed.Dequeue();
+                if (!untouched) { _temporaryTabs.Remove(id); return true; }
+                tab.Closing = true;  // a command arriving now is refused, never run in a tab about to close
             }
             var answer = await SendCommandToChromeAsync("close-tab", new JsonObject { ["tab_id"] = id }, 10, tab.Owner, housekeeping: true) as JsonObject;
             // The page asks before closing (something typed is not saved): it stays, with its question answered "stay".
-            if (answer?["dialogOpened"] is JsonValue asks && asks.GetValueKind() == JsonValueKind.True)
+            bool asks = IsTrue(answer?["dialogOpened"]);
+            if (asks)
                 await SendCommandToChromeAsync("handle-dialog", new JsonObject { ["tab_id"] = id, ["accept"] = false }, 10, tab.Owner, housekeeping: true);
+            lock (_stateLock)
+            {
+                _temporaryTabs.Remove(id);
+                if (asks) return true;
+                _autoClosed.Enqueue(id);
+                while (_autoClosed.Count > 64) _autoClosed.Dequeue();
+            }
             return true;
         }
         catch (Exception ex) when (IsNoExtension(ex.Message) || IsReloading(ex.Message) || ex is CommandCancelledException)
         {
-            lock (_stateLock) _temporaryTabs.TryAdd(id, tab);
+            lock (_stateLock) tab.Closing = false;
             return false;
         }
         catch (Exception ex) when (ex is InvalidOperationException or TimeoutException)

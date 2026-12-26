@@ -35,10 +35,10 @@ Do not create a question card just to report progress.
 - On the shared HTTP service, conversations of the same agent can share one identity: use and close only the `tab_id`
   values this conversation opened.
 - After a server restart, your old tabs show as `orphan`: `browser_adopt_tab(tab_id)` takes them back.
-- `browser_new_tab(url, auto_close=True)` when nothing in the tab is left for the user: it closes by itself 10 min after its
-  last command, so the work ends without a closing call. Without it for a page the user must find open (a draft to check,
-  a form to finish). A tab in front of the user, one that waits for their agreement or for a verification, and a page
-  that asks before closing stay open.
+- `browser_new_tab(url, auto_close=True)` for a page you will only read: it closes by itself 10 min after its last command,
+  so the work ends without a closing call. Once anything else ran there (a click, a field, a key, `browser_eval`...), an agreement
+  or a verification was asked, or the user clicked or typed in the page, it no longer closes by itself: close it yourself. A tab in
+  front, a page that asks before closing and a user's tab taken over (no `auto_close` in the answer) stay too.
 - Close your other tabs at the end (`browser_close_tab`), in the same turn as the last check: last step of its
   `browser_batch`, which stops before closing if the check fails. Allowed URLs: http, https, data:, about:blank.
 

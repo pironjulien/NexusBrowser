@@ -446,4 +446,19 @@ public sealed class ReadShapingTests : IDisposable
         Assert.DoesNotContain("axtree", session.Actions);
         Assert.DoesNotContain("wait-network-idle", session.Actions);
     }
+
+    [Fact]
+    public async Task ADialogOpenedJustAfterTheActionDoesNotSayThatNothingWasDone()
+    {
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "click" => new JsonObject { ["success"] = true },
+            "axtree" => throw new InvalidOperationException("JavaScript alert dialog open in tab 7: \"Hi\". The page is blocked: answer it first with browser_handle_dialog. Nothing was done."),
+            _ => new JsonObject { ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["label"] = "Go", ["clickable"] = true } } },
+        });
+        var clicked = Payload(await session.CallAsync("browser_click", Args("""{"tab_id":7,"selector":"#b","include_changes":true}""")));
+        Assert.Equal("success", (string)clicked["status"]!);
+        Assert.StartsWith("The action ran; ", (string)clicked["changes_error"]!, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was done", clicked.ToJsonString(), StringComparison.Ordinal);
+    }
 }

@@ -6,16 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- `browser_new_tab(auto_close=True)`: the tab closes by itself 10 min after its last command, so a task that ends with a reading no
-  longer spends a whole model call on closing its tab (5 of the 6 tasks of the last paid rehearsal did). The server instructions
-  ask for it unless the user must find the page open. A tab in front of the user, one that waits for their agreement or for a
-  verification (until the agent goes on there), and a page that asks before closing stay open; a user's tab taken over is handed
-  back, as with `browser_close_tab`. A command sent after the closing says why the tab is gone. The local bridge does it, no new
-  extension is needed. Limit: a bridge that restarts forgets it, and the tab stays.
+- `browser_new_tab(auto_close=True)`, for a page the agent will only read: the tab closes by itself 10 min after its last command,
+  which saves the model call spent on closing it. It stays open for good, for its agent to close, once anything else than a read ran
+  there (a click, a field, a key, a script...), once the user's agreement or a verification was asked, or once the user clicked or
+  typed in the page. A tab in front of the user and a page that asks before closing stay too, and a user's tab taken over is
+  never concerned: the agent hands it back with `browser_close_tab`. A command sent after the closing says why the tab is gone. The
+  local bridge does it, no new extension is needed. Limit: a bridge that restarts forgets it, and the tab stays.
 
 ### Changed
 - Page snapshots (`browser_axtree(mode="snapshot")`, `snapshot=True`) say the same page with 30 % fewer tokens, measured on the 28
-  snapshots of three paid rehearsals (48,321 to 33,913, public o200k_base encoding; 11 to 36 % depending on the page). A table
+  snapshots of three paid rehearsals (48,321 to 33,913, public o200k_base encoding; the gain depends on the page). A table
   row, a drop-down's options and a small group without fields take one line each; a label is not repeated before the field that
   has it as its name, nor a picture that says its link's name again; wrappers without a name are left out. Every mark is kept, in
   the same order, and every field keeps its own line outside tables. `max_lines` still counts one line per element.
@@ -28,9 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   20 s, then failed without naming the dialog, the last three with an unknown outcome. These, `browser_check`,
   `browser_select_option`, `browser_reload`, `browser_pdf`, `browser_vision_inspect` and `browser_upload` now say at once that the
   dialog must be answered first and that nothing was done (needs the extension of this version).
-- `include_changes=True` on an action that opens a dialog took 25 s to answer: it no longer tries to read the page behind it.
-- `browser_navigate` to a site that does not answer said success like any page. The answer now has `load_failed` and a note: the
-  tab shows Chrome's error page (needs the extension of this version).
+- `include_changes=True` on an action that opens a dialog took 25 s to answer: it no longer tries to read the page behind it. When the
+  dialog opens just after the action, the answer says that the action ran, not that nothing was done.
+- `browser_navigate` that ends on Chrome's own error page (no answer, or an HTTP error without content) said success like any page.
+  The answer now has `load_failed` and a note (needs the extension of this version).
 - Page snapshots: a date field was eight lines of its inner parts, none of which was the field. It is one line with its mark, as time
   and month fields already were (needs the extension of this version).
 - `browser_select_option` without a matching option, and `browser_fill` on a read-only or disabled field, say `outcome: not_done`.

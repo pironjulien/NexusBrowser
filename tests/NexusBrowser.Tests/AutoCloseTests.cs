@@ -22,6 +22,10 @@ public sealed class AutoCloseTests : IDisposable
         public readonly List<JsonObject> Received = [];
         public readonly Dictionary<int, bool> Tabs = [];  // id -> in front
         public bool AsksBeforeClosing;
+        public bool Verification;     // the page is a verification page
+        public bool UsersOwn;         // the site was open in the user's tab: taken over
+        public JsonNode? Touched = false;  // navigator.userActivation.hasBeenActive
+        public Action? BeforeClosing;
         public string[] Reclaimed = [];
         private int _next = 100;
 
@@ -31,10 +35,14 @@ public sealed class AutoCloseTests : IDisposable
             lock (Tabs)
                 switch ((string)command["action"]!)
                 {
+                    case "check_handoff": return new JsonObject { ["handoffRequired"] = Verification, ["type"] = "captcha" };
+                    case "navigate" when Verification: return new JsonObject { ["id"] = 0, ["handoff"] = new JsonObject { ["type"] = "captcha" } };
+                    case "cdp_send": return new JsonObject { ["result"] = new JsonObject { ["type"] = "boolean", ["value"] = Touched?.DeepClone() } };
+                    case "create_tab" when UsersOwn: Tabs[++_next] = false; return new JsonObject { ["id"] = _next, ["adopted"] = true, ["reused_user_tab"] = true };
                     case "create_tab": Tabs[++_next] = false; return new JsonObject { ["id"] = _next };
                     case "list_tabs": return new JsonArray([.. Tabs.Select(t => (JsonNode)new JsonObject { ["id"] = t.Key, ["active"] = t.Value, ["owner"] = "Codex", ["state"] = "mine" })]);
                     case "close_tab" when AsksBeforeClosing: return new JsonObject { ["success"] = false, ["dialogOpened"] = true };
-                    case "close_tab": Tabs.Remove((int)p!["tab_id"]!); return new JsonObject { ["success"] = true };
+                    case "close_tab": BeforeClosing?.Invoke(); Tabs.Remove((int)p!["tab_id"]!); return new JsonObject { ["success"] = true };
                     case "heartbeat": return new JsonObject { ["alive"] = true, ["reclaimed"] = new JsonArray([.. Reclaimed.Select(id => (JsonNode)int.Parse(id, System.Globalization.CultureInfo.InvariantCulture))]) };
                     default: return new JsonObject();
                 }
@@ -133,17 +141,14 @@ public sealed class AutoCloseTests : IDisposable
         int inFront = await rig.OpenAsync();
         lock (rig.Tabs) rig.Tabs[inFront] = true;
         int waiting = await rig.OpenAsync();
-        await rig.SendAsync(BridgeServer.HoldTabAction, new JsonObject { ["tab_id"] = waiting });
-        int stranger = await rig.OpenAsync();
-        await rig.SendAsync(BridgeServer.HoldTabAction, new JsonObject { ["tab_id"] = stranger }, client: "codex-other");  // not its owner: no effect
-        await rig.UntilAsync(() => !rig.Open(stranger), "the third tab never closed");
+        // Refused until the user agrees: the engine only read what the click does. The agent then shows them what will be sent, or
+        // reads the page's changes: their agreement is still awaited.
+        await rig.SendAsync("cdp-send", new JsonObject { ["tab_id"] = waiting, ["method"] = "Runtime.evaluate", ["commandParams"] = new JsonObject { ["expression"] = "(trigger probe)" } });
+        foreach (string read in new[] { "wait-network-idle", "axtree", "screenshot" }) await rig.SendAsync(read, new JsonObject { ["tab_id"] = waiting });
+        await rig.UntilAsync(() => rig.Actions.Contains("list_tabs"), "nothing was due");
         await Task.Delay(900, TestContext.Current.CancellationToken);
         Assert.True(rig.Open(inFront));
         Assert.True(rig.Open(waiting));
-        Assert.DoesNotContain("hold_tab", rig.Actions);
-        // The agent goes on there: the hold ends with its command.
-        await rig.SendAsync("click", new JsonObject { ["tab_id"] = waiting });
-        await rig.UntilAsync(() => !rig.Open(waiting), "the tab stayed held after the agent went on");
         // The one the user had in front is left to them, even once they look elsewhere.
         lock (rig.Tabs) rig.Tabs[inFront] = false;
         await Task.Delay(700, TestContext.Current.CancellationToken);
@@ -175,6 +180,85 @@ public sealed class AutoCloseTests : IDisposable
     }
 
     [Theory]
+    [InlineData("fill")]
+    [InlineData("click")]
+    [InlineData("check")]
+    [InlineData("select-option")]
+    [InlineData("type-keys")]
+    [InlineData("press-key")]
+    [InlineData("eval")]
+    [InlineData("cdp-send")]
+    [InlineData("handle-dialog")]
+    [InlineData("a-command-added-later")]
+    public async Task ATabWhereMoreThanAReadRanStaysEvenAfterReads(string action)
+    {
+        await using var rig = await StartAsync(300);
+        int filled = await rig.OpenAsync();
+        await rig.SendAsync(action, new JsonObject { ["tab_id"] = filled, ["method"] = "Runtime.evaluate", ["commandParams"] = new JsonObject { ["expression"] = "document.forms[0].elements[0].value = 'a'" } });
+        await rig.SendAsync("axtree", new JsonObject { ["tab_id"] = filled });
+        int read = await rig.OpenAsync();
+        await rig.UntilAsync(() => !rig.Open(read), "the tab only read never closed");
+        await Task.Delay(600, TestContext.Current.CancellationToken);
+        Assert.True(rig.Open(filled));
+    }
+
+    [Fact]
+    public async Task ReadsAndTheEnginesOwnProbeLetTheTabClose()
+    {
+        await using var rig = await StartAsync(400);
+        int tab = await rig.OpenAsync();
+        foreach (string action in new[] { "navigate", "wait-load", "check-handoff", "find", "screenshot", "scroll", "export-content" })
+            await rig.SendAsync(action, new JsonObject { ["tab_id"] = tab });
+        await rig.SendAsync("cdp-send", new JsonObject { ["tab_id"] = tab, ["method"] = "Runtime.evaluate", ["commandParams"] = new JsonObject { ["expression"] = McpServer.PageAgeExpression, ["returnByValue"] = true } });
+        await rig.UntilAsync(() => !rig.Open(tab), "the tab only read never closed");
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("null")]  // unreadable: it stays
+    public async Task ATabTheUserClickedOrTypedInStays(string touched)
+    {
+        await using var rig = await StartAsync(300);
+        rig.Touched = JsonNode.Parse(touched);
+        int tab = await rig.OpenAsync();
+        await rig.UntilAsync(() => rig.Actions.Contains("cdp_send"), "the page was never asked");
+        await Task.Delay(800, TestContext.Current.CancellationToken);
+        Assert.True(rig.Open(tab));
+        Assert.DoesNotContain("close_tab", rig.Actions);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AUsersTabTakenOverOrATabOpenedInFrontIsNotWatched(bool usersOwn)
+    {
+        await using var rig = await StartAsync(300);
+        rig.UsersOwn = usersOwn;
+        var opened = await rig.SendAsync("create-tab", new JsonObject { ["url"] = "https://a.example", ["autoClose"] = true, ["active"] = !usersOwn });
+        Assert.Null(opened["data"]!["auto_close"]);  // so its agent hands it back or closes it itself
+        await Task.Delay(900, TestContext.Current.CancellationToken);
+        Assert.True(rig.Open((int)opened["data"]!["id"]!));
+        Assert.DoesNotContain("close_tab", rig.Actions);
+    }
+
+    [Fact]
+    public async Task ACommandThatArrivesDuringTheClosingIsRefusedNotRun()
+    {
+        await using var rig = await StartAsync(300);
+        Task<JsonObject>? late = null;
+        int tab = 0;
+        rig.BeforeClosing = () =>
+        {
+            late = rig.SendAsync("fill", new JsonObject { ["tab_id"] = tab });
+            Assert.True(late.Wait(TimeSpan.FromSeconds(10)));
+        };
+        tab = await rig.OpenAsync();
+        await rig.UntilAsync(() => !rig.Open(tab), "the tab never closed");
+        Assert.Contains("Nothing was done", (await late!)["error"]!.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("fill", rig.Actions);
+    }
+
+    [Theory]
     [InlineData("release-tab")]
     [InlineData("close-tab")]
     public async Task ATabGivenBackOrClosedIsNoLongerWatched(string action)
@@ -187,24 +271,49 @@ public sealed class AutoCloseTests : IDisposable
         Assert.Equal(closings, rig.Actions.Count(a => a == "close_tab"));
     }
 
-    [Fact]
-    public async Task TheEngineHoldsATabThatWaitsForTheUsersAgreement()
+    [Theory]
+    [InlineData("navigate")]
+    [InlineData("check-handoff")]
+    public async Task AVerificationPageStaysForTheUser(string action)
     {
-        static JsonObject Args(string json) => (JsonObject)JsonNode.Parse(json)!;
+        await using var rig = await StartAsync(300);
+        int tab = await rig.OpenAsync();
+        rig.Verification = true;
+        await rig.SendAsync(action, new JsonObject { ["tab_id"] = tab });
+        rig.Verification = false;
+        await rig.SendAsync("screenshot", new JsonObject { ["tab_id"] = tab });
+        await Task.Delay(1000, TestContext.Current.CancellationToken);
+        Assert.True(rig.Open(tab));
+        Assert.DoesNotContain("close_tab", rig.Actions);
+    }
+
+    [Theory]
+    [InlineData("browser_click", """{"tab_id":7,"selector":"#b"}""")]
+    [InlineData("browser_press_key", """{"tab_id":7,"key":"Enter"}""")]
+    [InlineData("browser_check", """{"tab_id":7,"selector":"#b"}""")]
+    [InlineData("browser_handle_dialog", """{"tab_id":7,"accept":true}""")]
+    [InlineData("browser_batch", """{"tab_id":7,"include_changes":true,"steps":[{"tool":"browser_scroll","args":{"direction":"down"}},{"tool":"browser_click","args":{"selector":"#b"}}]}""")]
+    public async Task AnAgreementIsNeverAskedWithoutACommandThatHoldsTheTab(string tool, string args)
+    {
         using var session = new EngineSession((action, _) => action switch
         {
-            "create-tab" => new JsonObject { ["id"] = 7, ["auto_close"] = true },
-            "check-handoff" => new JsonObject { ["handoffRequired"] = true, ["type"] = "captcha" },
+            "cdp-send" => new JsonObject { ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["label"] = "Send", ["clickable"] = true,
+                ["controls"] = new JsonArray(new JsonObject { ["name"] = "Send", ["kind"] = "button" }) } } },
+            "pending-dialog" => new JsonObject { ["dialog"] = new JsonObject { ["type"] = "confirm", ["message"] = "Send the message?" } },
             _ => new JsonObject(),
         });
-        await session.CallAsync("browser_new_tab", Args("""{"url":"https://a.example","auto_close":true}"""));
-        Assert.True((bool)session.Commands[0]["params"]!["autoClose"]!);
-        await session.CallAsync("browser_check_handoff", Args("""{"tab_id":7}"""));
-        Assert.Equal(7, (int)Assert.Single(session.Commands, c => (string)c["action"]! == BridgeServer.HoldTabAction)["params"]!["tab_id"]!);
-        // Another tab, opened without the option: nothing to hold.
-        await session.CallAsync("browser_check_handoff", Args("""{"tab_id":8}"""));
-        Assert.Single(session.Actions, BridgeServer.HoldTabAction);
-        await session.CallAsync("browser_new_tab", Args("""{"url":"https://a.example"}"""));
+        var answer = await session.CallAsync(tool, (JsonObject)JsonNode.Parse(args)!);
+        Assert.Contains("accord_required", (string)answer["content"]![0]!["text"]!, StringComparison.Ordinal);
+        Assert.Contains(session.Commands, c => !BridgeServer.LeavesNothing(BridgeServer.NormalizeAction((string)c["action"]!), (JsonObject)c["params"]!));
+    }
+
+    [Fact]
+    public async Task TheEngineAsksTheBridgeOnlyWithTheOption()
+    {
+        using var session = new EngineSession((_, _) => new JsonObject { ["id"] = 7 });
+        await session.CallAsync("browser_new_tab", (JsonObject)JsonNode.Parse("""{"url":"https://a.example","auto_close":true}""")!);
+        Assert.True((bool)session.Commands[^1]["params"]!["autoClose"]!);
+        await session.CallAsync("browser_new_tab", (JsonObject)JsonNode.Parse("""{"url":"https://a.example"}""")!);
         Assert.Null(session.Commands[^1]["params"]!["autoClose"]);
     }
 }

@@ -455,6 +455,8 @@ public sealed partial class McpServer
         if (GetString(data, "note")?.StartsWith("Still loading after ", StringComparison.Ordinal) == true) data.Remove("note");
     }
 
+    internal const string PageAgeExpression = "location.href === 'about:blank' ? -1 : performance.now()";
+
     /// <summary>Age in ms of the document the tab shows; infinite for the empty document a new tab starts with, or when it cannot be
     /// read (a page changing at that moment).</summary>
     private async Task<double> PageAgeAsync(int tabId, (string Agent, string Id) identity, int? pid, CancellationToken ct)
@@ -465,7 +467,7 @@ public sealed partial class McpServer
             {
                 ["tab_id"] = tabId,
                 ["method"] = "Runtime.evaluate",
-                ["commandParams"] = new JsonObject { ["expression"] = "location.href === 'about:blank' ? -1 : performance.now()", ["returnByValue"] = true },
+                ["commandParams"] = new JsonObject { ["expression"] = PageAgeExpression, ["returnByValue"] = true },
             }, PageAgeSeconds, identity, pid, ct) as JsonObject;
             return answer?["result"]?["value"] is JsonValue value && value.TryGetValue<double>(out double ms) && ms >= 0 ? ms : double.PositiveInfinity;
         }
@@ -487,7 +489,11 @@ public sealed partial class McpServer
         var snap = JsonNode.Parse(await CallBridgeFormattedAsync("axtree", p, 20.0, identity, pid, checkPageNote: true, ct: ct)) as JsonObject;
         if (snap is null || GetString(snap, "status") != "success" || snap["data"] is not JsonObject data)
         {
-            envelope["changes_error"] = snap is null ? "unreadable snapshot" : GetString(snap, "error") ?? "snapshot failed";
+            string error = snap is null ? "unreadable snapshot" : GetString(snap, "error") ?? "snapshot failed";
+            // A dialog opened just after the action: the refusal's "Nothing was done" is about this reading, not about the action.
+            envelope["changes_error"] = Regex.IsMatch(error, @"JavaScript \w+ dialog open in tab \d+")
+                ? "The action ran; the changes could not be read: a JavaScript dialog is now open. Answer it with browser_handle_dialog, never resend the action."
+                : error;
             return envelope.ToJsonString(CompactJson);
         }
         var changes = new JsonObject();
