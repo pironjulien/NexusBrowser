@@ -355,6 +355,111 @@ public sealed partial class McpServer
 
     private static string PadBase64(string text) => text.Length % 4 == 0 ? text : text[..(text.Length - text.Length % 4)];
 
+    private async Task SettleNetworkAsync(int tabId, (string Agent, string Id) identity, int? pid, CancellationToken ct)
+    {
+        try
+        {
+            await CallBridgeRawAsync("wait-network-idle", new JsonObject { ["tab_id"] = tabId, ["idleMs"] = 200, ["timeoutMs"] = 1618 }, 5.0, identity, pid, ct);
+        }
+        catch (Exception ex) when (Boundary.Recoverable(ex))
+        {
+            // Deliberate boundary: a page still busy is read as it is
+        }
+    }
+
+    // snapshot=True: each wait for the page, all of them before giving up on one that has not answered, and the reading of its age
+    // (Chrome answers it in a few ms, or not at all while a silent server holds the navigation).
+    private const int PageWaitMs = 5000;
+    private const int PageBudgetMs = 15000;
+    private const double PageAgeSeconds = 1.0;
+
+    /// <summary>
+    /// browser_new_tab and browser_navigate. With snapshot, the page once loaded comes in the same answer: page (as
+    /// browser_axtree mode="snapshot" returns it) and handoff, or page_error. The opening itself is never turned into a failure.
+    /// </summary>
+    private async Task<string> OpenPageAsync(string action, JsonObject parameters, bool snapshot, (string Agent, string Id) identity, int? pid, CancellationToken ct)
+    {
+        double started = EmergencyStop.NowMonotonic();
+        // The whole answer comes before the AI app stops waiting, as in a batch.
+        if (snapshot && _batchDeadline.Value <= 0) _batchDeadline.Value = started + MaxTransportSeconds;
+        string answer = await CallBridgeFormattedAsync(action, parameters, 20.0, identity, pid, ct: ct);
+        if (!snapshot || JsonNode.Parse(answer) is not JsonObject envelope || GetString(envelope, "status") != "success" || envelope["data"] is not JsonObject data ||
+            (TryGetInt(parameters, "tab_id") ?? TryGetInt(data, "id")) is not int tabId ||
+            new[] { "dialogOpened", "protected_page", "download_started" }.Any(k => GetBool(data, k, false))) return answer;
+        try
+        {
+            // Back and forward answer before the tab starts loading: the page being left would pass for the one asked.
+            if (parameters["history"] is not null) await SettleNetworkAsync(tabId, identity, pid, ct);
+            bool loading = false;
+            // A navigation that ended still loading has already been waited for by the extension, as long as this budget.
+            double spent = action == "navigate" && GetString(data, "status") == "loading" ? PageBudgetMs : 0;
+            while (true)
+            {
+                spent = Math.Max(spent, (EmergencyStop.NowMonotonic() - started) * 1000);
+                int waitMs = (int)Math.Clamp(PageBudgetMs - spent, 100, PageWaitMs);
+                spent += waitMs;
+                var waited = await CallBridgeRawAsync("wait-load", new JsonObject { ["tab_id"] = tabId, ["timeout"] = waitMs }, waitMs / 1000.0 + TransportMarginSeconds, identity, pid, ct) as JsonObject;
+                if (GetBool(waited ?? [], "dialogOpened", false) || waited?["pendingDialogs"] is JsonArray { Count: > 0 })
+                {
+                    envelope["page"] = waited!.DeepClone();
+                    return envelope.ToJsonString(CompactJson);
+                }
+                if (GetString(waited ?? [], "readyState") == "complete") break;
+                // Something still loads. The page itself may be there (a slow image) or not have answered yet: the tab then holds the
+                // page before it, or the empty document of a new tab, which must not be read (an extension up to 2.48.0 crashed on it).
+                double age = (EmergencyStop.NowMonotonic() - started) * 1000 + 500;
+                if (loading = GetBool(data, "reused_user_tab", false) || await PageAgeAsync(tabId, identity, pid, ct) <= age) break;
+                if (spent > PageBudgetMs - 100)
+                    throw new InvalidOperationException("The page has not answered yet: browser_wait_load, then browser_axtree(mode=\"snapshot\").");
+            }
+            await SettleNetworkAsync(tabId, identity, pid, ct);
+            if (envelope["handoff"] is null &&
+                await CallBridgeRawAsync("check-handoff", new JsonObject { ["tab_id"] = tabId }, 5.0, identity, pid, ct) is JsonObject found && GetBool(found, "handoffRequired", false) &&
+                TakeHandoff(new JsonObject { ["handoff"] = found.DeepClone() }) is { } handoff) envelope["handoff"] = handoff;
+            var p = new JsonObject { ["tab_id"] = tabId, ["mode"] = "snapshot", ["maxLines"] = 400 };
+            var read = JsonNode.Parse(await CallBridgeFormattedAsync("axtree", p, 20.0, identity, pid, checkPageNote: true, ct: ct)) as JsonObject ?? [];
+            if (GetString(read, "status") != "success" || read["data"] is not JsonObject page) throw new InvalidOperationException(GetString(read, "error") ?? "unreadable snapshot");
+            if (loading && page["note"] is null) page["note"] = "The page was still loading when it was read.";
+            DescribeAsRead(data, page, loading);
+            envelope["page"] = page.DeepClone();
+            if (GetString(read, "untrusted_note") is { } note) envelope["untrusted_note"] = note;
+        }
+        catch (Exception ex) when (Boundary.Recoverable(ex) && !ct.IsCancellationRequested)
+        {
+            // Deliberate boundary: the tab is open, only its reading failed
+            envelope["page_error"] = ex.Message;
+        }
+        return envelope.ToJsonString(CompactJson);
+    }
+
+    /// <summary>data describes the tab when its opening answered, maybe still on the page before: brought up to the page just read.</summary>
+    private static void DescribeAsRead(JsonObject data, JsonObject page, bool loading)
+    {
+        foreach (string key in new[] { "url", "title" })
+            if (data[key] is not null && page[key] is { } value) data[key] = value.DeepClone();
+        if (!loading || GetString(data, "pendingUrl") == GetString(page, "url")) data.Remove("pendingUrl");
+        if (loading) return;
+        if (data["status"] is not null) data["status"] = "complete";
+        if (GetString(data, "note")?.StartsWith("Still loading after ", StringComparison.Ordinal) == true) data.Remove("note");
+    }
+
+    /// <summary>Age in ms of the document the tab shows; infinite for the empty document a new tab starts with, or when it cannot be
+    /// read (a page changing at that moment).</summary>
+    private async Task<double> PageAgeAsync(int tabId, (string Agent, string Id) identity, int? pid, CancellationToken ct)
+    {
+        try
+        {
+            var answer = await CallBridgeRawAsync("cdp-send", new JsonObject
+            {
+                ["tab_id"] = tabId,
+                ["method"] = "Runtime.evaluate",
+                ["commandParams"] = new JsonObject { ["expression"] = "location.href === 'about:blank' ? -1 : performance.now()", ["returnByValue"] = true },
+            }, PageAgeSeconds, identity, pid, ct) as JsonObject;
+            return answer?["result"]?["value"] is JsonValue value && value.TryGetValue<double>(out double ms) && ms >= 0 ? ms : double.PositiveInfinity;
+        }
+        catch (Exception ex) when (Boundary.Recoverable(ex) && !ct.IsCancellationRequested) { return double.PositiveInfinity; }
+    }
+
     /// <summary>
     /// The page changes after an action (include_changes): network settled briefly, then the snapshot diff against
     /// this tab's previous browser_axtree snapshot, as browser_axtree(mode="snapshot", changes_only=True) returns it.
@@ -362,14 +467,7 @@ public sealed partial class McpServer
     private async Task<string> WithChangesAsync(string answer, int tabId, (string Agent, string Id) identity, int? pid, CancellationToken ct)
     {
         if (JsonNode.Parse(answer) is not JsonObject envelope || GetString(envelope, "status") != "success") return answer;
-        try
-        {
-            await CallBridgeRawAsync("wait-network-idle", new JsonObject { ["tab_id"] = tabId, ["idleMs"] = 200, ["timeoutMs"] = 1618 }, 5.0, identity, pid, ct);
-        }
-        catch (Exception ex) when (Boundary.Recoverable(ex))
-        {
-            // Deliberate boundary: a page still busy is diffed as it is
-        }
+        await SettleNetworkAsync(tabId, identity, pid, ct);
         var p = new JsonObject { ["tab_id"] = tabId, ["mode"] = "snapshot", ["maxLines"] = 400, ["changesOnly"] = true };
         var snap = JsonNode.Parse(await CallBridgeFormattedAsync("axtree", p, 20.0, identity, pid, checkPageNote: true, ct: ct)) as JsonObject;
         if (snap is null || GetString(snap, "status") != "success" || snap["data"] is not JsonObject data)

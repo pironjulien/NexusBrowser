@@ -3,7 +3,10 @@
 // aucune action nouvelle de l'extension. Ne modifie rien dans la page (ni focus, ni défilement, ni valeur).
 // Rend : libellé de l'élément cliquable, boutons d'envoi de son formulaire, champs de ce formulaire (jamais la valeur
 // d'un champ sensible), destinataires et pièces jointes reconnaissables, URL et titre.
-// spec : {mark} | {selector, index} | {text} | {id, tag, point, box} (candidat de l'action find) | {} (élément actif) ;
+// spec : {mark} | {selector, index, typed} | {text} | {id, tag, point, box} (candidat de l'action find) | {} (élément actif) ;
+// typed (toute cible) : le champ où browser_fill et browser_type_keys écrivent (fieldOf, editTargetOf) : celui d'un libellé, celui que
+// l'élément contient s'il n'en est pas un (picker : une date, une couleur... dont l'extension n'envoie aucune touche), et sans index
+// le seul visible du sélecteur plutôt que le premier (twin : ce n'est pas le premier) ;
 // keys (["Alt+S"]) : raccourcis envoyés, dont les contrôles visés sont rendus (accesskey, aria-keyshortcuts) ;
 // shortcutsUnnamed : combien d'entre eux n'ont aucun nom lisible.
 // controls : ce que le clic active ({name, kind: button | link | area (ligne ou carte cliquable sans rôle) | setting | field | text}), avec la boîte de dialogue de la page qui
@@ -139,19 +142,20 @@ function triggerProbe(spec) {
         }
         return out;
     };
-    function findDeep(root, selector, index) {
+    function findDeep(root, selector, index, out) {
         if (!root || !root.querySelectorAll) return null;
         try {
             const els = root.querySelectorAll(selector);
-            if (els && els[index]) return els[index];
+            if (out) out.push(...els);
+            else if (els && els[index]) return els[index];
         } catch (_) {}
         for (const child of descendants(root)) {
             if (child.shadowRoot) {
-                const res = findDeep(child.shadowRoot, selector, index);
+                const res = findDeep(child.shadowRoot, selector, index, out);
                 if (res) return res;
             }
             if (tag(child) === "IFRAME") {
-                try { if (child.contentDocument) { const res = findDeep(child.contentDocument, selector, index); if (res) return res; } } catch (_) {}
+                try { if (child.contentDocument) { const res = findDeep(child.contentDocument, selector, index, out); if (res) return res; } } catch (_) {}
             }
         }
         return null;
@@ -349,6 +353,15 @@ function triggerProbe(spec) {
     let el = null;
     let alsoLabels = [];
     let others = [];
+    let twin;
+    const writable = (n) => isTextInput(n) || tag(n) === "TEXTAREA" || tag(n) === "SELECT" || !!n.isContentEditable;
+    const editTarget = (n) => {
+        if (tag(n) === "LABEL" && n.control) return n.control;
+        let inner = [];
+        if (!writable(n)) try { inner = Array.from(n.querySelectorAll("input, textarea, select, [contenteditable='true'], [contenteditable='']")).filter(writable); } catch (_) {}
+        return inner.length === 1 ? inner[0] : n;
+    };
+    const isPicker = (n) => tag(n) === "INPUT" && ["date", "time", "datetime-local", "month", "week", "color", "range"].includes(typeOf(n));
     const som = win.__nexus_som_elements;
     if (spec.mark !== undefined && spec.mark !== null) {
         el = som && typeof som.get === "function" ? (som.get(Number(spec.mark)) || null) : null;
@@ -357,6 +370,18 @@ function triggerProbe(spec) {
         const sel = String(spec.selector);
         if (/^#[0-9]+$/.test(sel) && som && typeof som.has === "function" && som.has(Number(sel.slice(1)))) el = som.get(Number(sel.slice(1)));
         else el = findDeep(doc, sel, Number(spec.index) || 0);
+        if (el && spec.typed && spec.index === undefined) {
+            const all = [];
+            findDeep(doc, sel, 0, all);
+            const seen = all.filter(n => {
+                try {
+                    const r = n.getBoundingClientRect(), style = styleOf(n);
+                    return r.width > 0 && r.height > 0 && !(style && (style.display === "none" || ["hidden", "collapse"].includes(style.visibility)));
+                } catch (_) { return false; }
+            });
+            const fields = new Set(seen.map(editTarget));
+            if (fields.size === 1 && !fields.has(editTarget(el))) { el = [...fields][0]; twin = true; }
+        }
         if (!el) return notFound("Element not found for selector " + JSON.stringify(sel) + LOOK);
     } else if (spec.text) {
         // Comme la recherche par texte du clic : éléments dont le libellé contient le texte, puis leur cible interactive.
@@ -382,7 +407,31 @@ function triggerProbe(spec) {
         alsoLabels = others.map(nameOf).filter(Boolean);
     } else if (spec.id || spec.point) {
         const wanted = String(spec.tag || "").toUpperCase();
-        if (spec.id && doc.getElementById) {
+        const same = (r) => r && ["x", "y", "width", "height"].every(k => Math.abs(Number(r[k]) - Number(spec.box[k])) < 0.2);
+        // Une saisie : le centre d'une enveloppe montre souvent un autre élément de même balise. Tous ceux qui ont la balise, l'id et la
+        // boîte du candidat (cadres de même origine compris) doivent mener au même champ, sinon rien ne dit lequel reçoit la touche.
+        if (spec.typed && spec.box && wanted) {
+            const all = [];
+            findDeep(doc, wanted.toLowerCase(), 0, all);
+            const alike = all.filter(n => {
+                try { return (!spec.id || attr(n, "id") === String(spec.id)) && same(n.getBoundingClientRect()); } catch (_) { return false; }
+            });
+            // Les blocs d'un éditeur sont l'éditeur. Un champ désactivé, en lecture seule ou caché (indice d'une recherche, formulaire
+            // empilé) ne reçoit aucune touche de l'extension : il ne compte pas.
+            const editHost = (n) => {
+                while (n.isContentEditable && parentOf(n) && parentOf(n).isContentEditable) n = parentOf(n);
+                return n;
+            };
+            const takes = (n) => {
+                if (!(writable(n) || isPicker(n)) || n.disabled || n.readOnly) return false;
+                const style = styleOf(n);
+                return !(style && ["hidden", "collapse"].includes(style.visibility));
+            };
+            const fields = new Set(alike.map(editTarget).filter(takes).map(editHost));
+            if (fields.size > 1) return { success: false, unreachable: true };
+            el = [...fields][0] || alike[0] || null;
+        }
+        if (!el && spec.id && doc.getElementById) {
             const byId = doc.getElementById(String(spec.id));
             if (byId && (!wanted || tag(byId) === wanted)) el = byId;
         }
@@ -398,7 +447,6 @@ function triggerProbe(spec) {
         // Hors de la fenêtre, elementFromPoint ne rend rien : l'élément de même balise et de même boîte (sans défiler), le
         // plus profond : une enveloppe de même boîte cacherait le champ, et son formulaire ne serait plus lu.
         if (!el && spec.box && wanted) {
-            const same = (r) => r && ["x", "y", "width", "height"].every(k => Math.abs(Number(r[k]) - Number(spec.box[k])) < 0.2);
             el = [...deepDescendants(doc)].reverse().find(n => {
                 try { return tag(n) === wanted && same(n.getBoundingClientRect()); } catch (_) { return false; }
             }) || null;
@@ -419,6 +467,11 @@ function triggerProbe(spec) {
         if (!a || tag(a) === "BODY" || tag(a) === "HTML") return { ...notFound("No element has focus"), ...openDialog() };
         el = a;
     }
+    // Mark d'un élément que la page a remplacé : l'extension tape dans son remplaçant, dont le formulaire n'est pas celui lu ici.
+    if (spec.typed && el.isConnected === false) return notFound("The page replaced the marked element: run browser_interactive_map or browser_axtree again");
+    if (spec.typed) el = editTarget(el);
+    // La frappe va aussi dans un élément éditable qui a un rôle de contrôle (nom d'une page ou d'un onglet, renommé sur place).
+    const typable = isField(el) || (!!spec.typed && writable(el));
 
     // --- Élément qui reçoit le clic (icône d'un bouton : le bouton), puis son formulaire.
     let clickable = null;
@@ -426,7 +479,7 @@ function triggerProbe(spec) {
         if (activating(n)) { clickable = n; break; }
     }
     // Un champ dans un contrôle (réponse dans un role=treeitem) : la frappe va au champ, son formulaire part de lui.
-    const anchor = isField(el) ? el : clickable || el;
+    const anchor = typable ? el : clickable || el;
     const controls = [anchor, ...others].map(controlOf);
     // L'élément visé dans une ligne, un lien ou une option porte parfois son propre nom (« Envoyer » dans « Bob Martin »).
     if (anchor === clickable) for (let n = el; n && n !== clickable && !controls[0].own; n = parentOf(n)) {
@@ -486,7 +539,7 @@ function triggerProbe(spec) {
         for (let n = parentOf(anchor), i = 0; n && n.nodeType === 1 && i < 10; n = parentOf(n), i++) {
             if (tag(n) === "BODY" || tag(n) === "HTML") break;
             const inside = fieldsIn(n).length;
-            if ((inside || isField(anchor)) && descendants(n).some(c => activating(c) && !(skipHeader && inHeader(c)))) { container = inside <= 3 ? n : null; block = !!container; break; }
+            if ((inside || typable) && descendants(n).some(c => activating(c) && !(skipHeader && inHeader(c)))) { container = inside <= 3 ? n : null; block = !!container; break; }
             if (tag(n) === "MAIN" || roleOf(n) === "main") skipHeader = isDocument(anchor);
         }
     }
@@ -592,7 +645,7 @@ function triggerProbe(spec) {
         const inside = container ? descendants(container) : [];
         return {
             form: isForm,
-            submit: sender ? isSubmit(sender) : isForm && isField(anchor),  // sans bouton, Entrée dans le champ envoie
+            submit: sender ? isSubmit(sender) : isForm && (typable || isField(anchor)),  // sans bouton, Entrée dans le champ envoie
             post: method === "post",
             search: !!nearest(anchor, "[role='search'], search"),
             card: inside.some(n => (tag(n) === "INPUT" && entered(n)) || (tag(n) === "IFRAME" && /\bpayment\b/.test(attr(n, "allow") || "") && !hidden(n)))
@@ -607,7 +660,7 @@ function triggerProbe(spec) {
     const host = (n) => { while (parentOf(n) && parentOf(n).isContentEditable) n = parentOf(n); return n; };
     const outer = [];
     let composer = null;
-    const box = isField(el) ? (el.isContentEditable ? host(el) : el) : null;
+    const box = typable ? (el.isContentEditable ? host(el) : el) : null;
     // Jamais le texte déjà saisi (nom de repli d'un contenteditable sans libellé) : « search » dans un message n'en fait pas
     // une recherche.
     const boxName = box ? nameOf(box) : "";
@@ -660,8 +713,11 @@ function triggerProbe(spec) {
         alsoLabels,
         controls,
         enter,
+        ...(twin ? { twin } : {}),
         clickable: !!clickable,
-        field: isField(el),
+        field: typable,
+        ...(typable && activating(el) ? { control: true } : {}),
+        ...(spec.typed && isPicker(el) ? { picker: true } : {}),
         form: !!container,
         block,
         ...(shape ? { shape } : {}),

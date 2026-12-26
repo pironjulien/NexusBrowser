@@ -5,6 +5,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.49.0] - 2026-12-26
+
+### Added
+- `browser_new_tab` and `browser_navigate` accept `snapshot=True`: the answer also has the loaded page (`page`: the lines and
+  marks of `browser_axtree(mode="snapshot")`, same masking and limits) and says when it is a verification, CAPTCHA, 2FA or block
+  page (`handoff`), which saves a call per page opened. The tab is not read before its page has answered (about 15 s at most); if
+  only the reading fails, the tab stays open and `page_error` says why. Works with the 2.48.0 extension. Without the option,
+  nothing changes.
+
+### Changed
+- `browser_fill` and `browser_select_option` no longer take the first match of a CSS selector silently. When several elements
+  match, the only visible one is used and `note` says so. When several are visible, or none is, nothing is done and the error lists
+  the candidates, each with what to resend for it alone: a selector, a locator, or its mark in `browser_interactive_map` (identical
+  fields of web components or iframes included). A selector such as `input` on a page with several visible fields used to fill the
+  first one. A single hidden match still works, with a note; a wrapper and the only field inside it count as one.
+
+### Fixed
+- A tab could stop answering for good after a page that was slow to send its first byte (2 to 3 s): the page crashed, and every
+  later command waited for its time limit. The extension no longer reads the accessibility tree of the empty document a new tab
+  starts with, nor sends the command that crashed the page.
+- `browser_select_option` and `browser_fill` could act on a hidden copy of a field (a filter repeated in a hidden bar, for
+  example) while the visible one stayed unchanged.
+- `browser_fill`: a field in a same-origin frame, targeted by a locator, can be submitted with Enter once agreed, instead of being
+  refused as unreadable.
+
+### Security
+- `browser_fill` and `browser_type_keys`: Enter or a typed line break is now checked in the form of the field that receives the
+  text, also when the target is a label, a wrapper or a mark. Such a call could submit a "Send" form without asking for the user's
+  agreement. When keys are to be sent and the target does not lead to one readable text field, or the page has replaced the marked
+  element, nothing is done and the answer says what to target instead.
+- With a CSS selector, the check reads the form of the field really used and that of the first match, which an extension up to
+  2.48.0 fills. When the two would not send the same thing, the call is refused: one agreement can no longer cover another
+  recipient. With an engine that has not been updated yet, the extension keeps to the first match, the only one that engine checks.
+- An agreement is no longer spent when the extension refuses the call because the selector is ambiguous: the same one works for the
+  corrected call.
+
 ## [2.48.0] - 2026-12-25
 
 ### Changed
@@ -3116,7 +3152,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...HEAD
+[2.49.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...v2.49.0
 [2.48.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.6...v2.48.0
 [2.47.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.5...v2.47.6
 [2.47.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.3...v2.47.5

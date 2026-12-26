@@ -331,7 +331,136 @@ public sealed class OutwardGuardTests
         await session.CallAsync("browser_fill", Json("""{"tab_id":7,"locator":{"role":"textbox"},"value":"Hi","keys":["Alt+s"]}"""));
         Assert.True((bool)session.Commands.Single(c => (string)c["action"]! == "find")["params"]!["around"]!);
         string probe = (string)session.Commands.First(c => (string)c["action"]! == "cdp-send")["params"]!["commandParams"]!["expression"]!;
-        Assert.EndsWith("""({"tag":"div","keys":["Alt\u002BS"],"box":{"x":1,"y":2,"width":3,"height":4},"point":{"x":2.5,"y":4}})""".Replace("\\u002B", "+"), probe.Replace("\\u002B", "+"), StringComparison.Ordinal);
+        Assert.EndsWith("""({"tag":"div","keys":["Alt\u002BS"],"typed":true,"box":{"x":1,"y":2,"width":3,"height":4},"point":{"x":2.5,"y":4}})""".Replace("\\u002B", "+"), probe.Replace("\\u002B", "+"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The extension types in the only visible match of a selector, one up to 2.48.0 in the first: Enter is checked in the
+    /// form of both.</summary>
+    [Theory]
+    [InlineData("Send", "Search", true)]
+    [InlineData("Search", "Send", true)]
+    [InlineData("Search", "Search", false)]
+    public async Task EnterInTheVisibleTwinOfAHiddenFieldIsCheckedInItsOwnForm(string visible, string first, bool asked)
+    {
+        var specs = new List<string>();
+        using var session = new EngineSession((action, parameters) =>
+        {
+            if (action != "cdp-send") return new JsonObject();
+            string expression = (string)parameters["commandParams"]!["expression"]!;
+            specs.Add(expression[(expression.LastIndexOf("})(", StringComparison.Ordinal) + 3)..]);
+            bool twin = !specs[^1].Contains("\"index\":0", StringComparison.Ordinal);
+            return Value($$"""{"success":true,"field":true,"form":true,"submits":["{{(twin ? visible : first)}}"],"twin":{{(twin ? "true" : "false")}}}""");
+        });
+        var result = await session.CallAsync("browser_fill", Json("""{"tab_id":7,"selector":"[name=q]","value":"Hi","keys":["Enter"]}"""));
+        Assert.Equal(asked, Asked(result));
+        var sent = session.Commands.Where(c => (string)c["action"]! == "fill").ToList();
+        Assert.Equal(asked ? 0 : 1, sent.Count);
+        if (!asked)
+        {
+            Assert.Equal(2, specs.Count);
+            Assert.True((bool)sent[0]["params"]!["visibleChecked"]!);
+        }
+    }
+
+    /// <summary>Two outward forms that do not send the same thing: an accord given for the visible one could send the other with an
+    /// extension up to 2.48.0. Refused before any accord; one accord when both do the same.</summary>
+    [Theory]
+    [InlineData("alice@x.fr", "bob@x.fr", false)]
+    [InlineData("bob@x.fr", "bob@x.fr", true)]
+    public async Task OneAccordNeverCoversTwoTwinFormsThatSendDifferentThings(string visible, string first, bool asked)
+    {
+        using var session = new EngineSession((action, parameters) =>
+        {
+            if (action != "cdp-send") return new JsonObject();
+            bool twin = !((string)parameters["commandParams"]!["expression"]!).Contains("\"index\":0", StringComparison.Ordinal);
+            return Value($$"""{"success":true,"field":true,"form":true,"submits":["Send"],"recipients":["{{(twin ? visible : first)}}"],"twin":{{(twin ? "true" : "false")}}}""");
+        });
+        var result = await session.CallAsync("browser_fill", Json("""{"tab_id":7,"selector":"[name=body]","value":"Hi","keys":["Enter"]}"""));
+        Assert.Equal(asked, Asked(result));
+        Assert.DoesNotContain("fill", session.Actions);
+        string text = (string)result["content"]![0]!["text"]!;
+        if (!asked) Assert.Contains("Ambiguous selector", text);
+        Assert.Contains(asked ? visible : "Nothing was done", text);
+    }
+
+    /// <summary>The extension refuses a selector that matches several visible fields, after the accord: it stays valid for the resend.</summary>
+    [Fact]
+    public async Task AnAmbiguousSelectorDoesNotSpendTheAccord()
+    {
+        using var session = new EngineSession((action, parameters) => action switch
+        {
+            "cdp-send" => Value("""{"success":true,"field":true,"form":true,"submits":["Send"],"recipients":["bob@x.fr"]}"""),
+            "fill" when (string?)parameters["selector"] == ".line" => throw new InvalidOperationException("Ambiguous selector \".line\": 2 elements match, 2 visible. Nothing was done."),
+            _ => new JsonObject { ["verified"] = true },
+        });
+        var args = Json("""{"tab_id":7,"selector":".line","value":"Hi","keys":["Enter"]}""");
+        var asked = await session.CallAsync("browser_fill", args);
+        args["confirm"] = true;
+        args["accord"] = System.Text.RegularExpressions.Regex.Match((string)JsonNode.Parse((string)asked["content"]![0]!["text"]!)!["error"]!, "accord=\"([a-f0-9]+)\"").Groups[1].Value;
+        var refused = await session.CallAsync("browser_fill", args);
+        Assert.Contains("accord_kept", (string)refused["content"]![0]!["text"]!);
+        args["selector"] = "#one";
+        var sent = await session.CallAsync("browser_fill", args);
+        Assert.False((bool)sent["isError"]!, sent.ToJsonString());
+    }
+
+    /// <summary>A label or a wrapper leads to the field inside it, where the extension types: its form is read whatever the target.</summary>
+    [Theory]
+    [InlineData("browser_fill", """{"locator":{"testId":"tw"},"value":"hi","keys":["Enter"]}""")]
+    [InlineData("browser_fill", """{"locator":{"testId":"tw"},"value":"hi\n","per_key":true}""")]
+    [InlineData("browser_fill", """{"mark":4,"value":"hi","keys":["Enter"]}""")]
+    [InlineData("browser_fill", """{"selector":"#4","value":"hi","keys":["Enter"]}""")]
+    [InlineData("browser_type_keys", """{"locator":{"testId":"tw"},"text":"hi\n"}""")]
+    [InlineData("browser_type_keys", """{"selector":".w","text":"hi","keys":["Enter"]}""")]
+    public async Task EnterInAWrapperIsCheckedInTheFormOfTheFieldItLeadsTo(string tool, string json)
+    {
+        async Task<(bool Asked, bool Sent, string Text)> Run(string tag, string submit, bool leads = true)
+        {
+            using var session = new EngineSession((action, parameters) =>
+            {
+                if (action == "find") return new JsonObject { ["count"] = 1, ["candidates"] = new JsonArray(Json($$"""{"role":null,"tag":"{{tag}}","name":"Msg","around":null,"box":{"x":1,"y":2,"width":3,"height":4} }""")) };
+                if (action != "cdp-send") return new JsonObject();
+                bool typed = ((string)parameters["commandParams"]!["expression"]!).Split("})(")[^1].Contains("\"typed\":true", StringComparison.Ordinal);
+                return Value($$"""{"success":true,"field":{{(typed && leads ? "true" : "false")}},"form":true,"submits":["{{submit}}"]}""");
+            });
+            var args = Json(json);
+            args["tab_id"] = 7;
+            var result = await session.CallAsync(tool, args);
+            return (Asked(result), session.Actions.Any(a => a is "fill" or "type-keys"), (string)result["content"]![0]!["text"]!);
+        }
+        foreach (string tag in new[] { "div", "label" })
+        {
+            Assert.Equal((true, false), await Run(tag, "Send") is var send ? (send.Asked, send.Sent) : default);
+            Assert.Equal((false, true), await Run(tag, "Search") is var search ? (search.Asked, search.Sent) : default);
+            var lost = await Run(tag, "Search", leads: false);
+            Assert.False(lost.Asked || lost.Sent);
+            Assert.Contains("no single field could be read in it", lost.Text);
+        }
+    }
+
+    /// <summary>The extension sends no key to a date or a color; without a key, any target is left to it.</summary>
+    [Fact]
+    public async Task AKeyIsNotRefusedInADateNorATextWithoutKeys()
+    {
+        Assert.True((await RunAsync("browser_fill", """{"tab_id":7,"selector":"#d","value":"2026-12-26","keys":["Enter"]}""", """{"success":true,"field":false,"picker":true}""")).Sent);
+        Assert.True((await RunAsync("browser_fill", """{"tab_id":7,"selector":"#d","value":"hi"}""", """{"success":true,"field":false}""")).Sent);
+    }
+
+    /// <summary>A page or a tab renamed in place is a control and a field: typed in freely, unless its own name or its form sends.</summary>
+    [Theory]
+    [InlineData("Page", "", false)]
+    [InlineData("Send", "", true)]
+    [InlineData("Page", "Send", true)]
+    public async Task EnterInAnEditableControlIsCheckedAsAFieldAndAsAControl(string label, string submit, bool asked)
+    {
+        string submits = submit.Length > 0 ? $"\"{submit}\"" : "";
+        string read = $$"""{"success":true,"field":true,"control":true,"clickable":true,"label":"{{label}}","form":true,"submits":[{{submits}}],"controls":[{"name":"{{label}}","kind":"button"}]}""";
+        const string candidate = """{"role":"treeitem","tag":"div","name":"Page","box":{"x":1,"y":2,"width":3,"height":4}}""";
+        foreach (string target in new[] { "\"selector\":\".ce\"", "\"mark\":4", "\"locator\":{\"role\":\"treeitem\"}" })
+        {
+            var run = await RunAsync("browser_fill", $$"""{"tab_id":7,{{target}},"value":"hi","keys":["Enter"]}""", read, candidate);
+            Assert.Equal((asked, !asked), (run.Asked, run.Sent));
+        }
     }
 
     [Fact]

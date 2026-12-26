@@ -2056,6 +2056,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
     let locateFailure = null;
     // Mark périmée retrouvée par son rôle et son nom (dit dans la réponse du geste).
     let recoveredMark = null;
+    let pickNote;  // what the agent must know of the element fieldOf chose
     let store = win0.__nexusBrowserMouse;
     if (!store || !store.probes || typeof store.probes.get !== "function") {
         store = { probes: new Map(), seq: 0 };
@@ -2180,17 +2181,19 @@ function agyMouseKit(spec, textKit, locatorKit) {
             text: raw ? String(raw).slice(0, 50) : null
         };
     }
-    function findDeep(root, selector, index) {
+    // out: every match is added to it, in the order findDeep looks for them.
+    function findDeep(root, selector, index, out) {
         if (!root || !root.querySelectorAll) return null;
         try {
             const els = root.querySelectorAll(selector);
-            if (els && els[index]) return els[index];
+            if (out) out.push(...els);
+            else if (els && els[index]) return els[index];
         } catch (_) { /* invalid selector for this document: not found here */ }
         let all = [];
         try { all = root.querySelectorAll("*"); } catch (_) { /* root not queryable: no element from it */ }
         for (const child of all) {
             if (child.shadowRoot) {
-                const res = findDeep(child.shadowRoot, selector, index);
+                const res = findDeep(child.shadowRoot, selector, index, out);
                 if (res) return res;
             }
         }
@@ -2199,10 +2202,68 @@ function agyMouseKit(spec, textKit, locatorKit) {
         for (const frame of frames) {
             try {
                 if (frame.contentDocument) {
-                    const res = findDeep(frame.contentDocument, selector, index);
+                    const res = findDeep(frame.contentDocument, selector, index, out);
                     if (res) return res;
                 }
             } catch (_) { /* cross-origin frame: its document is not readable, skipped */ }
+        }
+        return null;
+    }
+    // Selector of a field to fill in (onlyVisible): the only field it leads to (a wrapper leads to the field inside it), or the only
+    // visible one among several, said when it was not the first or is hidden; otherwise the candidates, each with what designates
+    // it alone. trigger_probe.js (typed) follows the same rule.
+    function fieldOf(sel) {
+        const all = [];
+        findDeep(doc0, sel, 0, all);
+        const visible = all.filter(lk.isVisible);
+        const pool = [...new Set((visible.length ? visible : all).map(editTargetOf))];
+        if (pool.length === 1) {
+            const el = pool[0];
+            if (!visible.length) pickNote = "This element is not visible: if the page shows a control of its own instead, check that it follows.";
+            else if (el !== editTargetOf(all[0])) pickNote = all.length + " elements match this selector: the only visible one was used.";
+            return el;
+        }
+        if (!all.length) return null;
+        const list = pool.slice(0, 10).map((n, i) => {
+            const c = lk.describe({ el: n });
+            return "[" + i + "] " + (c.role || c.tag) + " " + JSON.stringify(c.name.slice(0, 60)) + " <" + describe(n) + "> -> " + ownTarget(n, c.role, sel, !visible.length);
+        }).join("; ");
+        locateFailure = {
+            ambiguous: true,
+            error: "Ambiguous selector " + JSON.stringify(sel) + ": " + all.length + " elements match, " + (visible.length || "none") +
+                " visible. Nothing was done. Resend with the selector, locator or mark given after \"->\" for the element you mean: " +
+                list + (pool.length > 10 ? "; " + (pool.length - 10) + " more" : "")
+        };
+        return null;
+    }
+    // What to resend for this match of sel alone: a selector, else (twins in shadow roots or same-origin frames, that no selector
+    // tells apart) its role and rank. The page above is searched before a frame of another origin: there the selector keeps
+    // sel, which matched nothing above, and a rank would count the matches above.
+    function ownTarget(el, role, sel, includeHidden) {
+        const framed = !!win0.parent && win0.parent !== win0.self;
+        const own = ownSelector(el);
+        if (own) return JSON.stringify(framed ? own + ":is(" + sel + ")" : own);
+        const locator = { role, engine: "dom", ...(includeHidden ? { includeHidden } : {}) };
+        const nth = framed || !role ? -1 : lk.query(doc0, locator).matches.findIndex(m => m.el === el);
+        return nth < 0 ? "its mark in browser_interactive_map" : "locator " + JSON.stringify({ ...locator, nth });
+    }
+    // A selector that matches this element alone: its id, else its place under the nearest ancestor that has one. null: none does.
+    function ownSelector(el) {
+        let path = "";
+        for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+            const tag = String(n.tagName).toLowerCase();
+            const id = typeof n.getAttribute === "function" ? n.getAttribute("id") : null;
+            const alone = (part) => {
+                const found = [];
+                findDeep(doc0, part + path, 0, found);
+                return found.length === 1 && found[0] === el;
+            };
+            const byId = id ? (/^[A-Za-z_][\w-]*$/.test(id) ? "#" + id : "[id=" + cssString(id) + "]") : "";
+            if (byId && alone(byId)) return byId + path;
+            const twins = n.parentNode && n.parentNode.children ? Array.from(n.parentNode.children).filter(c => c.tagName === n.tagName) : [];
+            const place = tag + (twins.length ? ":nth-of-type(" + (twins.indexOf(n) + 1) + ")" : "");
+            if (alone(place)) return place + path;
+            path = " > " + place + path;
         }
         return null;
     }
@@ -2244,6 +2305,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
     function locate(loc) {
         if (!loc) return null;
         locateFailure = null;
+        pickNote = undefined;
         if (loc.locator) {
             let res;
             try { res = locatorMatches(loc); } catch (error) {
@@ -2294,7 +2356,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
                 const el = som.get(Number(sel.slice(1)));
                 return el && el.isConnected === false ? recoverMark(Number(sel.slice(1))) : el;
             }
-            return findDeep(doc0, sel, loc.index || 0);
+            return loc.onlyVisible && lk ? fieldOf(sel) : findDeep(doc0, sel, loc.index || 0);
         }
         if (loc.text) return kit ? kit.__agyFindByText(loc.text) : null;
         if (loc.point) {
@@ -2781,7 +2843,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             if (!spec.allowUnreachable) return failure;
             // Saisie : le champ peut encore recevoir le focus sans clic (DOM focus).
             const probeId = Array.isArray(spec.probe) && spec.probe.length ? addProbe(el, spec.probe) : null;
-            return { success: true, ...base, probeId, point: null, unreachable: failure.error, frameDepth: 0 };
+            return { success: true, ...base, probeId, point: null, unreachable: failure.error, frameDepth: 0, note: pickNote };
         }
         // Point tenu par le calque intérieur du contrôle : la sonde écoute le contrôle, qui reçoit le geste.
         const heard = ctl && chosen.hit && !reaches(chosen.hit, el) ? ctl : el;
@@ -2804,7 +2866,8 @@ function agyMouseKit(spec, textKit, locatorKit) {
             dragCapable: dragCapableOf(el),
             blankLink: blankLinkOf(el),
             devicePixelRatio: win0.devicePixelRatio || 1,
-            recoveredMark: recoveredMark || undefined
+            recoveredMark: recoveredMark || undefined,
+            note: pickNote
         };
     }
 
@@ -2989,7 +3052,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             readOnly: !!el.readOnly,
             focused: focused(),
             isContentEditable: !!el.isContentEditable
-        }, extra || {});
+        }, pickNote ? { note: pickNote } : {}, extra || {});
         const op = spec.op || "state";
         if (op === "state") return state();
         if (op === "focus") {
@@ -4081,6 +4144,9 @@ async function axRegister(root, locator) {
         const described = await chrome.debugger.sendCommand(root.target, "DOM.describeNode", { objectId: docId });
         const backendNodeId = described?.node?.backendNodeId;
         if (!backendNodeId) return null;
+        // Empty document a new tab starts with, until its page answers (no address yet): nothing to find there, and reading its
+        // tree leaves Chrome a stale one that a later Accessibility.enable crashes the page on (maskedAxNodes).
+        if (described.node.documentURL === "") return null;
         if (axUnavailable.has(root.key + "|" + sessionKey(root.target))) return null;
         let ax;
         let fullTree = false;
@@ -4418,7 +4484,7 @@ async function mouseJsFallback(tabId, spec, reason, timeoutMs) {
         throw new Error(`Debugger unavailable (${reason}) and JavaScript injection refused (${error.message || error}): no action.`);
     }
     if (!value) return { error: `JavaScript fallback returned no result (${reason})` };
-    if (value.notFound || value.error) return { error: value.ambiguous ? ambiguityError(spec.locate?.locator, value.count, value.candidates || []) : (value.error || "Element not found") };
+    if (value.notFound || value.error) return { error: value.ambiguous && value.candidates ? ambiguityError(spec.locate?.locator, value.count, value.candidates) : (value.error || "Element not found") };
     if (spec.phase === "edit") return { data: { ...value, method: "js_fallback", fallback_reason: reason } };
     const proof = spec.action === "hover" ? { trusted_hover: false } : { trusted_click: false };
     return {
@@ -5761,7 +5827,9 @@ async function axNodeSensitive(target, backendNodeId) {
  * valeur et celle de ses nœuds de texte descendants (StaticText, InlineTextBox, qui la répètent comme nom).
  */
 async function maskedAxNodes(target) {
-    await chrome.debugger.sendCommand(target, "Accessibility.enable");
+    // Never Accessibility.enable, which getFullAXTree does not need: when a tree was read on the empty document that a new tab or
+    // popup starts with, enabling after its page arrived crashes that page (Chrome 151, 26/12/2026), and every later command
+    // of the tab waited for its timeout.
     const axResult = await chrome.debugger.sendCommand(target, "Accessibility.getFullAXTree", {});
     const raw = axResult?.nodes || [];
     const byId = new Map(raw.map(n => [n.nodeId, n]));
@@ -6196,6 +6264,11 @@ function targetLocate(params, { allowActive = false, allowText = true } = {}) {
     return allowActive ? { active: true } : null;
 }
 
+/** Field to fill in by a CSS selector: the only visible match, never silently the first one (fieldOf in the page kit). */
+function fieldLocate(locate, params) {
+    return locate?.selector && (params.index === undefined || params.index === null) ? { ...locate, onlyVisible: true } : locate;
+}
+
 async function hoverElement(params) {
     const locate = targetLocate(params);
     if (!locate) return { error: "Missing locator, selector, mark or text to hover" };
@@ -6531,7 +6604,8 @@ async function typeWithDebugger(target, locate, opts) {
     const base = {
         tagName: prep.tagName, id: prep.id, replace: opts.replace,
         ...(root.key !== "top" ? { frame: prep.frame, crossOriginFrame: true } : {}),
-        ...(prep.recoveredMark ? { recovered_mark: prep.recoveredMark } : {})
+        ...(prep.recoveredMark ? { recovered_mark: prep.recoveredMark } : {}),
+        ...(prep.note ? { note: prep.note } : {})
     };
     const finish = async (data) => {
         await releaseMouseProbes(root, [prep.probeId]);
@@ -6728,12 +6802,17 @@ async function fillElement(params, defaults = {}) {
     const value = params.value !== undefined && params.value !== null
         ? String(params.value)
         : (params.text !== undefined && params.text !== null ? String(params.text) : "");
-    const locate = defaults.locate || targetLocate(params, { allowActive: true, allowText: false });
+    let locate = defaults.locate || targetLocate(params, { allowActive: true, allowText: false });
+    const perKey = boolParam(params.perKey !== undefined ? params.perKey : params.per_key, false);
+    // Keys (Enter, or a line break typed key by key) act on the field's form. An engine older than visibleChecked reads the form
+    // of the first match only for the accord of an outward action: with one, they keep going to that match.
+    const pressesKeys = keyList(params.keys).length > 0 || (perKey && /[\r\n]/.test(value));
+    if (!pressesKeys || params.visibleChecked === true) locate = fieldLocate(locate, params);
     return await typeIntoElement(tabId, locate, {
         value,
         replace: boolParam(params.replace, defaults.replace !== false),
         mode: typingMode(params),
-        perKey: boolParam(params.perKey !== undefined ? params.perKey : params.per_key, false),
+        perKey,
         keys: keyList(params.keys),
         timeoutMs: mouseTimeout(params, defaults.timeoutMs || 1200),
         deadline: typingDeadline(params)
@@ -8932,7 +9011,7 @@ async function editOperation(params, locate, op, extra, timeoutMs) {
  * (selectOption), événements input et change ; une liste personnalisée (role=combobox) se pilote par clics.
  */
 async function selectOption(params = {}) {
-    const locate = targetLocate(params, { allowText: false }) || { selector: "select", index: 0 };
+    const locate = fieldLocate(targetLocate(params, { allowText: false }), params) || { selector: "select", index: 0 };
     const option = {};
     if (params.value !== undefined && params.value !== null) option.value = String(params.value);
     if (params.text !== undefined && params.text !== null) option.text = String(params.text);

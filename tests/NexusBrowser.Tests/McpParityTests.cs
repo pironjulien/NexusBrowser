@@ -107,7 +107,14 @@ public sealed partial class McpParityTests
     [InlineData("browser_drag_and_drop", """{"from_selector":"#slider","to_selector":"#end"}""")]
     public async Task OutwardGesturesAreReadThenRefused(string name, string arguments)
     {
-        using var session = new EngineSession((_, _) => Trigger());
+        var trigger = Trigger();
+        if (name == "browser_fill") // typed in a field, whose form Enter sends
+        {
+            trigger["result"]!["value"]!["clickable"] = false;
+            trigger["result"]!["value"]!["field"] = true;
+            trigger["result"]!["value"]!["submits"] = new JsonArray("Send");
+        }
+        using var session = new EngineSession((_, _) => trigger.DeepClone());
         var result = await session.CallAsync(name, With(Args(arguments), ("tab_id", 7)));
         Accord(result);
         Assert.NotEmpty(session.Actions);

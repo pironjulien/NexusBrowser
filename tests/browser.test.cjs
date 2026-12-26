@@ -2333,6 +2333,10 @@ function richDom(build, {frameOrigin = null} = {}) {
             if (m) return e.tagName === m[1].toUpperCase();
             m = /^\.([\w-]+)$/.exec(p);
             if (m) return String(e.attrs.class || '').split(/\s+/).includes(m[1]);
+            // "tag:nth-of-type(n)", alone or under a parent ("#id > div:nth-of-type(2)").
+            m = /^(?:(.+) > )?([a-z0-9]+):nth-of-type\((\d+)\)$/i.exec(p);
+            if (m) return e.tagName === m[2].toUpperCase() && !!e.parentElement && (m[1] === undefined || selectIn([e.parentElement], m[1]).length === 1)
+                && e.parentElement.children.filter(c => c.tagName === e.tagName)[m[3] - 1] === e;
             return false;
         }));
     }
@@ -9602,4 +9606,294 @@ test('axtree juste après new_tab : relit tant que l\'arbre est vide, même char
     const {data} = await slow;
     assert.equal(data.loading, true);
     assert.match(data.note, /still loading/);
+});
+
+// -----------------------------------------------------------------------------
+// Slow first page: the tree of the tab's initial empty document, then Accessibility.enable, kills the page
+// -----------------------------------------------------------------------------
+// Chrome 151, measured 26/12/2026 (a page whose first byte takes 3 s): Accessibility.getFullAXTree on the empty document a new tab
+// starts with, the real document in its place, then Accessibility.enable: the page crashes (Inspector.targetCrashed) and Chrome
+// answers nothing more for that tab, a navigation included.
+function slowFirstPage() {
+    const page = {arrived: false, stale: false, crashed: false};
+    const nodes = [
+        {nodeId: '1', ignored: false, role: {value: 'RootWebArea'}, name: {value: 'Live'}, childIds: ['2']},
+        {nodeId: '2', parentId: '1', ignored: false, role: {value: 'button'}, name: {value: 'Valider'}, backendDOMNodeId: 21, childIds: []}
+    ];
+    const {h} = richHarness(formPage, {
+        debuggerSendCommand: (target, method, params) => {
+            if (page.crashed) throw new Error(`${method}: no answer, the page crashed`);
+            if (method === 'Runtime.evaluate' && params.expression === 'document') return {result: {objectId: 'doc'}};
+            if (method === 'DOM.describeNode' && params.objectId === 'doc') return {node: {backendNodeId: 1, documentURL: page.arrived ? 'https://example.com/' : ''}};
+            if (method === 'Accessibility.getFullAXTree') {
+                if (!page.arrived) page.stale = true;
+                return {nodes: page.arrived ? nodes : []};
+            }
+            if (method === 'Accessibility.enable' && page.arrived && page.stale) { page.crashed = true; throw new Error('Inspector.targetCrashed'); }
+        }
+    });
+    return {h, page};
+}
+
+test('page lente : un localisateur cherché avant son arrivée, puis la lecture de l\'arbre, ne tuent pas la page', async () => {
+    const {h, page} = slowFirstPage();
+    await h.run('find', {tabId: 1, locator: {role: 'button', name: 'Valider', exact: true}});
+    // Rien à lire dans le document vide de départ : Chrome n'y calcule aucun arbre.
+    assert.deepEqual(h.calls.filter(c => /^Accessibility\./.test(c.method)).map(c => c.method), []);
+    page.arrived = true;
+    const read = await h.run('axtree', {tabId: 1, mode: 'full'});
+    assert.equal(read.error, undefined);
+    assert.equal(read.data.nodes.some(n => n.role === 'button'), true);
+    // Même demandé par l'agent (browser_cdp_send), l'activation ne trouve aucun document périmé.
+    await h.run('cdp_send', {tabId: 1, method: 'Accessibility.enable'});
+    assert.equal(page.crashed, false);
+});
+
+test('page lente : une lecture de l\'arbre avant son arrivée ne tue pas la suivante', async () => {
+    const {h, page} = slowFirstPage();
+    page.stale = true;  // document vide déjà lu : fenêtre ouverte par la page (about:blank), browser_axtree
+    page.arrived = true;
+    for (const mode of ['full', 'snapshot']) assert.equal((await h.run('axtree', {tabId: 1, mode})).error, undefined, mode);
+    assert.equal(page.crashed, false);
+});
+
+// -----------------------------------------------------------------------------
+// fill and select_option: a CSS selector that matches several elements
+// -----------------------------------------------------------------------------
+const twinPage = (h) => [
+    h('div', {'data-hidden': ''}, h('select', {name: 'status', id: 'mass'}, h('option', {value: ''}, '-'), h('option', {value: '1'}, 'Approved')), h('input', {name: 'q', id: 'hq'})),
+    h('div', {id: 'grid'}, h('select', {name: 'status', id: 'filter'}, h('option', {value: ''}, '-'), h('option', {value: '1'}, 'Approved')), h('input', {name: 'q', id: 'vq'})),
+    h('div', {id: 'lines'}, h('input', {class: 'line', 'aria-label': 'First line'}), h('input', {class: 'line', 'aria-label': 'Second line'})),
+    h('div', {'data-hidden': ''}, h('select', {id: 'lone'}, h('option', {value: 'a'}, 'A'), h('option', {value: 'b'}, 'B')), h('input', {id: 'secret'}),
+        h('input', {class: 'gone', id: 'g1'}), h('input', {class: 'gone', id: 'g2'}))
+];
+
+test('select_option, fill : sélecteur de plusieurs éléments, le seul visible est pris et c\'est dit', async () => {
+    const {h, dom} = richHarness(twinPage);
+    const chosen = await h.run('select_option', {tabId: 1, selector: "[name='status']", text: 'Approved'});
+    assert.equal(chosen.data.id, 'filter');
+    assert.match(chosen.data.note, /2 elements.*only visible/);
+    assert.deepEqual([dom.byId('mass').value, dom.byId('filter').value], ['', '1']);
+    const filled = await h.run('fill', {tabId: 1, selector: "[name='q']", value: 'abc'});
+    assert.equal(filled.data.method, 'cdp');
+    assert.equal(filled.data.id, 'vq');
+    assert.match(filled.data.note, /2 elements.*only visible/);
+    assert.deepEqual([dom.byId('hq').value, dom.byId('vq').value], ['', 'abc']);
+    // Sélecteur qui ne désigne qu'un élément visible : réponse inchangée.
+    const plain = await h.run('fill', {tabId: 1, selector: '#vq', value: 'x'});
+    assert.equal('note' in plain.data, false);
+});
+
+test('fill avec des touches : un serveur plus ancien n\'a contrôlé que le premier élément, l\'extension s\'y tient', async () => {
+    const {h, dom} = richHarness(twinPage);
+    await h.run('fill', {tabId: 1, selector: "[name='q']", value: 'abc', keys: ['Enter']});
+    assert.deepEqual([dom.byId('hq').value, dom.byId('vq').value], ['abc', '']);
+    const checked = await h.run('fill', {tabId: 1, selector: "[name='q']", value: 'abc', keys: ['Enter'], visibleChecked: true});
+    assert.equal(checked.data.id, 'vq');
+    assert.deepEqual([...checked.data.keys], ['Enter']);
+    // Touche par touche, un saut de ligne du texte est lui aussi une vraie touche Entrée.
+    for (const lineBreak of ['\n', '\r']) {
+        const {h, dom} = richHarness(twinPage);
+        const typed = {tabId: 1, selector: "[name='q']", value: `abc${lineBreak}`, perKey: true};
+        assert.equal((await h.run('fill', typed)).data.id, 'hq');
+        assert.equal(h.keyboard().filter(k => k.key === 'Enter' && k.type === 'keyDown').length, 1);
+        assert.equal(dom.byId('vq').value, '');
+        assert.equal((await h.run('fill', {...typed, visibleChecked: true})).data.id, 'vq');
+        // Sans saut de ligne, rien n'est envoyé : le seul visible est pris.
+        assert.equal((await h.run('fill', {...typed, value: 'abc'})).data.id, 'vq');
+    }
+});
+
+test('select_option, fill : plusieurs visibles ou plusieurs cachés, rien n\'est fait et chaque candidat a son sélecteur', async () => {
+    const {h, dom} = richHarness(twinPage);
+    const res = await h.run('fill', {tabId: 1, selector: '.line', value: 'abc'});
+    assert.match(res.error, /Ambiguous selector "\.line": 2 elements match, 2 visible/);
+    assert.match(res.error, /"First line"/);
+    const offered = [...res.error.matchAll(/ -> ("[^"]*")/g)].map(m => JSON.parse(m[1]));
+    assert.deepEqual(offered, ['#lines > input:nth-of-type(1)', '#lines > input:nth-of-type(2)']);
+    assert.deepEqual(dom.doc.querySelectorAll('.line').map(e => e.value), ['', '']);
+    assert.equal(h.mouse().length, 0);
+    const second = await h.run('fill', {tabId: 1, selector: offered[1], value: 'abc'});
+    assert.equal(second.data.verified, true);
+    assert.deepEqual(dom.doc.querySelectorAll('.line').map(e => e.value), ['', 'abc']);
+    const hidden = await h.run('fill', {tabId: 1, selector: '.gone', value: 'abc'});
+    assert.match(hidden.error, /Ambiguous selector "\.gone": 2 elements match, none visible.*-> "#g1".*-> "#g2"/);
+    assert.equal((await h.run('select_option', {tabId: 1, selector: '#mass', text: 'Approved'})).data.id, 'mass');
+});
+
+// Two web components of identical content: each field in its own shadow root, where a selector's path stops.
+const shadowTwins = (attrs = {}, fieldAttrs = {}) => (h) => [h('input', {'aria-label': 'Search'}), ...[0, 1].map(() => {
+    const host = h('x-field', attrs);
+    const box = h('div', attrs, h('input', {class: 'sh', ...attrs, ...fieldAttrs}));
+    const inside = [box, ...box.children];
+    const root = {nodeType: 11, host, children: [box], querySelectorAll: (sel) => box.querySelectorAll(sel).concat(sel === '*' ? [box] : []),
+        elementFromPoint: () => inside[1]};
+    box.parentNode = root;
+    host.shadowRoot = root;
+    return host;
+})];
+const shadowFields = (dom) => dom.doc.querySelectorAll('*').filter(e => e.shadowRoot).map((host, i) => {
+    const box = host.shadowRoot.children[0];
+    const shown = !box.hiddenStyle;
+    for (const e of [box, box.children[0]]) e.rect = {x: shown ? 10 : 0, y: shown ? 200 + 30 * i : 0, width: shown ? 100 : 0, height: shown ? 20 : 0};
+    return box.children[0];
+});
+const offeredIn = (error) => [...error.matchAll(/ -> (.*?)(?=; \[\d|$)/g)].map(m => m[1]);
+
+test('fill : champs identiques de shadow roots différentes, le localisateur proposé désigne le bon', async () => {
+    for (const attrs of [{}, {'data-hidden': ''}]) {
+        const {h, dom} = richHarness(shadowTwins(attrs));
+        const fields = shadowFields(dom);
+        const res = await h.run('fill', {tabId: 1, selector: '.sh', value: 'abc'});
+        const offered = offeredIn(res.error);
+        assert.equal(offered.length, 2, res.error);
+        assert.notEqual(offered[0], offered[1]);
+        for (const [i, target] of offered.entries()) {
+            assert.match(target, /^locator \{/);
+            const sent = await h.run('fill', {tabId: 1, locator: JSON.parse(target.slice(8)), value: `text ${i}`});
+            assert.equal(sent.error, undefined);
+            assert.equal(fields[i].value, `text ${i}`);
+        }
+        assert.deepEqual(fields.map(f => f.value), ['text 0', 'text 1']);
+    }
+    // Sans rôle ARIA (type=password), aucun localisateur ne les distingue : leurs marks, jamais un sélecteur qui en désigne deux.
+    const {h, dom} = richHarness(shadowTwins({}, {type: 'password'}));
+    shadowFields(dom);
+    const res = await h.run('fill', {tabId: 1, selector: '.sh', value: 'abc'});
+    assert.deepEqual(offeredIn(res.error), Array(2).fill('its mark in browser_interactive_map'));
+});
+
+test('fill : dans une iframe d\'une autre origine, le sélecteur proposé ne peut pas désigner un champ de la page au-dessus', async () => {
+    const {h, frame, attach} = crossOriginHarness({oopif: true, frameFields: (h) => [h('div', {id: 'lines'}, h('input', {class: 'line'}), h('input', {class: 'line'}))]});
+    frame.win.parent = {};
+    await attach();
+    const res = await h.run('fill', {tabId: 1, selector: '.line', value: 'abc'});
+    assert.deepEqual(offeredIn(res.error).map(JSON.parse), ['#lines > input:nth-of-type(1):is(.line)', 'input:nth-of-type(2):is(.line)']);
+});
+
+test('select_option, fill : un seul élément, caché, reste utilisable, et la réponse le dit', async () => {
+    const {h, dom} = richHarness(twinPage);
+    const list = await h.run('select_option', {tabId: 1, selector: '#lone', value: 'b'});
+    assert.equal(dom.byId('lone').value, 'b');
+    assert.match(list.data.note, /not visible/);
+    const field = await h.run('fill', {tabId: 1, selector: '#secret', value: 'abc'});
+    assert.equal(dom.byId('secret').value, 'abc');
+    assert.match(field.data.note, /not visible/);
+});
+
+test('sonde : le sélecteur d\'une saisie désigne le seul homonyme visible, comme l\'extension, et le dit', () => {
+    const dom = richDom((h) => [
+        h('form', {'data-hidden': ''}, h('input', {name: 'q', id: 'hq'}), h('button', {}, 'Search')),
+        h('form', {}, h('input', {name: 'q', id: 'vq'}), h('button', {}, 'Send'))
+    ]);
+    const probe = triggerProbeOf(dom);
+    assert.deepEqual(probe({selector: "[name='q']"}).submits, ['Search']);
+    const seen = probe({selector: "[name='q']", typed: true});
+    assert.deepEqual([seen.submits, seen.twin], [['Send'], true]);
+    assert.equal(probe({selector: '#vq', typed: true}).twin, undefined);
+    assert.deepEqual(probe({selector: "[name='q']", typed: true, index: 0}).submits, ['Search']);
+});
+
+test('fill, sonde : une enveloppe et le champ qu\'elle contient sont un seul champ, pas une ambiguïté', async () => {
+    const page = (h) => [
+        h('form', {'data-hidden': ''}, h('input', {class: 'box', id: 'hq'}), h('button', {}, 'Search')),
+        h('form', {}, h('div', {class: 'box'}, h('div', {class: 'box'}, h('input', {class: 'box', id: 'vq'}))), h('button', {}, 'Send')),
+        h('form', {}, h('div', {class: 'lone'}, h('input', {id: 'lq'})), h('button', {}, 'Send'))
+    ];
+    const {h, dom} = richHarness(page);
+    const filled = await h.run('fill', {tabId: 1, selector: '.box', value: 'abc', keys: ['Enter'], visibleChecked: true});
+    assert.equal(filled.error, undefined);
+    assert.deepEqual([dom.byId('hq').value, dom.byId('vq').value], ['', 'abc']);
+    // La sonde lit le formulaire du même champ : Entrée y envoie, l'accord est demandé pour lui.
+    const probe = triggerProbeOf(richDom(page));
+    const read = probe({selector: '.box', typed: true});
+    assert.deepEqual([read.field, read.submits, read.twin], [true, ['Send'], true]);
+    const lone = probe({selector: '.lone', typed: true});
+    assert.deepEqual([lone.field, lone.submits, lone.twin], [true, ['Send'], undefined]);
+});
+
+test('sonde : enveloppe ou libellé visé par un localisateur ou une mark, le formulaire lu est celui du champ où va la frappe', () => {
+    const box = {x: 10, y: 20, width: 300, height: 30};
+    const page = (h) => [
+        h('div', {id: 'outer'},
+            h('form', {}, h('div', {id: 'wrap', 'data-testid': 'tw'}, h('div', {id: 'help'}, 'Help'), h('input', {id: 'body'})), h('label', {id: 'lab', for: 'body'}, 'Msg'), h('button', {}, 'Send')),
+            h('form', {}, h('div', {id: 'pair'}, h('input', {id: 'a'}), h('input', {id: 'b'})), h('div', {id: 'solo'}, h('input', {id: 'c'})), h('input', {id: 'day', type: 'date'}), h('button', {}, 'Search')))
+    ];
+    const dom = richDom(page);
+    dom.byId('wrap').rect = box;
+    dom.byId('help').rect = {x: 100, y: 25, width: 100, height: 20};
+    dom.byId('lab').control = dom.byId('body');
+    dom.byId('lab').rect = {x: 10, y: 60, width: 40, height: 15};
+    dom.byId('pair').rect = {x: 10, y: 90, width: 300, height: 30};
+    dom.doc.elementFromPoint = () => dom.byId('help');  // le centre de l'enveloppe montre son aide
+    const probe = triggerProbeOf(dom);
+    const at = (id, extra = {}) => { const r = dom.byId(id).rect; return {tag: dom.byId(id).tagName.toLowerCase(), box: {x: r.x, y: r.y, width: r.width, height: r.height}, point: {x: r.x + r.width / 2, y: r.y + r.height / 2}, ...extra}; };
+    for (const id of ['wrap', 'lab']) {
+        const read = probe(at(id, {typed: true}));
+        assert.deepEqual([read.field, read.submits], [true, ['Send']], id);
+        assert.equal(probe(at(id)).field, false, id);  // un clic : l'élément lui-même
+    }
+    assert.equal(probe(at('pair', {typed: true})).field, false);
+    // Deux éléments que rien ne distingue, menant à deux champs : illisible, jamais l'un des deux au hasard.
+    dom.byId('outer').rect = box;
+    assert.equal(probe(at('wrap', {typed: true})).field, true);
+    dom.byId('solo').rect = box;
+    assert.equal(probe(at('wrap', {typed: true})).unreachable, true);
+    assert.equal(probe(at('wrap', {typed: true, id: 'wrap'})).field, true);
+
+    dom.win.__nexus_som_elements = new Map([[1, dom.byId('wrap')], [2, dom.byId('lab')], [3, dom.byId('body')], [4, dom.byId('day')]]);
+    for (const mark of [1, 2, 3]) {
+        const read = probe({mark, typed: true});
+        assert.deepEqual([read.field, read.submits], [true, ['Send']], `mark ${mark}`);
+    }
+    assert.equal(probe({mark: 1}).field, false);
+    // Champ remplacé par la page : l'extension tape dans son remplaçant, l'ancien ne dit plus rien de son formulaire.
+    dom.win.__nexus_som_elements.set(5, {tagName: 'INPUT', nodeType: 1, isConnected: false, getAttribute: () => null});
+    assert.match(probe({mark: 5, typed: true}).reason, /replaced the marked element/);
+    assert.deepEqual([probe({mark: 4, typed: true}).field, probe({mark: 4, typed: true}).picker], [false, true]);
+});
+
+test('sonde : même boîte et même balise, seuls comptent les champs où la frappe peut aller', () => {
+    const box = {x: 10, y: 20, width: 300, height: 30};
+    const read = (build, ids, style = {}) => {
+        const dom = richDom(build);
+        const computed = dom.win.getComputedStyle;
+        dom.win.getComputedStyle = (el) => ({...computed(el), ...(style[el.id] || {})});
+        for (const id of ids) dom.byId(id).rect = box;
+        return triggerProbeOf(dom)({tag: dom.byId(ids[0]).tagName.toLowerCase(), typed: true, box, point: {x: 160, y: 35}});
+    };
+    const send = (h, ...body) => h('form', {}, ...body, h('button', {}, 'Send'));
+    const search = (h, ...body) => h('form', {}, ...body, h('button', {}, 'Search'));
+    // Blocs d'un éditeur (Draft.js, note d'une ligne) : l'éditeur lui-même.
+    const editor = read((h) => [send(h, h('div', {id: 'ed', contenteditable: 'true', 'aria-label': 'Message'}, h('div', {id: 'block'}, h('div', {id: 'line'}, 'Hi'))))], ['ed', 'block', 'line']);
+    assert.deepEqual([editor.field, editor.submits], [true, ['Send']]);
+    // Indice d'une recherche, posé sous le champ.
+    for (const off of ['disabled', 'readonly']) {
+        const dom = richDom((h) => [send(h, h('input', {id: 'hint', [off]: ''})), search(h, h('input', {id: 'q'}))]);
+        for (const id of ['hint', 'q']) dom.byId(id).rect = box;
+        const seen = triggerProbeOf(dom)({tag: 'input', typed: true, box, point: {x: 160, y: 35}});
+        assert.deepEqual([seen.field, seen.submits], [true, ['Search']], off);
+    }
+    // Formulaire empilé, caché : l'autre reçoit la frappe. Visibles tous les deux : illisible.
+    const stacked = (h) => [search(h, h('input', {id: 'up'})), send(h, h('input', {id: 'in'}))];
+    const shown = read(stacked, ['up', 'in'], {up: {visibility: 'hidden'}});
+    assert.deepEqual([shown.field, shown.submits], [true, ['Send']]);
+    assert.equal(read(stacked, ['up', 'in']).unreachable, true);
+    // Deux éditeurs distincts ne sont pas un seul champ.
+    assert.equal(read((h) => ['a', 'b'].map(id => send(h, h('div', {id, contenteditable: 'true'}))), ['a', 'b']).unreachable, true);
+    // Une enveloppe de deux vrais champs ne mène à aucun.
+    assert.equal(read((h) => [send(h, h('div', {id: 'pair'}, h('input', {id: 'a'}), h('input', {id: 'b'})))], ['pair']).field, false);
+});
+
+test('sonde : un élément renommé sur place (treeitem, onglet éditable) est un champ pour la frappe, et son formulaire est lu', () => {
+    for (const role of ['treeitem', 'tab', 'option']) {
+        const dom = richDom((h) => [h('div', {}, h('div', {id: 'lone', role, contenteditable: 'true'}, 'Page')),
+            h('form', {}, h('div', {id: 'msg', role, contenteditable: 'true'}, 'Hello'), h('button', {}, 'Send'))]);
+        const probe = triggerProbeOf(dom);
+        const lone = probe({selector: '#lone', typed: true});
+        assert.deepEqual([lone.field, lone.control, lone.submits, lone.label], [true, true, [], 'Page'], role);
+        const msg = probe({selector: '#msg', typed: true});
+        assert.deepEqual([msg.field, msg.control, msg.submits], [true, true, ['Send']], role);
+        assert.equal(probe({selector: '#msg'}).field, false);  // un clic : le contrôle
+    }
 });
