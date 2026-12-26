@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.0] - 2026-12-26
+
 ### Added
 - `browser_new_tab(auto_close=True)`, for a page the agent will only read: the tab closes by itself 10 min after its last command,
   which saves the model call spent on closing it. It stays open for good, for its agent to close, once anything else than a read ran
@@ -3214,7 +3216,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...HEAD
+[2.51.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...v2.51.0
 [2.50.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...v2.50.0
 [2.49.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...v2.49.0
 [2.48.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.47.6...v2.48.0
