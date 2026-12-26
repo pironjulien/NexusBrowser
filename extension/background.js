@@ -5612,14 +5612,14 @@ async function settleNavigation(tabId, tab, { before = null, url = null, loader 
     return { data: { ...current, note: `Still loading after ${NAVIGATION_SETTLE_MS / 1000} s: browser_wait_load or browser_wait_for before acting.` } };
 }
 
-/** Chrome's own error page (site down, unknown name, refused connection) ends like a page that loaded, under the address asked. */
+/** Chrome's own error page (site down, unknown name, HTTP error without content) ends like a page that loaded, under the address asked. */
 async function failedLoad(tabId, loader) {
     if (!loader) return {};
     try {
         const { frameTree } = await chrome.debugger.sendCommand({ tabId }, "Page.getFrameTree");
         if (!frameTree?.frame?.unreachableUrl) return {};
     } catch (error) { swallowed("error page after navigation", error); return {}; }
-    return { load_failed: true, note: "The site did not answer: the tab shows Chrome's error page (browser_axtree mode=\"snapshot\" reads its reason)." };
+    return { load_failed: true, note: "Chrome shows its own error page instead of the site (no answer, or an error without content): browser_axtree mode=\"snapshot\" reads its reason." };
 }
 
 /**

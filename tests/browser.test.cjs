@@ -10142,7 +10142,8 @@ test('navigate : la page d\'erreur de Chrome est dite, une page chargée non', a
         debuggerSendCommand: async (target, method) => method === 'Page.getFrameTree' ? {frameTree: {frame: {loaderId: 'L', ...(down ? {unreachableUrl: 'https://down.invalid/'} : {})}}} : undefined});
     const failed = (await h.run('navigate', {tabId: 1, url: 'https://down.invalid/'})).data;
     assert.equal(failed.load_failed, true);
-    assert.match(failed.note, /did not answer/);
+    // An HTTP 500 with an empty body shows that page too: the site did answer, and may have acted.
+    assert.match(failed.note, /^Chrome shows its own error page instead of the site \(no answer, or an error without content\)/);
     down = false;
     const loaded = (await h.run('navigate', {tabId: 1, url: 'https://down.invalid/'})).data;
     assert.equal(loaded.load_failed, undefined);
