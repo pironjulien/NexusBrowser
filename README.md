@@ -59,9 +59,10 @@ use that moves the user's cursor and brings the window to the front. NexusBrowse
 already uses, without activating the agent's tab or window, and keeps the guard rails in the extension and the
 bridge rather than in the agent: tab ownership, an allowlist of DevTools commands, masked secrets, an emergency stop.
 
-- **Antigravity**: its own browser agent runs in a separate Chrome profile, without the cookies or sign-ins of the
-  user's browsing ([Antigravity docs](https://antigravity.google/docs/ide/separate-chrome-profile/)). NexusBrowser
-  gives it the user's real Chrome.
+- **Antigravity**: the browser built into its app keeps its own profile, separate from Chrome. Its CLI, IDE and VS Code
+  extension attach to the Chrome already running, one browser session at a time
+  ([Antigravity docs](https://antigravity.google/docs/browser/)). NexusBrowser gives it the user's real Chrome from the app
+  too, in background tabs, beside Claude and Codex.
 - **Claude and Codex** already have their own Chrome extension (Claude in Chrome, the Codex Chrome extension).
   NexusBrowser complements it where a bridge with the DevTools protocol helps: JavaScript dialogs
   (`browser_handle_dialog`), detailed network capture with response bodies, elements inside cross-origin iframes,
