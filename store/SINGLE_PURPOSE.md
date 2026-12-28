@@ -46,4 +46,5 @@ will submit a version without this counter.
 with the counter disabled in the service worker (`COMPTEUR_GMAIL_DISPONIBLE = false`) and `https://mail.google.com`
 removed from the CSP. Everything else is byte for byte the default package (tests/NexusBrowser.Tests). The
 unpacked extension installed by `get.ps1` keeps the counter, still off by default. If Google refuses: upload this
-package, remove the "Personal communications" line from the privacy fields, and say so in the reply.
+package, remove the "Personal communications" line from the privacy fields, the "Optional, off by default" paragraph
+from the description and the Gmail counter from the `<all_urls>` and `storage` justifications, and say so in the reply.

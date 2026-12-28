@@ -5752,9 +5752,9 @@ test("fenêtre de l'icône : lecture seule (état du pont, groupes des agents) s
     assert.ok(!/executeAction|panelStop|innerHTML|fetch\(|WebSocket|debugger|scripting|tabs\.(update|remove|create)/.test(js));
     for (const [lang, expected] of [
         ['en', {bridge: 'Bridge connected', counts: [['Claude', '2 tabs'], ['Codex', '1 tab'], ['Antigravity', 'none']],
-            stop: 'Stop everything for 2 min:', hotkey: 'Ctrl+Alt+Shift+Esc', agents: "Agents' tabs"}],
+            stop: 'Stop everything for 2 min (with NexusWindows):', hotkey: 'Ctrl+Alt+Shift+Esc', agents: "Agents' tabs"}],
         ['fr', {bridge: 'Pont connecté', counts: [['Claude', '2 onglets'], ['Codex', '1 onglet'], ['Antigravity', 'aucun']],
-            stop: 'Tout arrêter 2 min :', hotkey: 'Ctrl+Alt+Maj+Échap', agents: 'Onglets des agents'}]]) {
+            stop: 'Tout arrêter 2 min (avec NexusWindows) :', hotkey: 'Ctrl+Alt+Maj+Échap', agents: 'Onglets des agents'}]]) {
         const sent = [];
         const saved = [];
         const {elements, documentElement} = extensionPage('popup.html', ['i18n.js', 'popup.js'], lang, {

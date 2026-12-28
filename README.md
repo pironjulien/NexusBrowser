@@ -260,10 +260,11 @@ the extension before creating the tab. Read tools and idle heartbeats leave a cl
 Guard rails are held by the extension and the bridge, not by the agent.
 
 > [!IMPORTANT]
-> **Outward actions need your yes for the exact action.** Before a click, Enter / Space, a typed line break or a drag
-> that would send, pay, buy, order, publish, post, call, transfer, subscribe or book, the gesture is refused with a
-> summary of the exact action and a one-time token valid 10 minutes. The agent sends it again with `confirm=true` and
-> `accord="<token>"` only when your instruction or approval covers that same operation. Any change voids the token.
+> **Outward actions need your yes for the exact action.** When a click, Enter / Space, a typed line break or a drag is
+> recognized as sending, paying, buying, ordering, publishing, posting, calling, transferring, subscribing or booking
+> (see *Limits*), the gesture is refused with a summary of the exact action and a one-time token valid 10 minutes. The
+> agent sends it again with `confirm=true` and `accord="<token>"` only when your instruction or approval covers that same
+> operation. Any change voids the token.
 > Deleting for good needs your yes too, with `confirm=true` alone.
 
 > [!WARNING]
@@ -289,12 +290,13 @@ Guard rails are held by the extension and the bridge, not by the agent.
 - **Tab ownership**: every bridge client identifies itself (agent + session headers, forwarded by the bridge in the
   signed channel). A tab opened by `browser_new_tab` belongs to that session (`chrome.storage.local`: kept across
   service worker restarts and extension reloads or updates, cleared when Chrome starts); any page command on another
-  tab (the user's, another agent's) is refused. A tab of the user only through
-  `browser_adopt_tab(tab_id, user_asked=True)`. `tab_id` is mandatory on every page tool. A session whose MCP process
-  is gone (or silent for 1.618 x 60 s; servers beat every 37 s) leaves **orphan** tabs: the same agent can reclaim
-  (`browser_adopt_tab`, also automatically at startup), close or release them; never another agent. MCP 2026-07-28 has
-  no session id: on the shared HTTP service, all conversations of one agent then count as one session and can reach each
-  other's tabs. A stdio server has its own identity per process.
+  tab (the user's, another agent's) is refused. When the user already has the site open, `browser_new_tab` takes over
+  that tab (never the one shown in the Chrome window that has the keyboard focus; `reuse=False` for a new tab) and
+  `browser_close_tab` hands it back. Any other tab of the user only through `browser_adopt_tab(tab_id, user_asked=True)`.
+  `tab_id` is mandatory on every page tool. A session whose MCP process is gone (or silent for 1.618 x 60 s; servers beat
+  every 37 s) leaves **orphan** tabs: the same agent can reclaim (`browser_adopt_tab`, also
+  automatically at startup), close or release them; never another agent. MCP 2026-07-28 has no session id: on the shared
+  HTTP service, all conversations of one agent then count as one session and can reach each other's tabs. A stdio server has its own identity per process.
 - **Tab listing per client**: `browser_list_tabs` and `browser_active_tab` give the full title and URL only of the
   caller's own tabs (opened or adopted). The user's and other agents' tabs show their domain only (`url` = origin,
   `title` null, `redacted: true`): enough to designate one by `id` and domain for `browser_adopt_tab`, never a token
@@ -415,11 +417,14 @@ its model provider under its own privacy policy.
 <details>
 <summary><b>What it reads, stores and how to remove it</b></summary>
 
-- **What it reads**: in the tabs the agent opened (or a tab of yours you explicitly let it adopt): page text and
-  accessibility tree, screenshots, console logs, network requests (headers and secret fields masked), cookies when
-  `browser_get_cookies` is called. Password, code and card values are masked in reads and drawn as dots in
-  screenshots and PDFs (every frame, cross-origin ones included, whose filled fields are cut out of screenshots); console logs are masked like network bodies;
-  `browser_eval` and `Runtime.evaluate` through `browser_cdp_send` do have full access to the page.
+- **What it reads**: in the tabs the agent opened, a tab of yours already open on the site it was asked to open (never the
+  one shown in a Chrome window that has the keyboard focus at that moment) or a tab of yours you explicitly let it
+  adopt: page text and accessibility tree, screenshots, console logs, network requests (headers and
+  secret fields masked), cookies when `browser_get_cookies` is called. Password, code and card values are masked in
+  reads and drawn as dots in screenshots and PDFs (every frame, cross-origin ones included, whose filled fields are cut out of screenshots); console logs are masked like network bodies;
+  `browser_eval` and `Runtime.evaluate` through `browser_cdp_send` do have full access to the page. Outside those tabs,
+  when the agent asks: the domain, position and state of the other open tabs, and Chrome's most recent downloads (file
+  path, state, size, type and time).
 - **Network**: pages are loaded by your own Chrome with your own sessions, as if you browsed them. Exports (Google
   Docs, Sheets, Slides, YouTube transcripts) are fetched from those sites in your session.
 - **Where it goes**: tool results are returned to the AI client you connected (Antigravity, Claude, Codex…), which
@@ -429,7 +434,8 @@ its model provider under its own privacy policy.
   type and a cleaned message, never an address or a value; rotated at 1 MB, three backups), `install.log`,
   `engine.log` (the engine's fatal errors), screenshots (at most 50,
   each kept under 24 hours) and the exports you ask for. The extension keeps tab ownership in Chrome's local
-  storage, cleared when Chrome starts.
+  storage, cleared when Chrome starts, and a few working values without page content (list in the
+  [privacy policy](store/PRIVACY.md)).
 - **Gmail unread counter (off by default)**: a box in the toolbar popup, for the
   [NexusKeypad](https://github.com/pironjulien/NexusKeypad) pad. When ticked, the extension reads
   Gmail's official unread feed once a minute in your own session (like a "Gmail checker" extension) and the bridge

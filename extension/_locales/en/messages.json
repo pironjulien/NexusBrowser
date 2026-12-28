@@ -13,7 +13,7 @@
   "popupTabsMany": { "message": "$COUNT$ tabs", "placeholders": { "count": { "content": "$1", "example": "3" } } },
   "popupGmailCounter": { "message": "Unread Gmail count for the keypad" },
   "popupGmailCounterNote": { "message": "(the number only, kept on this PC)" },
-  "popupStopAll": { "message": "Stop everything for 2 min:" },
+  "popupStopAll": { "message": "Stop everything for 2 min (with NexusWindows):" },
   "popupStopKeys": { "message": "Ctrl+Alt+Shift+Esc" },
 
   "pairTitle": { "message": "Pair NexusBrowser" },

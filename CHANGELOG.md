@@ -51,6 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A tool of the page (WebMCP) that does not answer in time is said to have possibly acted, no longer to be cancelled.
 - The summary to approve for a tool of the page shows the shipping address, the passengers and the like: they were masked as if
   they were a PIN or a password.
+- The toolbar popup says that Ctrl+Alt+Shift+Esc needs NexusWindows.
+- The privacy policy, the store listing and the README say that a tab you already have open on the requested site can be taken
+  over, that the domain of your other tabs and Chrome's latest downloads can be listed, and what the approval does not check.
 
 ### Security
 - `output_path` is refused for NexusBrowser's own files (bridge token, pairing keys, native host, backups): only its `exports` and

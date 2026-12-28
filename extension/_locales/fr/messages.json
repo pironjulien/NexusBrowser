@@ -13,7 +13,7 @@
   "popupTabsMany": { "message": "$COUNT$ onglets", "placeholders": { "count": { "content": "$1", "example": "3" } } },
   "popupGmailCounter": { "message": "Mails non lus de Gmail pour le pad" },
   "popupGmailCounterNote": { "message": "(seul le nombre, en local)" },
-  "popupStopAll": { "message": "Tout arrêter 2 min :" },
+  "popupStopAll": { "message": "Tout arrêter 2 min (avec NexusWindows) :" },
   "popupStopKeys": { "message": "Ctrl+Alt+Maj+Échap" },
 
   "pairTitle": { "message": "Appairer NexusBrowser" },
