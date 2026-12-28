@@ -8,6 +8,7 @@ namespace NexusBrowserCompare;
 internal static class Worker
 {
     static string progressFile = "";
+    public static void LogTo(string folder) => progressFile = Path.Join(folder, "progress.log");
     public const string ChromiumRevision = "chromium-1234";
 
     public static void Log(string line)

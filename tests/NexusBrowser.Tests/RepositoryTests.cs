@@ -204,6 +204,31 @@ public sealed class RepositoryTests
     }
 
     [Fact]
+    public void ListingLinksAndPicturesAreCurrent()
+    {
+        string listing = Text("store", "README.md");
+        // GitHub's anchor of a heading: lower case, punctuation and emoji dropped, spaces as hyphens.
+        var anchors = Regex.Matches(Text("README.md"), @"^#+ (.+?)\r?$", RegexOptions.Multiline)
+            .Select(m => Regex.Replace(m.Groups[1].Value.ToLowerInvariant(), @"[^\p{L}\p{N} _-]", "").Replace(' ', '-')).ToHashSet();
+        var linked = Regex.Matches(listing, @"github\.com/pironjulien/NexusBrowser#([\w-]+)").Select(m => m.Groups[1].Value).ToList();
+        Assert.NotEmpty(linked);
+        Assert.All(linked, anchor => Assert.Contains(anchor, anchors));
+        // The store takes 1280 x 800, 24-bit PNG without transparency.
+        var pictures = Directory.GetFiles(Repo.File("store", "assets"), "screenshot-*.png");
+        Assert.Equal(3, pictures.Length);
+        Assert.All(pictures, file =>
+        {
+            byte[] head = File.ReadAllBytes(file)[..26];
+            Assert.Equal((1280, 800), (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(head.AsSpan(16)), System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(head.AsSpan(20))));
+            Assert.Equal((8, 2), (head[24], head[25]));
+        });
+        // The install picture names the same route as the description, never a script pasted into PowerShell.
+        string layout = Text("store", "shots", "layout.html");
+        Assert.Contains("Get NexusSystem", layout);
+        Assert.DoesNotContain("| iex", layout + listing);
+    }
+
+    [Fact]
     public void CspReachesOnlyTheBridgeAndTheDocumentedGmailFeed()
     {
         string policy = (string)Json("extension", "manifest.json")["content_security_policy"]!["extension_pages"]!;

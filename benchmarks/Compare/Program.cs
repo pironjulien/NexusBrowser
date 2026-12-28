@@ -2,6 +2,7 @@
 //   run [options]      host side: invisible desktop, the worker started there in a job capped at half the processors,
 //                      the person's foreground and cursor sampled every 250 ms for the whole run (host.json).
 //   worker [options]   the bench itself (only ever started by run, on the invisible desktop).
+//   shots [options]    the Chrome Web Store pictures (store/assets), taken on the invisible desktop too: see Shots.cs.
 //   report <dir>       rebuilds summary.md from results.json.
 //   export <dir> <to>  copies a run's results.json (compact, the user profile path replaced), summary.md and host.json
 //                      into the repository's benchmarks/results/<name> (profiles, downloads and logs stay behind).
@@ -21,7 +22,9 @@ internal static class Program
         {
             return args[0] switch
             {
-                "run" => Host(args[1..]),
+                "run" => Host("worker", args[1..]),
+                "shots" => Host("shots-worker", args[1..]),
+                "shots-worker" => await Shots.RunAsync(Options.Parse(args[1..])),
                 "worker" => await Worker.RunAsync(Options.Parse(args[1..])),
                 "report" => Report.Rebuild(args[1]),
                 "export" => Export(args[1], args[2]),
@@ -31,7 +34,7 @@ internal static class Program
         catch (Exception error)
         {
             Console.Error.WriteLine(error);
-            if (args[0] == "worker") try { Worker.Log("worker failed: " + error); } catch (IOException) { }
+            if (args[0] is "worker" or "shots-worker") try { Worker.Log("worker failed: " + error); } catch (IOException) { }
             return 1;
         }
     }
@@ -52,12 +55,12 @@ internal static class Program
         return 0;
     }
 
-    static int Host(string[] args)
+    static int Host(string mode, string[] args)
     {
         var options = Options.Parse(args);
         Directory.CreateDirectory(options.Out);
         string self = Environment.ProcessPath!;
-        string command = $"\"{self}\" worker " + string.Join(' ', args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+        string command = $"\"{self}\" {mode} " + string.Join(' ', args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
         using var desktop = Native.CreateHiddenDesktop("NexusBrowserCompare");
         var worker = Native.StartOnDesktop(command, desktop.Name, AppContext.BaseDirectory);
         var tree = new HashSet<int> { worker.Id };

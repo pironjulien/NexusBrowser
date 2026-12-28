@@ -6,6 +6,8 @@
 # Says plainly when the store already has this version, or when an earlier submission is still in review: -Replace
 # then cancels that review (the store's own "cancel review", API v2 cancelSubmission) and sends this version in its
 # place, so one review covers both; users keep the published version meanwhile.
+# First compares the store page's description and pictures with store/ (check-store-listing.ps1): differences are listed,
+# they never stop the package.
 # Usage: pwsh -NoProfile -File scripts\publish-store.ps1 [-Tag vX.Y.Z] [-Account <gcloud account>] [-Replace]
 #        (default: the latest stable release)
 param([ValidatePattern('^v\d+\.\d+\.\d+$')] [string]$Tag, [string]$Account, [switch]$Replace)
@@ -19,6 +21,7 @@ if (-not $Tag) {
     $Tag = gh release view -R $repository --json tagName -q .tagName
     if ($LASTEXITCODE -or $Tag -notmatch '^v\d+\.\d+\.\d+$') { throw "No stable release found ($Tag)." }
 }
+try { & (Join-Path $PSScriptRoot 'check-store-listing.ps1') } catch { Write-Host "Store page not compared: $_" -ForegroundColor Yellow }
 $work = Join-Path $HOME ".nexus\build\nexus-browser\store-publish\$Tag"
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Force $work | Out-Null

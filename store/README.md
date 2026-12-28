@@ -19,6 +19,17 @@ pwsh -NoProfile -File scripts/store-package.ps1 -OutDir dist
   Keep only one of the two installed in a Chrome profile (both would connect to the same bridge).
 - `store/assets/`: three screenshots 1280x800, the small promo tile 440x280 and the marquee 1400x560 (PNG); the
   128x128 icon is `extension/icons/icon128.png`.
+- The screenshots show the real product (Chrome for Testing, the extension, three agents, made-up pages of
+  `store/shots/`) on an invisible desktop. Take them again when the popup, the tab groups, the approval or the install
+  steps change, look at them, then copy the three `screenshot-*.png` of the output folder here:
+
+  ```powershell
+  dotnet build benchmarks\Compare -c Release
+  & "$HOME\.nexus\build\nexus-browser\Compare\bin\Release\net11.0-windows\NexusBrowserCompare.exe" shots --out "$HOME\.nexus-bench\shots"
+  ```
+
+- The description and the screenshots have no API: a change here is also made in the developer dashboard (Store listing).
+  `scripts/check-store-listing.ps1`, run by every `publish-store.ps1`, lists what the public page does not have yet.
 
 ## Listing
 

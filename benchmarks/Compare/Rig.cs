@@ -166,7 +166,7 @@ internal sealed class NexusRig : Rig
             }
         }
         // 4. The MCP server as an AI app starts it (stdio), on the bench bridge.
-        Mcp = await McpClient.StartAsync(Paths.NexusEngine, ["--mcp", "--agent", "claude", "--token-file", TokenFile], Environment, root: Paths.Root);
+        Mcp = await StartAgentAsync("claude");
         Version = Mcp.ServerVersion;
         Cdp = await Cdp.ConnectAsync(Profile, TimeSpan.FromSeconds(20));
         // The pairing page is the bench's own: replace it with a blank tab (the window must keep one), so that only
@@ -176,6 +176,12 @@ internal sealed class NexusRig : Rig
             if (page?["url"]?.ToString().StartsWith("chrome-extension://") == true)
                 await Cdp.SendAsync("Target.closeTarget", new JsonObject { ["targetId"] = page["targetId"]!.ToString() });
     }
+
+    /// <summary>One more AI app on the same bridge, as its own MCP server: its tabs go to its own group.</summary>
+    public Task<McpClient> StartAgentAsync(string agent) =>
+        McpClient.StartAsync(Paths.NexusEngine, ["--mcp", "--agent", agent, "--token-file", TokenFile], Environment, root: Paths.Root);
+
+    public int ChromeProcessId => chrome!.Id;
 
     async Task ReopenFailedPageAsync(string url)
     {

@@ -1,0 +1,64 @@
+<!doctype html>
+<!-- The three Chrome Web Store pictures (?picture=1, 2 or 3), 1280 x 800, around the captures of the same run: see
+     benchmarks/Compare/Shots.cs. -->
+<html lang="en"><meta charset="utf-8"><title>Store pictures</title>
+<style>
+@font-face{font-family:Brand;font-weight:400;src:url(/fonts/GoogleSansFlex-Regular-latin.woff2)}
+@font-face{font-family:Brand;font-weight:500;src:url(/fonts/GoogleSansFlex-Medium-latin.woff2)}
+@font-face{font-family:Brand;font-weight:700;src:url(/fonts/GoogleSansFlex-Bold-latin.woff2)}
+*{box-sizing:border-box;margin:0}
+body{width:1280px;height:800px;overflow:hidden;position:relative;color:#f4f1ff;font:400 21px/1.45 Brand,"Segoe UI",sans-serif;
+ background:radial-gradient(900px 620px at 78% 62%,#3a2a78 0,transparent 70%),radial-gradient(700px 500px at 8% 0,#16204a 0,transparent 70%),#0a0812}
+section{display:none;position:absolute;inset:0}
+h1{font-size:52px;line-height:1.08;letter-spacing:-.025em;font-weight:700}
+h1 em{font-style:normal;color:#b9a2ff}
+p{color:#c9c2e2}
+.shot{position:absolute;overflow:hidden;border-radius:14px;box-shadow:0 30px 80px #000a,0 0 0 1px #ffffff1f}
+.shot img{display:block}
+#s1 header{position:absolute;left:64px;right:64px;top:44px}
+#s1 h1{margin-bottom:10px}
+#s1 .shot{left:64px;top:186px;width:1152px;height:640px;border-radius:14px 14px 0 0}
+#s1 .shot img{width:1166px;margin:-1px 0 0 -7px}
+#s2 header{position:absolute;left:64px;top:52px;right:64px}
+#s2 h1{margin-bottom:10px}
+#s2 .form{left:64px;top:212px;width:600px;height:524px;background:#fff}
+#s2 .form img{width:1190px;margin:-14px 0 0 -293px}
+#s2 .ask{position:absolute;left:712px;top:212px;width:504px;height:524px;padding:34px 36px;border-radius:14px;background:#17122b;box-shadow:0 0 0 1px #b9a2ff55}
+#s2 .ask h2{font-size:30px;line-height:1.2;font-weight:700;margin-bottom:22px}
+#s2 dl{display:grid;gap:16px}
+#s2 dt{color:#a69cc9;font-size:17px}
+#s2 dd{margin:0;font-size:21px;font-weight:500;overflow-wrap:anywhere}
+#s2 .ask p{position:absolute;left:36px;right:36px;bottom:30px;font-size:18px;padding-top:18px;border-top:1px solid #ffffff1f}
+#s3 header{position:absolute;left:64px;top:64px}
+#s3 h1{margin-bottom:12px}
+#s3 ol{position:absolute;left:64px;top:236px;width:640px;list-style:none;padding:0;display:grid;gap:36px;counter-reset:n}
+#s3 li{counter-increment:n;padding-left:76px;position:relative}
+#s3 li:before{content:counter(n);position:absolute;left:0;top:2px;width:50px;height:50px;border-radius:50%;background:#b9a2ff;color:#140d2b;font-weight:700;font-size:25px;display:grid;place-items:center}
+#s3 li b{display:block;font-size:29px;line-height:1.25;font-weight:700;margin-bottom:5px}
+#s3 .shot{right:64px;top:212px;width:432px;border-radius:20px}
+#s3 .shot img{width:432px}
+</style>
+<section id="s1"><header><h1>Your AI works. <em>You keep browsing.</em></h1><p>Claude, Codex and Antigravity, each in its own background tabs of your own Chrome.</p></header>
+<div class="shot"><img src="/run/window.png"></div></section>
+<section id="s2"><header><h1>It fills the form. <em>You decide what is sent.</em></h1><p>Sending, paying or publishing stops until you say yes to that exact action.</p></header>
+<div class="shot form"><img src="/run/form.png"></div>
+<div class="ask"><h2>Held by NexusBrowser</h2><dl><div><dt>Action</dt><dd id="action"></dd></div><div><dt>To</dt><dd id="to"></dd></div><div><dt>Page</dt><dd id="page"></dd></div><div><dt>Result</dt><dd id="result"></dd></div></dl><p>One yes covers one action. If the recipient or the content changes, it asks again.</p></div></section>
+<section id="s3"><header><h1>Set up in <em>three steps</em></h1><p>Windows 10 or 11 and Chrome. No admin rights.</p></header>
+<ol><li><b>Get NexusSystem</b>Free on the Microsoft Store. It installs NexusBrowser for your AI apps.</li><li><b>Add this extension to Chrome</b>It connects by itself to NexusBrowser on your PC.</li><li><b>Ask your AI</b>“Open example.com in a background tab and give me the page as Markdown.”</li></ol>
+<div class="shot"><img src="/run/popup.png"></div></section>
+<script>
+const picture = new URLSearchParams(location.search).get("picture");
+for (const section of document.querySelectorAll("section")) if (section.id === "s" + picture) section.style.display = "block"; else section.remove();
+if (picture === "2") {
+  // The bridge's real refusal of this run, never a text typed here.
+  const request = new XMLHttpRequest();
+  request.open("GET", "/run/refusal.json", false);
+  request.send();
+  const text = JSON.parse(request.responseText).error;
+  const read = pattern => { const found = text.match(pattern); if (!found) throw new Error("refusal: " + pattern); return found[1]; };
+  action.textContent = "Click “" + read(/target "([^"]+)"/) + "”";
+  to.textContent = read(/ to (\S+@\S+)/);
+  result.textContent = read(/^([^.]+)\./);
+  page.textContent = read(/context "https?:\/\/([^"]+)"/);
+}
+</script></html>
