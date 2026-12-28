@@ -79,8 +79,24 @@ public sealed class ReadShapingTests : IDisposable
         Assert.Equal("[1,", (string)items["data"]!["body"]!);
         Assert.True((bool)items["data"]!["truncated"]!);
         Assert.Equal(3, (int)items["data"]!["matches"]!);
+        // Bytes, as for a whole body.
+        var han = new JsonObject { ["body"] = "{\"x\":\"" + new string('漢', 100) + "\"}" };
+        McpServer.ApplyJsonPath(han, "$.x", 256);
+        Assert.Equal((302, true, "\"" + new string('漢', 85)), ((int)han["size"]!, (bool)han["truncated"]!, (string)han["body"]!));
         var missing = await session.CallAsync("browser_network_response", Args("""{"tab_id":1,"request_id":"1","json_path":"$.nope"}"""));
         Assert.True((bool)missing["isError"]!);
+    }
+
+    [Fact]
+    public async Task AnExcerptNeverEndsInsideAnEmoji()
+    {
+        Assert.Equal("ab", McpServer.Head("ab", 2)); Assert.Equal("a", McpServer.Head("a😀", 2)); Assert.Equal("a😀", McpServer.Head("a😀b", 3)); Assert.Equal("", McpServer.Head("😀", 1));
+        string content = new string('x', 617) + "😀 and the rest";
+        using var session = new EngineSession((_, _) => new JsonObject { ["url"] = "https://example.com", ["title"] = "T", ["format"] = "markdown", ["content"] = content, ["chars"] = content.Length });
+        string file = Path.Join(_folder, "emoji.md");
+        var export = Payload(await session.CallAsync("browser_export", Args($$"""{"tab_id":1,"output_path":{{System.Text.Json.JsonSerializer.Serialize(file)}}}""")));
+        Assert.Equal(new string('x', 617), (string)export["data"]!["excerpt"]!);
+        Assert.Equal(content, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
     }
 
     [Fact]

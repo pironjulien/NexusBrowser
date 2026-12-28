@@ -5,6 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.2] - 2026-12-28
+
+### Fixed
+- `browser_upload` never says that a file can be put again without risk once the page saw it. When Chrome gave the page a file
+  of the wrong size, the answer was `not_done` and `retry_safe: true`, although a site that sends as soon as the file is
+  put may have started: it is now `unknown`, the page is to be checked first, and the file is remembered, so that putting it
+  again is flagged. The input is read again to say whether it was really emptied.
+- `browser_upload` whose field Chrome does not let the extension follow answers `verified: false` with a warning, instead of a
+  success that looked checked.
+- `browser_batch` with `until` and a tab named only by its steps reads the condition before the first pass, as documented: a
+  click on "Next" no longer goes past the page that already shows the result. Steps that begin by loading or taking over
+  that tab run first.
+- `browser_network_response`: `max_bytes` counts bytes (256 let 768 bytes of Chinese through), and `size` is in bytes for a text too.
+- Excerpts and shortened error or handoff texts never end inside an emoji.
+- The launcher no longer keeps every engine it replaced in memory.
+
 ## [2.51.1] - 2026-12-28
 
 ### Fixed
@@ -3223,7 +3239,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...HEAD
+[2.51.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...v2.51.2
 [2.51.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...v2.51.1
 [2.51.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...v2.51.0
 [2.50.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...v2.50.0

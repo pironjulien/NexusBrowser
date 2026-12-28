@@ -944,8 +944,9 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
                     files: pending.files,
                     backendNodeId: params.backendNodeId
                 });
+                const noted = pending.note();
                 const placed = await checkUploadedSizes(source, watchId, pending.files, pending.sizes);
-                pending.resolve({ success: true, files: pending.files, ...placed });
+                pending.resolve({ success: true, files: pending.files, ...uploadReport(placed, noted) });
             } catch (err) {
                 pending.reject(err);
             }
@@ -1538,7 +1539,7 @@ function publicPageError(details) {
     const exception = details?.exception || {};
     const raw = exception.description || (exception.value !== undefined ? `${details?.text || "Uncaught"} ${String(exception.value)}` : details?.text) || "Uncaught error";
     const line = maskLogText(String(raw).split("\n")[0].trim());
-    const error = { message: line.length > PAGE_ERROR_MESSAGE_CHARS ? `${line.slice(0, PAGE_ERROR_MESSAGE_CHARS)}…` : line };
+    const error = { message: line.length > PAGE_ERROR_MESSAGE_CHARS ? `${line.slice(0, PAGE_ERROR_MESSAGE_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…` : line };
     const frame = details?.stackTrace?.callFrames?.[0];
     const url = details?.url || frame?.url;
     const lineNumber = details?.url || !frame ? details?.lineNumber : frame.lineNumber;
@@ -1549,7 +1550,7 @@ function publicPageError(details) {
             const parsed = new URL(file);
             file = parsed.pathname.split("/").filter(Boolean).pop() || parsed.host || file;
         } catch (_) { file = file.split(/[?#]/)[0]; }
-        file = file.slice(-PAGE_ERROR_FILE_CHARS);
+        file = file.slice(-PAGE_ERROR_FILE_CHARS).replace(/^[\uDC00-\uDFFF]/, "");
         error.at = Number.isInteger(lineNumber) ? `${file}:${lineNumber + 1}` : file;
     }
     return error;
@@ -8166,6 +8167,12 @@ function noteUpload(tabId, selector, files, previous) {
         "check that the page does not list it twice." };
 }
 
+// Ce qui est dit d'un dépôt : la vérification des tailles et le même fichier déjà déposé peuvent avertir tous les deux.
+function uploadReport(placed, noted) {
+    const warning = [placed.warning, noted.warning].filter(Boolean).join(" ");
+    return { ...placed, ...noted, ...(warning ? { warning } : {}) };
+}
+
 /**
  * Tailles des fichiers que la page tient vraiment dans l'input, comparées à celles du disque (sizes, données par le
  * moteur). Chrome lit le fichier sur le disque au moment de l'envoi : un chemin qu'il ne voit pas (dossier virtualisé
@@ -8202,10 +8209,16 @@ async function watchUploadInput(target, node, sizes) {
  * Tailles des fichiers que la page a vraiment reçus, comparées à celles du disque (sizes, données par le moteur).
  * Chrome lit le fichier sur le disque au moment de l'envoi : un chemin qu'il ne voit pas (dossier virtualisé d'une
  * appli MSIX, fichier absent) donnait un File de 0 octet sans aucune erreur (Partner Center, 05/11, 208 Mo). Lu dans
- * le monde isolé : la page ne peut pas maquiller input.files. Écart : l'input est vidé et l'appel échoue.
+ * le monde isolé : la page ne peut pas maquiller input.files. Écart : l'input est vidé et l'appel échoue, issue
+ * inconnue : la page a déjà reçu input et change, et un site qui envoie dès le dépôt a pu commencer (28/12/2026 : dit
+ * « rien d'envoyé, à renvoyer », l'appel pouvait faire envoyer le fichier deux fois).
  */
 async function checkUploadedSizes(target, watchId, files, sizes) {
-    if (!watchId) return {};
+    if (!Array.isArray(sizes) || sizes.length === 0) return {};
+    if (!watchId) {
+        return { verified: false, warning: "Files put in the input, size not checked (Chrome did not let the field be followed): " +
+            "check on the page that the file is whole (not 0 bytes) before submitting." };
+    }
     let placed;
     try {
         const res = await chrome.debugger.sendCommand(target, "Runtime.callFunctionOn", {
@@ -8224,21 +8237,30 @@ async function checkUploadedSizes(target, watchId, files, sizes) {
         chrome.debugger.sendCommand(target, "Runtime.releaseObject", { objectId: watchId }).catch(() => {});
         return { sizes: placed.map(f => f.size) };
     }
+    let emptied = false;
     try {
         const input = await chrome.debugger.sendCommand(target, "Runtime.callFunctionOn", {
             objectId: watchId, functionDeclaration: "function () { return this.input; }"
         });
         if (input?.result?.objectId) {
-            await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", { objectId: input.result.objectId, files: [] }).catch(() => {});
+            await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", { objectId: input.result.objectId, files: [] });
+            const left = await chrome.debugger.sendCommand(target, "Runtime.callFunctionOn", {
+                objectId: watchId, functionDeclaration: "function () { return (this.input.files || []).length; }", returnByValue: true
+            });
+            emptied = left?.result?.value === 0;
         }
+    } catch (error) {
+        swallowed("upload input emptied", error);
     } finally {
         chrome.debugger.sendCommand(target, "Runtime.releaseObject", { objectId: watchId }).catch(() => {});
     }
     const detail = wrong >= 0
         ? `${files[wrong]}: ${placed[wrong].size} bytes in the page, ${sizes[wrong]} on the disk`
         : `${count} file(s) in the page, ${sizes.length} expected`;
-    throw new Error(`Upload not done: Chrome could not read the file (${detail}). The input was emptied, nothing was ` +
-        "sent; move the file to a folder Chrome can read (Downloads, a project folder) and resend.");
+    throw new Error(`Upload failed, outcome unknown: Chrome could not read the file (${detail}). ` +
+        (emptied ? "The input was emptied" : "The input could not be emptied") + ", but the page saw the file and may have " +
+        "started sending it: check what the page lists and remove it first. Then move the file to a folder Chrome can read " +
+        "(Downloads, a project folder) and put it again.");
 }
 
 /**
@@ -8280,9 +8302,10 @@ async function uploadFiles(params = {}) {
             const nodeTarget = description.node?.backendNodeId ? { backendNodeId: description.node.backendNodeId } : { nodeId: query.nodeId };
             const watchId = await watchUploadInput(target, nodeTarget, params.sizes);
             await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", { files: params.files, nodeId: query.nodeId });
+            // Noté dès le dépôt, même si la taille est fausse : la page a pu commencer à envoyer.
+            const noted = noteUpload(tabId, selector, params.files, same ? previous : null);
             const placed = await checkUploadedSizes(target, watchId, params.files, params.sizes);
-            return { data: { success: true, method: "direct_dom", files: params.files, selector, ...placed,
-                ...noteUpload(tabId, selector, params.files, same ? previous : null) } };
+            return { data: { success: true, method: "direct_dom", files: params.files, selector, ...uploadReport(placed, noted) } };
         }
         await chrome.debugger.sendCommand(target, "Page.setInterceptFileChooserDialog", { enabled: true });
         fileChooserIntercepted = true;
@@ -8291,7 +8314,8 @@ async function uploadFiles(params = {}) {
             pendingFileChoosers.set(tabId, {
                 files: params.files,
                 sizes: params.sizes,
-                resolve: data => resolve({ data: { ...data, ...noteUpload(tabId, selector, params.files, same ? previous : null) } }),
+                note: () => noteUpload(tabId, selector, params.files, same ? previous : null),
+                resolve: data => resolve({ data }),
                 reject
             });
             clickElement({ tabId, selector }).then(result => {
@@ -8799,7 +8823,8 @@ async function getNetworkResponse(params = {}) {
     } catch (error) {
         throw new Error(`Body unavailable for ${id} (${error.message || error}): redirect, response without body, or resource already released by Chrome.`);
     }
-    const maxBytes = Math.max(256, Math.min(5 * 1024 * 1024, parseInt(params.maxBytes !== undefined ? params.maxBytes : params.max_bytes, 10) || 64 * 1024));
+    const asked = parseInt(params.maxBytes !== undefined ? params.maxBytes : params.max_bytes, 10);
+    const maxBytes = Number.isNaN(asked) ? 64 * 1024 : Math.max(0, Math.min(5 * 1024 * 1024, asked));
     const textual = TEXTUAL_MIME.test(rec.mimeType || "");
     const data = { request_id: rec.key, url: maskUrl(rec.url), status: rec.status, mimeType: rec.mimeType, base64Encoded: !!res?.base64Encoded };
     let body = String(res?.body || "");
@@ -8807,9 +8832,9 @@ async function getNetworkResponse(params = {}) {
         const bytes = Math.floor(body.length * 3 / 4) - (body.endsWith("==") ? 2 : (body.endsWith("=") ? 1 : 0));
         Object.assign(data, { binary: true, size: bytes });
         if (boolParam(params.includeBinary !== undefined ? params.includeBinary : params.include_binary, false)) {
-            const max64 = Math.ceil(maxBytes / 3) * 4;
-            data.body = body.slice(0, max64);
-            data.truncated = body.length > max64;
+            // Coupé par groupes de 3 octets (4 caractères de base64), jamais au-delà de la limite.
+            data.truncated = bytes > maxBytes;
+            data.body = data.truncated ? body.slice(0, Math.floor(maxBytes / 3) * 4) : body;
         } else {
             data.body = null;
             data.note = "Binary body not returned (include_binary=true for base64, truncated).";
@@ -8827,8 +8852,18 @@ async function getNetworkResponse(params = {}) {
     // Secrets masqués AVANT la troncature (une coupe ne laisse jamais passer la fin d'un jeton).
     const masked = maskSecretBody(body, rec.mimeType);
     body = masked.text;
-    Object.assign(data, { binary: false, size: body.length, truncated: body.length > maxBytes, body: body.slice(0, maxBytes), masked: masked.count });
+    const utf8 = new TextEncoder().encode(body);
+    Object.assign(data, { binary: false, size: utf8.length, truncated: utf8.length > maxBytes, body: headOfUtf8(body, utf8, maxBytes), masked: masked.count });
     return { data };
+}
+
+// Début d'un texte dans une limite en octets UTF-8, sans couper un caractère : max_bytes comptait des caractères, et une
+// limite de 256 octets rendait 768 octets de chinois.
+function headOfUtf8(text, utf8, maxBytes) {
+    if (utf8.length <= maxBytes) return text;
+    let end = maxBytes;
+    while (end > 0 && (utf8[end] & 0xC0) === 0x80) end--;
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(utf8.subarray(0, end));
 }
 
 // -----------------------------------------------------------------------------

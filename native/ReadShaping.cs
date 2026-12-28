@@ -57,7 +57,7 @@ public sealed partial class McpServer
             string message = (GetString(error, "message") ?? "").Trim();
             if (message.Length == 0 || lines.Count >= PageErrorsListed) continue;
             string line = GetString(error, "at") is { Length: > 0 } at ? $"{message} ({at})" : message;
-            lines.Add((JsonNode)JsonValue.Create(line.Length > PageErrorChars ? line[..PageErrorChars] + "…" : line));
+            lines.Add((JsonNode)JsonValue.Create(line.Length > PageErrorChars ? Head(line, PageErrorChars) + "…" : line));
         }
         int count = Math.Max(TryGetInt(found, "count") ?? 0, lines.Count);
         return count == 0 ? null : new JsonObject { ["count"] = count, ["errors"] = lines, ["note"] = PageErrorsNote };
@@ -101,7 +101,7 @@ public sealed partial class McpServer
     {
         if (data?["handoff"] is not JsonObject found) return null;
         data.Remove("handoff");
-        static string Bounded(string? text) => (text ?? "").Trim() is { Length: > HandoffChars } t ? t[..HandoffChars] + "…" : (text ?? "").Trim();
+        static string Bounded(string? text) => (text ?? "").Trim() is { Length: > HandoffChars } t ? Head(t, HandoffChars) + "…" : (text ?? "").Trim();
         string type = Bounded(GetString(found, "type"));
         if (type.Length == 0) return null;
         return new JsonObject { ["type"] = type, ["message"] = Bounded(GetString(found, "message")), ["note"] = HandoffNote };
@@ -245,9 +245,12 @@ public sealed partial class McpServer
         string text = selected is null ? "null" : selected.ToJsonString(CompactJson);
         data["json_path"] = jsonPath;
         if (selected is JsonArray matches && Regex.IsMatch(jsonPath, @"\*")) data["matches"] = matches.Count;
-        data["size"] = text.Length;
-        data["truncated"] = text.Length > maxBytes;
-        data["body"] = text.Length > maxBytes ? text[..maxBytes] : text;
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        data["size"] = utf8.Length;
+        data["truncated"] = utf8.Length > maxBytes;
+        int end = Math.Min(maxBytes, utf8.Length);
+        while (end > 0 && end < utf8.Length && (utf8[end] & 0xC0) == 0x80) end--; // never inside a character
+        data["body"] = end == utf8.Length ? text : Encoding.UTF8.GetString(utf8, 0, end);
     }
 
     /// <summary>Absolute path of output_path; a relative one is refused (the engine's folder is not the agent's), a protected one too.</summary>
@@ -268,6 +271,13 @@ public sealed partial class McpServer
         return content.Length;
     }
 
+    /// <summary>The first <paramref name="max"/> characters of a text, never cut inside an emoji: its half would be read as "�".</summary>
+    internal static string Head(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        return text[..(max > 0 && char.IsHighSurrogate(text[max - 1]) ? max - 1 : max)];
+    }
+
     /// <summary>The field's text written to output_path, replaced in the answer by output_path, size_bytes and excerpt.</summary>
     internal static async Task MoveToOutputAsync(JsonObject data, string field, string text, string outputPath, CancellationToken ct, byte[]? bytes = null)
     {
@@ -275,7 +285,7 @@ public sealed partial class McpServer
         data["size_bytes"] = await WriteOutputAsync(destination, bytes ?? Encoding.UTF8.GetBytes(text), ct);
         data.Remove(field);
         data["output_path"] = destination;
-        if (bytes is null) data["excerpt"] = text.Length > OutputExcerptChars ? text[..OutputExcerptChars] : text;
+        if (bytes is null) data["excerpt"] = Head(text, OutputExcerptChars);
     }
 
     /// <summary>
@@ -351,7 +361,7 @@ public sealed partial class McpServer
                         data["output_path"] = destination;
                         data["size_bytes"] = new FileInfo(destination).Length;
                         data.Remove("note");
-                        if (GetString(data, "text") is { } cut) { data.Remove("text"); data["excerpt"] = cut.Length > OutputExcerptChars ? cut[..OutputExcerptChars] : cut; }
+                        if (GetString(data, "text") is { } cut) { data.Remove("text"); data["excerpt"] = Head(cut, OutputExcerptChars); }
                     }
                     else if (GetString(data, "text") is { } text) await MoveToOutputAsync(data, "text", text, outputPath, ct);
                     break;

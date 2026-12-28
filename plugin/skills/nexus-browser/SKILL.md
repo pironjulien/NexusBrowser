@@ -83,7 +83,8 @@ Do not create a question card just to report progress.
   `outcome="unknown"`: read the page before resending.
 - Waits (`timeout_ms`) are at most 50000 ms: the AI apps stop waiting for a tool after 60 s. For longer, call again.
 - `browser_upload` hands Chrome the file's real path and checks its size in the page (0 bytes or a mismatch: the
-  input is emptied, `not_done`); the same file put again in the same field is refused while the page is still
+  input is emptied and the outcome is `unknown`, the page may have started sending: check it before putting the file
+  again; `verified: false`: the size could not be checked, look at it on the page); the same file put again in the same field is refused while the page is still
   sending. Before submitting, check that the page lists each file once.
 - `browser_export(tab_id)`: main content as Markdown; a `note` says when less than half of the visible text was kept. Avoid `browser_content(mode="html")` and the raw
   `browser_axtree` (default `mode="full"`) on heavy pages.

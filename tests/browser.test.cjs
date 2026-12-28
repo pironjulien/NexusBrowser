@@ -909,15 +909,19 @@ test('upload directly sets files on input[type=file] without file chooser dialog
     assert.equal(h.calls.some(c => c.method === 'Page.setInterceptFileChooserDialog'), false);
 });
 
-function uploadHarness(pageSizes) {
+function uploadHarness(pageSizes, { follow = true, emptied = 0, node = { nodeName: 'INPUT', attributes: ['type', 'file'] } } = {}) {
     const set = [];
     const h = harness({}, {
         debuggerSendCommand: async (target, method, params) => {
-            if (method === 'DOM.describeNode') return { node: { nodeName: 'INPUT', attributes: ['type', 'file'] } };
+            if (method === 'DOM.describeNode') return { node };
             if (method === 'DOM.setFileInputFiles') { set.push(params.files); return {}; }
-            if (method === 'DOM.resolveNode') return { object: { objectId: 'input-1' } };
+            if (method === 'DOM.resolveNode') {
+                if (!follow) throw new Error('No node with given id found');
+                return { object: { objectId: 'input-1' } };
+            }
             if (method === 'Runtime.callFunctionOn') {
                 if (params.objectId === 'input-1') return { result: { objectId: 'box-1' } };
+                if (/\.length; }$/.test(params.functionDeclaration)) return { result: { value: emptied } };
                 if (params.returnByValue) return { result: { value: pageSizes.map((size, i) => ({ name: `f${i}`, size })) } };
                 return { result: { objectId: 'input-2' } };
             }
@@ -940,13 +944,47 @@ test('upload of a 208 MB file checks that the page holds the size on the disk', 
     assert.ok(resolve < h.calls.findIndex(c => c.method === 'DOM.setFileInputFiles'));
 });
 
-test('upload that leaves a 0-byte file in the page empties the input and fails as not done', async () => {
+test('upload that leaves a 0-byte file in the page empties the input and leaves the outcome unknown', async () => {
     const { h, set } = uploadHarness([0]);
     const res = await h.run('upload', { tabId: 1, files: ['C:/dist/bundle.msixupload'], sizes: [217990062] });
-    assert.match(res.error, /Upload not done: Chrome could not read the file \(C:\/dist\/bundle\.msixupload: 0 bytes in the page, 217990062 on the disk\)/);
-    assert.match(res.error, /nothing was sent/);
+    assert.match(res.error, /outcome unknown: Chrome could not read the file \(C:\/dist\/bundle\.msixupload: 0 bytes in the page, 217990062 on the disk\)/);
+    // 28/12/2026 : la page a reçu input et change, un site qui envoie aussitôt a déjà le fichier.
+    assert.doesNotMatch(res.error, /nothing was sent/i);
+    assert.match(res.error, /The input was emptied, but the page saw the file/);
     assert.equal(JSON.stringify(set), JSON.stringify([['C:/dist/bundle.msixupload'], []]));
     assert.equal(h.calls.filter(c => c.method === 'DOM.setFileInputFiles').at(-1).params.objectId, 'input-2');
+    // Le dépôt est noté : le même fichier remis dans ce champ est signalé.
+    const again = await h.run('upload', { tabId: 1, files: ['C:/dist/bundle.msixupload'], sizes: [0] });
+    assert.match(again.data.warning, /already put in this field/);
+});
+
+test('upload whose input cannot be emptied says so', async () => {
+    const { h } = uploadHarness([0], { emptied: 1 });
+    assert.match((await h.run('upload', { tabId: 1, files: ['C:/a.zip'], sizes: [5] })).error, /The input could not be emptied, but the page saw the file/);
+});
+
+test('upload whose field cannot be followed is never said to be checked', async () => {
+    const { h, set } = uploadHarness([5], { follow: false });
+    const res = await h.run('upload', { tabId: 1, files: ['C:/a.zip'], sizes: [5] });
+    assert.equal(res.data.success, true);
+    assert.equal(res.data.verified, false);
+    assert.match(res.data.warning, /size not checked/);
+    assert.equal(set.length, 1);
+    // Les deux avertissements sont dits.
+    const again = await h.run('upload', { tabId: 1, files: ['C:/a.zip'], sizes: [5] });
+    assert.match(again.data.warning, /size not checked.*already put in this field/);
+});
+
+test('upload through the file chooser: a wrong size leaves the outcome unknown and is remembered', async () => {
+    const { h } = uploadHarness([0], { node: { nodeName: 'BUTTON', attributes: [] } });
+    const send = async () => {
+        const answer = h.run('upload', { tabId: 1, selector: '#add', files: ['C:/a.zip'], sizes: [5] });
+        for (let i = 0; i < 20 && !h.calls.some(c => c.method === 'Page.setInterceptFileChooserDialog' && c.params.enabled); i++) await new Promise(setImmediate);
+        await new Promise(setImmediate);
+        await h.emit(1, 'Page.fileChooserOpened', { backendNodeId: 9, mode: 'selectSingle' });
+        return answer;
+    };
+    assert.match((await send()).error, /outcome unknown: Chrome could not read the file/);
 });
 
 function slowEvalHarness() {
@@ -3217,11 +3255,27 @@ test('réseau : corps de réponse tronqué, binaire signalé, base64 textuel dé
     assert.equal(png.data.size, 16);
     const pngB64 = await h.run('network_response', {tabId: 1, request_id: 'png', includeBinary: true});
     assert.equal(pngB64.data.body, bodies.png.body);
+    // max_bytes compte des octets : texte coupé entre deux caractères, binaire jamais au-delà.
+    bodies.json = {body: '漢'.repeat(100), base64Encoded: false};
+    const han = (await h.run('network_response', {tabId: 1, request_id: 'json', maxBytes: 256})).data;
+    assert.equal(han.body, '漢'.repeat(85));
+    assert.equal(han.size, 300);
+    assert.equal(han.truncated, true);
+    const none = (await h.run('network_response', {tabId: 1, request_id: 'json', maxBytes: 0})).data;
+    assert.deepEqual([none.body, none.size, none.truncated], ['', 300, true]);
+    bodies.png = {body: Buffer.alloc(300, 7).toString('base64'), base64Encoded: true};
+    const cutPng = (await h.run('network_response', {tabId: 1, request_id: 'png', includeBinary: true, maxBytes: 256})).data;
+    assert.ok(Buffer.from(cutPng.body, 'base64').length <= 256 && Buffer.from(cutPng.body, 'base64').length > 250);
+    assert.equal(cutPng.truncated, true);
+    bodies.png = {body: Buffer.alloc(256, 7).toString('base64'), base64Encoded: true};
+    const wholePng = (await h.run('network_response', {tabId: 1, request_id: 'png', includeBinary: true, maxBytes: 256})).data;
+    assert.equal(wholePng.body, bodies.png.body);
+    assert.equal(wholePng.truncated, false);
     const list = await h.run('network_requests', {tabId: 1, filter: 'b64text'});
     assert.equal(list.data.requests[0].frame, 'out-of-process iframe');
     const text = await h.run('network_response', {tabId: 1, request_id: list.data.requests[0].request_id});
     assert.equal(text.data.body, 'Bonjour éàü');
-    assert.deepEqual(seen, [null, null, null, 'child-9']);
+    assert.deepEqual(seen, [null, null, null, null, null, null, null, 'child-9']);
     assert.match((await h.run('network_response', {tabId: 1, request_id: 'inconnu'})).error, /not in the network log/);
 });
 

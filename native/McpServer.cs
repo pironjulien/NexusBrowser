@@ -2898,7 +2898,18 @@ public sealed partial class McpServer : IDisposable
             return WithOutcome(ErrorJson("until needs a tab: give tab_id to the batch (or to its steps). Nothing was done."), false);
 
         int? defaultTab = TryGetInt(args, "tab_id");
+        // Without a batch tab, the condition is read where it is read after a pass, in the tab of the last step that names one:
+        // before the first pass too. Left unread there, a "Next" went one page past the one already showing the result (28/12/2026).
+        // Not when the steps start by taking or loading that tab, or by answering its dialog: before them it shows nothing of use,
+        // or cannot be read.
         int? lastTab = defaultTab;
+        if (until is not null && defaultTab is null)
+        {
+            var naming = steps.Where(step => TryGetInt(step?["args"] as JsonObject, "tab_id") is not null).ToList();
+            int? stepsTab = TryGetInt(naming[^1]!["args"] as JsonObject, "tab_id");
+            string? opens = naming.First(step => TryGetInt(step!["args"] as JsonObject, "tab_id") == stepsTab)!["tool"]?.ToString();
+            if (opens is not ("browser_adopt_tab" or "browser_navigate" or "browser_reload" or "browser_handle_dialog" or "browser_wait_load")) lastTab = stepsTab;
+        }
         bool keepAll = GetBool(args, "keep_all", false);
         var results = new JsonArray();
         var passes = new JsonArray();
@@ -2965,7 +2976,6 @@ public sealed partial class McpServer : IDisposable
         for (pass = 0; pass < repeat; pass++)
         {
             if (pass > 0 && TimeUp()) return await TimeLimitAsync(0);
-            // Without a batch tab, the condition is first read in the tab of the steps, once they ran.
             if (until is not null && lastTab is not null)
             {
                 bool? holds = await UntilMetAsync();

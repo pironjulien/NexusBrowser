@@ -575,6 +575,31 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task BatchUntilIsReadBeforeTheFirstPassWhenOnlyTheStepsNameTheTab()
+    {
+        // 28/12/2026: the first pass ran unread, and a click on "Next" went past the page that already showed the result.
+        int clicks = 0;
+        var tabs = new List<int>();
+        using var session = new EngineSession((action, args) =>
+        {
+            if (action != "find") { clicks++; return new JsonObject { ["success"] = true, ["position"] = 1 }; }
+            tabs.Add((int)(args["tabId"] ?? args["tab_id"])!);
+            return new JsonObject { ["count"] = 1 };
+        });
+        var answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"repeat":5,"until":{"locator":{"text":"Result"}},"steps":[{"tool":"browser_scroll","args":{"tab_id":4}},{"tool":"browser_scroll","args":{"tab_id":5}}]}""")));;
+        Assert.True((bool)answer["until_met"]!, answer.ToJsonString());
+        Assert.Equal(0, (int)answer["passes_run"]!);
+        Assert.Equal(0, clicks);
+        Assert.Equal([5], tabs);  // the tab it is read in after a pass
+        // Steps that begin by loading the tab: what it showed before them proves nothing.
+        answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"repeat":5,"until":{"locator":{"text":"Result"}},"steps":[{"tool":"browser_reload","args":{"tab_id":5}},{"tool":"browser_scroll","args":{"tab_id":5}}]}""")));
+        Assert.Equal(1, (int)answer["passes_run"]!);
+        Assert.Equal(2, clicks);
+    }
+
+    [Fact]
     public async Task BatchUntilThatCannotBeReadStopsAsUnknown()
     {
         // A find that fails or gives no count was read as "count 0": "absent" held at once, "locator" ran every pass blind.
@@ -583,7 +608,7 @@ public sealed partial class McpParityTests
         using var session = new EngineSession((action, _) => action switch
         {
             "scroll" => new JsonObject { ["success"] = true, ["position"] = ++scrolls * 400 },
-            "find" when findFails => throw new InvalidOperationException("Page not readable: the frame is gone"),
+            "find" when findFails => scrolls == 0 ? new JsonObject { ["count"] = 0 } : throw new InvalidOperationException("Page not readable: the frame is gone"),
             "find" => new JsonObject { ["candidates"] = new JsonArray() },  // no count
             _ => new JsonObject { ["success"] = true },
         });
@@ -595,7 +620,7 @@ public sealed partial class McpParityTests
         Assert.Equal("not_done", (string)answer["outcome"]!);  // read before any step: nothing ran
         Assert.Equal(0, scrolls);
 
-        // Unreadable after steps ran (no batch tab: read in the steps' tab once they ran): unknown, with the find error.
+        // Unreadable after steps ran (no batch tab: read in the steps' tab): unknown, with the find error.
         findFails = true;
         var after = await session.CallAsync("browser_batch", Args(
             """{"repeat":5,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{"tab_id":5}}]}"""));
@@ -606,6 +631,12 @@ public sealed partial class McpParityTests
         Assert.False((bool)answer["retry_safe"]!);
         Assert.Contains("the frame is gone", (string)answer["error"]!);
         Assert.Equal(1, scrolls);  // stopped after the first pass, never more steps blind
+
+        // Unreadable at once, in a tab only the steps name: nothing ran, and it is safe to ask again.
+        answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"repeat":5,"until":{"locator":{"role":"option"}},"steps":[{"tool":"browser_scroll","args":{"tab_id":5}}]}""")));
+        Assert.Equal("not_done", (string)answer["outcome"]!);
+        Assert.Equal(1, scrolls);
 
         // No tab at all: refused before anything runs.
         var tabless = await session.CallAsync("browser_batch", Args(

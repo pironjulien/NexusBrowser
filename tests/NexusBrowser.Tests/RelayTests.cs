@@ -298,6 +298,7 @@ public sealed class RelayTests : IDisposable
         Assert.Contains(Engine("B").Received, line => line.Contains("\"initialize\"", StringComparison.Ordinal));
         Assert.Contains(Initialized, Engine("B").Received);
         Assert.True(Engine("A").Exited.IsCompleted);
+        Until(() => relay.Pumps == 1);  // A is no longer kept, B is read
         _input.Add("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""");
         Assert.Equal("B", (string)_output.Next(Within)["result"]!["engine"]!);
         Assert.Contains($"old=A (pid {Engine("A").Id}) new=B (pid {Engine("B").Id}) outcome=swapped", LogText);

@@ -54,6 +54,8 @@ public sealed class RetryOutcomeTests
 
     [Theory]
     [InlineData("Command 'click' timed out after 15s.")]
+    // A file the page saw before its size was found wrong (extension/background.js, checkUploadedSizes).
+    [InlineData("Upload failed, outcome unknown: Chrome could not read the file (C:/a.zip: 0 bytes in the page, 5 on the disk). The input was emptied, but the page saw the file and may have started sending it: check what the page lists and remove it first.")]
     [InlineData("No response from the NexusBrowser bridge for 'click': the command may have run. It is not resent automatically; check the page state before running it again.")]
     [InlineData("Chrome Extension disconnected while processing request")]
     // A page frozen after the click left (extension/background.js, dispatchMouse).

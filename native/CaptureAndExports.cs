@@ -223,10 +223,7 @@ public sealed partial class McpServer
         {
             string text = downloaded is null ? GetString(data, "text") ?? "" : Encoding.UTF8.GetString(downloaded).TrimStart('\uFEFF');
             int limit = Math.Max(1, maxChars); data["total_chars"] = text.Length;
-            // Never cut inside an emoji: its half would be read as "�".
-            int cut = Math.Min(limit, text.Length);
-            if (cut < text.Length && char.IsHighSurrogate(text[cut - 1])) cut--;
-            data["text"] = text[..cut]; data["truncated"] = text.Length > limit;
+            data["text"] = Head(text, limit); data["truncated"] = text.Length > limit;
             if (text.Length > limit)
             {
                 data["output_path"] = await WriteExportAsync(Encoding.UTF8.GetBytes(text), data, ct);

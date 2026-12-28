@@ -85,6 +85,8 @@ internal sealed class McpRelay : IDisposable
     private readonly TimeSpan _quiet;
     private static readonly TimeSpan LastAnswerWait = TimeSpan.FromSeconds(5);
     private readonly Dictionary<IRelayEngine, Thread> _pumps = []; // under _state
+    /// <summary>The engines whose output is still read: the current one, and a replaced one until its last line.</summary>
+    internal int Pumps { get { lock (_state) return _pumps.Count; } }
     private readonly string? _log;
     private readonly object _toEngine = new();   // held while a line goes to the engine, and while the engine is exchanged
     private readonly object _toClient = new();
@@ -386,6 +388,7 @@ internal sealed class McpRelay : IDisposable
             }
             catch (IOException) { /* the engine or the client ended */ }
             catch (ObjectDisposedException) { /* the engine ended */ }
+            finally { lock (_state) _pumps.Remove(engine); } // nothing left to wait for; each replaced engine stayed referenced
         }) { IsBackground = true, Name = "engine stdout" };
         lock (_state) _pumps[engine] = thread;
         thread.Start();

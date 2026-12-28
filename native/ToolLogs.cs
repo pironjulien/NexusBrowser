@@ -87,7 +87,7 @@ internal static class ToolLogs
         {
             var item = new JsonObject { ["timestamp"] = e.Timestamp, ["source"] = e.Source, ["level"] = e.Level };
             if (e.Line is not null) item["entry"] = e.Line;
-            else item["text"] = e.Text!.Length > EntryChars ? e.Text[..EntryChars] + "…" : e.Text;
+            else item["text"] = e.Text!.Length > EntryChars ? McpServer.Head(e.Text, EntryChars) + "…" : e.Text;
             result.Add((JsonNode)item);
         }
         return result;
