@@ -130,14 +130,19 @@ internal static partial class Shots
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.ListenLocalhost(Port));
         var app = builder.Build();
-        app.MapGet("/{name}", (string name) => Send(Path.Join(shots, Path.GetFileName(name) + ".html"), "text/html; charset=utf-8"));
-        app.MapGet("/run/{name}", (string name) => Send(Path.Join(run, Path.GetFileName(name)), name.EndsWith(".json", StringComparison.Ordinal) ? "application/json" : "image/png"));
-        app.MapGet("/fonts/{name}", (string name) => Send(Path.Join(fonts, Path.GetFileName(name)), "font/woff2"));
-        app.MapGet("/icon.png", () => Send(Path.Join(shots, "..", "..", "extension", "icons", "icon128.png"), "image/png"));
+        // One fixed route per file, so that no path is ever built from a request. The run's files are written while it goes on: read on demand.
+        foreach (string page in new[] { "trip", "workshop", "issues", "guide", "layout" })
+            Serve("/" + page, Path.Join(shots, page + ".html"), "text/html; charset=utf-8");
+        foreach (string picture in new[] { "window.png", "form.png", "popup.png" })
+            Serve("/run/" + picture, Path.Join(run, picture), "image/png");
+        Serve("/run/refusal.json", Path.Join(run, "refusal.json"), "application/json");
+        foreach (string weight in new[] { "Regular", "Medium", "Bold" })
+            Serve($"/fonts/GoogleSansFlex-{weight}-latin.woff2", Path.Join(fonts, $"GoogleSansFlex-{weight}-latin.woff2"), "font/woff2");
         await app.StartAsync();
         return app;
 
-        static IResult Send(string file, string type) => File.Exists(file) ? Results.Bytes(File.ReadAllBytes(file), type) : Results.NotFound();
+        void Serve(string route, string file, string type) =>
+            app.MapGet(route, () => File.Exists(file) ? Results.Bytes(File.ReadAllBytes(file), type) : Results.NotFound());
     }
 
     delegate bool WindowCallback(IntPtr window, IntPtr context);
