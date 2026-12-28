@@ -187,7 +187,9 @@
         send(payload) {
             if (!this.ready) return false;
             const seq = ++this.sent;
-            let body = JSON.stringify(payload);
+            // An emoji cut in half (text of a page, or cut here) is valid JSON that .NET cannot write again: the bridge then
+            // answered a failure for a command that had run.
+            let body = JSON.stringify(payload, (_, value) => (typeof value === "string" ? value.toWellFormed() : value));
             // Le pont refuse une trame de plus de 16 Mio en fermant la liaison : toutes les commandes en cours, celles
             // des autres agents comprises, échouaient alors en « disconnected ». La réponse trop grosse est remplacée
             // par une erreur claire pour sa seule commande.

@@ -17,6 +17,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   disconnects at the wrong moment no longer stops the closing of the other tabs.
 - An extension update no longer cuts the answer of a click that has just been done.
 - A tab closed while it loads is no longer logged as an anomaly.
+- A user's tab taken over by `browser_new_tab` stays where the user put it when it is handed back. A tab is put back in its
+  place only when the agent had moved it, and only if it is still in the agent's group.
+- `browser_reload` says `load_failed` when the page ends on Chrome's own error page, like `browser_navigate`.
+- Page snapshots no longer lose a short text, such as an amount or a count, that is also part of the name of the dialog or
+  region around it. They no longer keep in memory the elements that the page has removed.
+- A key or a shortcut that a busy page does not answer in time is always released, modifiers included.
+- A long text with an emoji at character 500 is no longer reported as a failure once typed.
+- Text with Windows line endings presses Enter once per line, and is read back as verified in a multi-line field.
+- `browser_upload` no longer refuses the same file because of a request that sends nothing (event stream, long poll) or that
+  was already open before the file was put.
+- `browser_network_response` keeps numbers exactly as the server wrote them: 64-bit identifiers were rounded. Tokens of a known
+  format are masked whatever the name of their field, and so are the secrets of a JSON text held inside a string.
+- `browser_wait_load`, and `browser_new_tab(snapshot=True)` with it, stop at their time limit on a page that does not answer.
 
 ## [2.51.2] - 2026-12-28
 

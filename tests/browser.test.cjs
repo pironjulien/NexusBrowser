@@ -10352,3 +10352,188 @@ test('groupe de l\'agent créé dans la fenêtre de l\'onglet ; onglet passé da
     place.windowId = 30;  // déplacé par l'utilisateur
     assert.equal((await h.run('release_tab', {tabId: 5})).data.restored, false);
 });
+
+test('onglet repris ou adopté : remis à sa place seulement s\'il est encore dans le groupe où l\'agent l\'a mis', async () => {
+    const moves = [];
+    const place = {id: 5, url: 'https://example.org/', title: 'X', windowId: 10, index: 8, groupId: -1};
+    const make = () => harness({}, {autoOwn: false, tabs: {
+        query: async () => [{...place}],
+        get: async () => ({...place}),
+        group: async ({groupId}) => { moves.push('group'); place.groupId = groupId ?? 101; return place.groupId; },
+        ungroup: async () => { moves.push('ungroup'); place.groupId = -1; },
+        move: async (id, {index}) => { moves.push(`move ${index}`); place.index = index; }
+    }});
+    // Repris sans être déplacé, puis rangé par l'utilisateur dans un groupe à lui, des onglets fermés à sa gauche.
+    let h = make();
+    assert.equal((await h.run('create_tab', {url: 'https://example.org/'})).data.reused_user_tab, true);
+    Object.assign(place, {index: 4, groupId: 55});
+    const back = (await h.run('close_tab', {tabId: 5})).data;
+    assert.equal(back.handed_back, true);
+    assert.equal(back.restored, undefined);
+    assert.deepEqual(moves, []);
+    // Repris puis groupé par l'agent : remis à sa place.
+    Object.assign(place, {index: 8, groupId: -1});
+    h = make();
+    await h.run('create_tab', {url: 'https://example.org/'});
+    await h.run('group_tabs', {tabIds: [5], title: 'Claude'});
+    assert.equal((await h.run('release_tab', {tabId: 5})).data.restored, true);
+    assert.deepEqual(moves.splice(0), ['group', 'ungroup', 'move 8']);
+    // Adopté, puis sorti du groupe de l'agent par l'utilisateur : laissé où il l'a mis.
+    h = make();
+    await h.run('adopt_tab', {tabId: 5, userAsked: true, group: 'Claude'});
+    place.groupId = 55;
+    assert.equal((await h.run('release_tab', {tabId: 5})).data.restored, false);
+    assert.deepEqual(moves, ['group']);
+});
+
+test('reload : la page d\'erreur de Chrome est dite, une page rechargée non', async () => {
+    let down = true;
+    let gets = 0;
+    const h = harness({}, {
+        tabs: {get: async (id) => ({id, windowId: 10, status: ++gets % 3 ? 'loading' : 'complete', url: 'https://down.invalid/'})},
+        debuggerSendCommand: async (target, method) => method === 'Page.getFrameTree' ? {frameTree: {frame: {loaderId: 'L', ...(down ? {unreachableUrl: 'https://down.invalid/'} : {})}}} : undefined});
+    const failed = (await h.run('reload', {tabId: 1})).data;
+    assert.equal(failed.load_failed, true);
+    assert.match(failed.note, /^Chrome shows its own error page/);
+    down = false;
+    assert.deepEqual(plain((await h.run('reload', {tabId: 1})).data), {success: true});
+});
+
+test('axtree snapshot : un texte court contenu dans le nom d\'une boîte ou d\'une région reste lu ; celui d\'un bouton ou d\'une cellule n\'est pas répété', async () => {
+    const text = (id, name) => ({nodeId: id, role: {value: 'StaticText'}, name: {value: name}});
+    const par = (id, name) => [{nodeId: id, role: {value: 'paragraph'}, childIds: [`${id}t`]}, text(`${id}t`, name)];
+    const {snapshot} = axPage(() => pageAx(['d', 'g', 'b', 'c'],
+        {nodeId: 'd', role: {value: 'dialog'}, name: {value: 'Transfer 100 EUR to Bob'}, childIds: ['p0', 'p1', 'p2']},
+        par('p0', 'Transfer 100 EUR to Bob'), par('p1', 'Fee'), par('p2', '10'),
+        {nodeId: 'g', role: {value: 'region'}, name: {value: 'Orders 2026'}, childIds: ['l']},
+        {nodeId: 'l', role: {value: 'list'}, childIds: ['i1', 'i2']},
+        {nodeId: 'i1', role: {value: 'listitem'}, childIds: ['i1t']}, text('i1t', 'Pending'),
+        {nodeId: 'i2', role: {value: 'listitem'}, childIds: ['i2t']}, text('i2t', '2'),
+        {nodeId: 'b', role: {value: 'button'}, name: {value: 'Pay 10 EUR'}, backendDOMNodeId: 5, childIds: ['b1', 'b2']}, text('b1', 'Pay'), text('b2', '10 EUR'),
+        {nodeId: 'c', role: {value: 'cell'}, name: {value: 'Total 12'}, childIds: ['c1']}, text('c1', '12')));
+    assert.equal((await snapshot()).data.snapshot, [
+        '- document',
+        '  - dialog "Transfer 100 EUR to Bob"',
+        '    - paragraph: "Fee"',
+        '    - paragraph: "10"',
+        '  - region "Orders 2026"',
+        '    - list',
+        '      - listitem: "Pending"',
+        '      - listitem: "2"',
+        '  - button "Pay 10 EUR" [#1]',
+        '  - cell "Total 12"'
+    ].join('\n'));
+});
+
+test('axtree snapshot : les poignées des contrôles et de la zone lue sont libérées', async () => {
+    const {h, snapshot} = axPage(() => pageAx(['b'], {nodeId: 'b', role: {value: 'button'}, name: {value: 'Send'}, backendDOMNodeId: 5}));
+    await snapshot();
+    assert.equal((await snapshot({selector: '#1'})).error, undefined);
+    const groupOf = (c) => c.params.objectGroup;
+    const taken = h.calls.filter(c => c.method === 'DOM.resolveNode' || (c.method === 'Runtime.evaluate' && /__nexus_som_elements\.get\(/.test(c.params.expression))).map(groupOf);
+    assert.equal(taken.length, 3);
+    assert.equal(new Set(taken).size, 3);
+    const released = h.calls.filter(c => c.method === 'Runtime.releaseObjectGroup').map(groupOf);
+    for (const group of taken) assert.ok(group && released.includes(group), String(group));
+});
+
+test('touche sans réponse dans le délai : touche et modificateurs relâchés quand même', async () => {
+    const pressing = async (action, params, mute) => {
+        const h = harness({}, {virtualTime: true, debuggerSendCommand: async (target, method, p) =>
+            (method === 'Input.dispatchKeyEvent' && p.type !== 'keyUp' && p.key === mute ? new Promise(() => {}) : undefined)});
+        const res = await h.run(action, {tabId: 1, ...params});
+        assert.match(res.error, /no response after/);
+        return h.keyboard().filter(k => k.type === 'keyUp').map(k => k.key);
+    };
+    assert.deepEqual(await pressing('press_key', {key: 'Control+Shift+K'}, 'Shift'), ['Shift', 'Control']);
+    assert.deepEqual(await pressing('press_key', {key: 'Control+Shift+K'}, 'K'), ['K', 'Shift', 'Control']);
+    assert.deepEqual(await pressing('type_keys', {text: 'ab'}, 'a'), ['a']);
+});
+
+test('valeur relue coupée au milieu d\'un emoji : coupe propre, et le pont n\'envoie jamais un demi-emoji', async () => {
+    const {h} = richHarness(formPage);
+    const value = 'a'.repeat(499) + '😀 fin';
+    const res = await h.run('fill', {tabId: 1, locator: {label: 'Adresse e-mail'}, value});
+    assert.equal(res.data.verified, true);
+    assert.equal(res.data.value, 'a'.repeat(499) + '…');
+    const bridge = bridgeHarness();
+    try {
+        await authenticated(bridge);
+        bridge.h.evalInContext(`bridgeLink.send({requestId: 'half', success: true, data: {value: 'x\\ud83d', list: ['\\ude00', '😀']}})`);
+        await until(() => bridge.server.replies().some(r => r.requestId === 'half'), 'réponse');
+        assert.deepEqual(bridge.server.replies().find(r => r.requestId === 'half').data, {value: 'x\ufffd', list: ['\ufffd', '😀']});
+    } finally { bridge.stop(); }
+});
+
+test('fins de ligne Windows : une seule Entrée par ligne, texte posé et relu avec \\n', async () => {
+    const {h, dom} = richHarness(formPage);
+    await h.run('type_keys', {tabId: 1, text: 'a\r\nb\rc'});
+    assert.equal(h.keyboard().filter(k => k.type === 'keyDown' && k.key === 'Enter').length, 2);
+    const filled = await h.run('fill', {tabId: 1, locator: {label: 'Adresse e-mail'}, value: 'un\r\ndeux'});
+    assert.equal(filled.data.verified, true);
+    assert.equal(dom.byId('email').value, 'un\ndeux');
+    assert.equal((await h.run('field_state', {tabId: 1, locator: {label: 'Adresse e-mail'}, expect: {value: 'un\r\ndeux'}})).data.verified, true);
+});
+
+test('upload : un flux permanent ou un envoi commencé avant le dépôt ne fait pas refuser le même fichier', async () => {
+    const {h, set} = uploadHarness([5]);
+    const params = {tabId: 1, files: ['C:/dist/a.zip'], sizes: [5], selector: '#f'};
+    const request = (requestId, method, type) => h.emit(1, 'Network.requestWillBeSent', {requestId, type, request: {url: 'https://x.invalid/' + requestId, method}});
+    await request('older', 'POST', 'Fetch');
+    await new Promise(r => setTimeout(r, 5));
+    await h.run('upload', params);
+    await request('stream', 'GET', 'EventSource');
+    const again = await h.run('upload', params);
+    assert.equal(again.data?.success, true, JSON.stringify(again));
+    assert.equal(set.length, 2);
+    await request('sending', 'POST', 'Fetch');
+    assert.match((await h.run('upload', params)).error, /still sending \(1 request\(s\) in flight\)/);
+});
+
+test('upload : un envoi parti avant la réponse de Chrome au dépôt compte', async () => {
+    let h = null;
+    h = harness({}, {debuggerSendCommand: async (target, method) => {
+        if (method === 'DOM.describeNode') return {node: {nodeName: 'INPUT', attributes: ['type', 'file']}};
+        if (method !== 'DOM.setFileInputFiles') return undefined;
+        await h.emit(1, 'Network.requestWillBeSent', {requestId: 'put', request: {url: 'https://x.invalid/put', method: 'PUT'}});
+        await new Promise(r => setTimeout(r, 5));
+        return {};
+    }});
+    const params = {tabId: 1, files: ['C:/dist/a.zip'], selector: '#f'};
+    assert.equal((await h.run('upload', params)).data.success, true);
+    assert.match((await h.run('upload', params)).error, /still sending/);
+});
+
+test('network_response : nombres rendus tels quels, jetons connus masqués sous une clé neutre et dans un JSON en chaîne', async () => {
+    const token = 'ghp_' + 'A1b2'.repeat(9);
+    const bodies = {
+        exact: '{"id":1234567890123456789,"price":1.10,"n":3,"far":1e400}',
+        masked: '{"id":1234567890123456789,"password":"hunter2","total_tokens":12345678901234567890}',
+        neutral: JSON.stringify({items: [{value: token}, token], wrapped: JSON.stringify({access_token: 'abc', id: 1})}),
+        plain: JSON.stringify({lang: 'sk-SK', plan: 'Basic subscription', slug: 'sk-learn-clustering-methods', text: '[1] note', inner: '{ "a": 1.10 }'})
+    };
+    const h = harness({}, {debuggerSendCommand: (target, method, params) => method === 'Network.getResponseBody' ? {body: bodies[params.requestId], base64Encoded: false} : undefined});
+    await h.run('eval', {tabId: 1, code: '1'});
+    const read = async (id) => {
+        await h.emit(1, 'Network.requestWillBeSent', {requestId: id, timestamp: 1, request: {url: `https://x.invalid/${id}`, method: 'GET', headers: {}}});
+        await h.emit(1, 'Network.responseReceived', {requestId: id, response: {status: 200, mimeType: 'application/json', headers: {}}});
+        await h.emit(1, 'Network.loadingFinished', {requestId: id, timestamp: 2, encodedDataLength: 10});
+        const {body, masked} = (await h.run('network_response', {tabId: 1, request_id: id})).data;
+        return {body, masked};
+    };
+    assert.deepEqual(await read('exact'), {body: bodies.exact, masked: 0});
+    assert.deepEqual(await read('masked'), {body: '{"id":1234567890123456789,"password":"[masked, 7 chars]","total_tokens":12345678901234567890}', masked: 1});
+    assert.deepEqual(await read('neutral'), {masked: 3, body: JSON.stringify({items: [{value: '[masked, 40 chars]'}, '[masked, 40 chars]'],
+        wrapped: JSON.stringify({access_token: '[masked, 3 chars]', id: 1})})});
+    assert.deepEqual(await read('plain'), {body: bodies.plain, masked: 0});
+});
+
+test('wait_load : une page muette est dite à l\'échéance demandée', async () => {
+    const h = harness({}, {virtualTime: true,
+        tabs: {get: async (id) => ({id, url: 'https://x.invalid/', status: 'complete', windowId: 10})},
+        debuggerSendCommand: async (target, method, params) => (method === 'Runtime.evaluate' && params.expression === 'document.readyState' ? new Promise(() => {}) : undefined)});
+    const res = await h.run('wait_load', {tabId: 1, timeoutMs: 5000});
+    assert.equal(res.data.readyState, 'timeout');
+    assert.ok(res.data.waitedMs >= 5000 && res.data.waitedMs < 5200, String(res.data.waitedMs));
+    assert.match(res.data.note, /does not answer/);
+});

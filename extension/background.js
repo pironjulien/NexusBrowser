@@ -865,7 +865,7 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         // Un même requestId revient à chaque redirection : la table ne le compte qu'une fois.
         const at = Date.now();
         inFlightRequests(source.tabId).set(networkKey(source, params?.requestId ?? `anon-${at}-${Math.random()}`),
-            { type: params?.type || null, url: params?.request?.url || "", at, activity: at });
+            { type: params?.type || null, method: params?.request?.method || "", url: params?.request?.url || "", at, activity: at });
         recordNetworkRequest(source, params);
     } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
         inFlightRequests(source.tabId).delete(networkKey(source, params?.requestId));
@@ -1378,7 +1378,7 @@ async function unsavedChanges(tabId) {
         const value = (await withTimeout(call, UNSAVED_PROBE_MS, "unsaved changes not read"))?.result?.value;
         if (typeof value !== "string") return null;
         const text = maskLogText(value.trim());
-        return text.length > UNSAVED_MESSAGE_CHARS ? `${text.slice(0, UNSAVED_MESSAGE_CHARS)}…` : text;
+        return text.length > UNSAVED_MESSAGE_CHARS ? `${headOf(text, UNSAVED_MESSAGE_CHARS)}…` : text;
     } catch (error) {
         swallowed("unsaved changes probe", error);
         return null;
@@ -1634,7 +1634,7 @@ function publicDialog(dialog) {
 }
 
 function describeDialog(dialog) {
-    return `JavaScript ${dialog.type} dialog open in tab ${dialog.tabId}: "${String(dialog.message).slice(0, 300)}"`;
+    return `JavaScript ${dialog.type} dialog open in tab ${dialog.tabId}: "${headOf(String(dialog.message), 300)}"`;
 }
 
 /**
@@ -3354,6 +3354,12 @@ function pollMs(startedAt, max = 100) {
     return Math.min(max, Math.max(20, (Date.now() - startedAt) / 4));
 }
 
+/** First max characters of a text, never ending on half an emoji. */
+function headOf(text, max) {
+    const head = text.slice(0, max);
+    return /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
+}
+
 async function withTimeout(promise, ms, message) {
     let timer;
     const guard = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error(message), { timedOut: true })), ms); });
@@ -4282,7 +4288,7 @@ async function findAcrossRoots(target, locator, options = {}) {
 
 function describeCandidate(c, index) {
     const id = c.id ? `#${c.id}` : "";
-    return `[${index}] ${c.role || c.tag} "${String(c.name || c.text || "").slice(0, 60)}" <${c.tag}${id}> frame ${c.frame || "top"}`;
+    return `[${index}] ${c.role || c.tag} "${headOf(String(c.name || c.text || ""), 60)}" <${c.tag}${id}> frame ${c.frame || "top"}`;
 }
 
 // Text criteria that exact:true makes exact (locator_kit): a candidate's own name can replace the locator's only
@@ -5169,6 +5175,11 @@ async function groupTabs(params = {}) {
         groupId = await chrome.tabs.group({ tabIds: /** @type {[number, ...number[]]} */ (tabIds), ...(windowId ? { createProperties: { windowId } } : {}) });
     }
 
+    // Onglet de l'utilisateur que l'agent vient de déplacer : seul celui-là est remis à sa place quand il est rendu.
+    const moved = tabIds.map(id => tabOwners.get(id)).filter(owner => owner?.adopted && owner.restore);
+    for (const owner of moved) owner.restore.agentGroupId = groupId;
+    if (moved.length) await saveExtensionState();
+
     // Titre, couleur et repli ne sont annoncés que s'ils ont vraiment été appliqués (relus dans la réponse de Chrome).
     let updateError = chrome.tabGroups.update ? null : "chrome.tabGroups.update unavailable";
     let updatedGroup = null;
@@ -5438,10 +5449,14 @@ async function adoptTab(params = {}, client = null) {
     return { data: { tabId, adopted: true, owner: client.agent, title: tab?.title || "", url: maskUrl(tab?.url || ""), groupId } };
 }
 
-/** Onglet adopté rendu à Julien : de retour dans son groupe d'origine (ou hors groupe) et à sa position, si possible. */
+/**
+ * Onglet adopté rendu à Julien : de retour dans son groupe d'origine (ou hors groupe) et à sa position, si possible. Sorti
+ * entre-temps du groupe où l'agent l'avait mis, il a été rangé par Julien : laissé là.
+ */
 async function restoreAdoptedPlace(tabId, restore) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; }
+    if (tab.groupId !== restore.agentGroupId) return false;
     // Passé dans une autre fenêtre, peut-être par l'utilisateur : laissé là, et pas dit remis à sa place.
     let back = tab.windowId === restore.windowId;
     if (restore.groupId >= 0) {
@@ -5489,13 +5504,15 @@ async function releaseTab(params = {}) {
     const owner = tabOwners.get(tabId);
     networkRecording.delete(tabId);
     await detachDebugger(tabId);
+    // Jamais déplacé par l'agent (repris par browser_new_tab, ou adopté sans groupe) : rien à remettre, rien à en dire.
+    const moved = owner?.adopted && Number.isInteger(owner.restore?.agentGroupId);
     let restored = false;
-    if (owner?.adopted && owner.restore) {
+    if (moved) {
         try { restored = await restoreAdoptedPlace(tabId, owner.restore); }
         catch (error) { console.log("[NexusBrowser] Released tab not put back:", error?.message || error); }
     }
     await forgetTabOwner(tabId);
-    return { data: { tabId, released: true, ...(owner?.adopted ? { restored } : {}) } };
+    return { data: { tabId, released: true, ...(moved ? { restored } : {}) } };
 }
 
 async function closeTab(params = {}) {
@@ -5697,14 +5714,15 @@ async function stopNetworkRecording(params = {}) {
 async function reloadTab(params) {
     const tabId = await resolveTargetTab(params);
     resetNetworkTracking(tabId);
-    await tryDebugger(tabId, "debugger before a reload");
+    const target = await tryDebugger(tabId, "debugger before a reload");
     awaitLoad(tabId);
     await chrome.tabs.reload(tabId, { bypassCache: params.bypassCache || false });
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (error) { swallowed("tab to reload", error); }
-    const settled = await settleNavigation(tabId, tab);
+    const settled = await settleNavigation(tabId, tab, { loader: target ? () => mainDocumentLoader(target) : null });
     if (settled.error || settled.data?.dialogOpened) return settled;
-    return { data: { success: true, ...(settled.data?.note ? { note: settled.data.note } : {}) } };
+    const { load_failed, note } = settled.data || {};
+    return { data: { success: true, ...(load_failed ? { load_failed } : {}), ...(note ? { note } : {}) } };
 }
 
 /**
@@ -5908,6 +5926,8 @@ const SNAPSHOT_FRAME_ROLES = new Set(["Iframe", "IframePresentational"]);
 const SNAPSHOT_OPAQUE_ROLES = new Set(["InputTime", "date", "Date", "DateTime"]);
 const SNAPSHOT_STATES = ["checked", "pressed", "selected", "expanded", "disabled", "required", "invalid", "readonly"];
 const SNAPSHOT_CELL_ROLES = new Set(["cell", "gridcell", "columnheader", "rowheader"]);
+// Roles named by their own content: a text inside that is part of the name says nothing more.
+const SNAPSHOT_CONTENT_NAMED_ROLES = new Set([...SNAPSHOT_REF_ROLES, ...SNAPSHOT_CELL_ROLES, "heading", "row"]);
 const SNAPSHOT_TEXT_MAX = 100;
 const SNAPSHOT_MAX_LINES = 400;
 // A closed drop-down list (<select>) longer than SNAPSHOT_LIST_MAX options: its first ones, the selected one and the count of
@@ -5924,7 +5944,7 @@ function isEmptyCell(node) {
 
 function snapshotText(value) {
     const text = String(value ?? "").replace(/\s+/g, " ").trim();
-    return text.length > SNAPSHOT_TEXT_MAX ? text.slice(0, SNAPSHOT_TEXT_MAX - 1) + "…" : text;
+    return text.length > SNAPSHOT_TEXT_MAX ? headOf(text, SNAPSHOT_TEXT_MAX - 1) + "…" : text;
 }
 
 function snapshotQuote(text) {
@@ -5942,22 +5962,24 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
     let frames = 0;
     const root = scopeNode ? raw.find(n => n.backendDOMNodeId === scopeNode)
         : (raw.find(n => n.role?.value === "RootWebArea") || raw[0]);
-    const build = (id, depth, parentName) => {
+    // said: what the nearest named ancestor already says; part: a piece of it is said too, not only the whole.
+    const build = (id, depth, said) => {
         const n = byId.get(id);
         if (!n || depth > 256) return [];
         const role = n.role?.value || "";
         const hide = masked.has(n.nodeId);
-        const childrenOf = (name) => (n.childIds || []).flatMap(child => build(child, depth + 1, name));
-        if (n.ignored || SNAPSHOT_FLAT_ROLES.has(role)) return childrenOf(parentName);
+        const childrenOf = (now) => (n.childIds || []).flatMap(child => build(child, depth + 1, now));
+        if (n.ignored || SNAPSHOT_FLAT_ROLES.has(role)) return childrenOf(said);
         if (SNAPSHOT_FRAME_ROLES.has(role)) {
-            const inside = childrenOf("");
+            const inside = childrenOf(null);
             if (!inside.length) frames++;
             return [{ role: "iframe", name: snapshotText(n.name?.value), states: inside.length ? [] : ["content not included"], value: "", children: inside }];
         }
         if (role === "StaticText") {
             const text = hide ? LK.MASKED_VALUE : snapshotText(n.name?.value);
-            // Texte déjà dit par le nom du parent (lien, bouton, titre) : pas répété.
-            if (!text || (parentName && parentName.includes(text))) return [];
+            // Texte déjà dit par le nom du parent (lien, bouton, titre) : pas répété. Le nom d'une boîte ou d'une région ne vient
+            // pas de son contenu : seul le même texte entier est omis (« 10 » disparaissait sous « Transfer 100 EUR »).
+            if (!text || (said && (said.part ? said.text.includes(text) : said.text === text))) return [];
             return [{ role: "text", name: text, children: [] }];
         }
         const name = role === "RootWebArea" ? "" : snapshotText(hide && role !== "textbox" ? LK.MASKED_VALUE : n.name?.value);
@@ -5980,7 +6002,7 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
         // Texte des enfants déjà dit par le nom ou la valeur (texte d'un champ = sa valeur) : pas répété.
         // Parties internes d'un champ date ou heure (heures, minutes, bouton du sélecteur) : le champ suffit.
         node.children = SNAPSHOT_OPAQUE_ROLES.has(role) ? []
-            : childrenOf([name, value].filter(Boolean).join(" ") || parentName);
+            : childrenOf(name || value ? { text: [name, value].filter(Boolean).join(" "), part: Boolean(value) || SNAPSHOT_CONTENT_NAMED_ROLES.has(role) } : said);
         if (role === "combobox" && n !== root && !states.includes("expanded")) {
             const popup = node.children.find(child => child.role === "MenuListPopup");
             const options = popup ? shortenList(popup, node) : null;
@@ -5993,7 +6015,7 @@ function snapshotTree(raw, byId, masked, scopeNode = null) {
             !SNAPSHOT_CELL_ROLES.has(role)) return [];
         return [node];
     };
-    const tree = root ? build(root.nodeId, 0, "") : [];
+    const tree = root ? build(root.nodeId, 0, null) : [];
     return { tree, candidates: candidates.filter(node => !node.leftOut), frames, lists };
 }
 
@@ -6077,6 +6099,24 @@ function renderSnapshot(tree, maxLines) {
  * __nexus_som_elements (la table de browser_interactive_map), donc visé par tous les gestes par mark.
  */
 async function registerSnapshotRefs(target, candidates, numbering) {
+    return await withSnapshotObjects(target, (objectGroup) => registerNodes(target, candidates, numbering, objectGroup));
+}
+
+let snapshotObjects = 0;
+/**
+ * Runs work with an object group of its own (two snapshots may overlap), released afterwards: a handle keeps its node in
+ * memory after the page removed it, as long as the debugger stays attached.
+ */
+async function withSnapshotObjects(target, work) {
+    const objectGroup = `nexus-snapshot-${++snapshotObjects}`;
+    try {
+        return await work(objectGroup);
+    } finally {
+        chrome.debugger.sendCommand(target, "Runtime.releaseObjectGroup", { objectGroup }).catch(() => {});
+    }
+}
+
+async function registerNodes(target, candidates, numbering, objectGroup) {
     const root = rootOf(target);
     for (let attempt = 0; ; attempt++) {
         try {
@@ -6085,7 +6125,7 @@ async function registerSnapshotRefs(target, candidates, numbering) {
             for (const node of candidates) {
                 try {
                     const res = await chrome.debugger.sendCommand(target, "DOM.resolveNode", {
-                        backendNodeId: node.backendNodeId, executionContextId: contextId
+                        backendNodeId: node.backendNodeId, executionContextId: contextId, objectGroup
                     });
                     if (res?.object?.objectId) handles.push({ node, objectId: res.object.objectId });
                 } catch (error) { swallowed("snapshot node resolution", error); }
@@ -6153,12 +6193,14 @@ const SNAPSHOT_MAX_REFS = 5000;
 async function snapshotScopeNode(target, selector) {
     if (/^#[0-9]+$/.test(selector)) {
         const expression = `window.__nexus_som_elements instanceof Map ? window.__nexus_som_elements.get(${Number(selector.slice(1))}) : undefined`;
-        const read = async (refresh) => await chrome.debugger.sendCommand(target, "Runtime.evaluate",
-            { expression, contextId: await rootContextId(rootOf(target), refresh) });
-        const { result } = await read(false).catch(error => { if (isContextLost(error)) return read(true); throw error; });
-        if (!result?.objectId) throw new Error(`No element of the main frame has the mark ${selector} any more: take a new snapshot of the page`);
-        const { node } = await chrome.debugger.sendCommand(target, "DOM.describeNode", { objectId: result.objectId });
-        return node.backendNodeId;
+        return await withSnapshotObjects(target, async (objectGroup) => {
+            const read = async (refresh) => await chrome.debugger.sendCommand(target, "Runtime.evaluate",
+                { expression, contextId: await rootContextId(rootOf(target), refresh), objectGroup });
+            const { result } = await read(false).catch(error => { if (isContextLost(error)) return read(true); throw error; });
+            if (!result?.objectId) throw new Error(`No element of the main frame has the mark ${selector} any more: take a new snapshot of the page`);
+            const { node } = await chrome.debugger.sendCommand(target, "DOM.describeNode", { objectId: result.objectId });
+            return node.backendNodeId;
+        });
     }
     const { root } = await chrome.debugger.sendCommand(target, "DOM.getDocument", { depth: 0 });
     let nodeId = 0;
@@ -6541,6 +6583,18 @@ async function sendKeyEvent(target, params) {
     return await withTimeout(call, KEY_COMMAND_TIMEOUT_MS, `Input.dispatchKeyEvent ${params.type}: no response after ${KEY_COMMAND_TIMEOUT_MS} ms`);
 }
 
+/** Appui : pressed() s'il est parti, même sans réponse dans le délai (resté en file, la page le reçoit plus tard) ; refusé, non. */
+async function sendKeyPress(target, params, pressed) {
+    try {
+        const res = await sendKeyEvent(target, params);
+        pressed();
+        return res;
+    } catch (error) {
+        if (error?.timedOut) pressed();
+        throw error;
+    }
+}
+
 function releaseKeyQuietly(target, params) {
     try {
         const pending = chrome.debugger.sendCommand(target, "Input.dispatchKeyEvent", params);
@@ -6577,11 +6631,15 @@ async function pressKeyCombo(target, combo) {
             releaseKeyQuietly(target, { type: "keyUp", ...keyFields(KEY_DEFINITIONS[mod], b) });
         }
     };
-    for (const mod of modifiers) {
-        bits |= MODIFIER_BITS[mod];
-        const res = await sendKeyEvent(target, { type: "rawKeyDown", ...keyFields(KEY_DEFINITIONS[mod], bits) });
-        held.push(mod);
-        if (res?.__dialog) { releaseAll(); return { dialog: res.__dialog }; }
+    try {
+        for (const mod of modifiers) {
+            bits |= MODIFIER_BITS[mod];
+            const res = await sendKeyPress(target, { type: "rawKeyDown", ...keyFields(KEY_DEFINITIONS[mod], bits) }, () => held.push(mod));
+            if (res?.__dialog) { releaseAll(); return { dialog: res.__dialog }; }
+        }
+    } catch (error) {
+        releaseAll();
+        throw error;
     }
     const textual = !(bits & (MODIFIER_BITS.Alt | MODIFIER_BITS.Control | MODIFIER_BITS.Meta)) && def.text;
     const shifted = (bits & MODIFIER_BITS.Shift) && def.key.length === 1;
@@ -6597,8 +6655,7 @@ async function pressKeyCombo(target, combo) {
     if (commands) down.commands = commands;
     let sentDown = false;
     try {
-        const res = await sendKeyEvent(target, down);
-        sentDown = true;
+        const res = await sendKeyPress(target, down, () => { sentDown = true; });
         if (res?.__dialog) {
             releaseKeyQuietly(target, { type: "keyUp", ...fields });
             releaseAll();
@@ -6643,7 +6700,7 @@ async function typeCharacters(target, text, deadline = null) {
     let typed = 0;
     for (const ch of String(text)) {
         if (deadline !== null && Date.now() >= deadline) return { dialog: null, typed, stopped: true };
-        if (ch === "\n" || ch === "\r") {
+        if (ch === "\n") {
             const r = await pressKeyCombo(target, "Enter");
             if (r.dialog) return { dialog: r.dialog, typed };
             typed++;
@@ -6651,15 +6708,16 @@ async function typeCharacters(target, text, deadline = null) {
         }
         const def = characterKey(ch);
         const fields = keyFields(def, def.shift ? MODIFIER_BITS.Shift : 0);
-        const down = await sendKeyEvent(target, { type: "keyDown", ...fields, text: def.text, unmodifiedText: def.text });
-        if (down?.__dialog) {
-            releaseKeyQuietly(target, { type: "keyUp", ...fields });
-            return { dialog: down.__dialog, typed };
-        }
+        let sentDown = false;
         try {
+            const down = await sendKeyPress(target, { type: "keyDown", ...fields, text: def.text, unmodifiedText: def.text }, () => { sentDown = true; });
+            if (down?.__dialog) {
+                releaseKeyQuietly(target, { type: "keyUp", ...fields });
+                return { dialog: down.__dialog, typed };
+            }
             await sendKeyEvent(target, { type: "keyUp", ...fields });
         } catch (error) {
-            releaseKeyQuietly(target, { type: "keyUp", ...fields });
+            if (sentDown) releaseKeyQuietly(target, { type: "keyUp", ...fields });
             throw error;
         }
         typed++;
@@ -6683,7 +6741,7 @@ function sameText(actual, expected, kind) {
 
 function shortValue(value) {
     const text = String(value === undefined || value === null ? "" : value);
-    return text.length > 500 ? `${text.slice(0, 500)}…` : text;
+    return text.length > 500 ? `${headOf(text, 500)}…` : text;
 }
 
 // Valeur relue d'un champ, telle que l'agent la reçoit : marqueur pour un champ sensible (mot de passe, code, carte).
@@ -6952,19 +7010,22 @@ function boolParam(value, fallback) {
     return !!value;
 }
 
+/** Line breaks as a field holds them: \r\n pressed Enter twice, and never matched the value read back. */
+function fieldText(value) {
+    return String(value ?? "").replace(/\r\n?/g, "\n");
+}
+
 /**
  * fill (remplace par défaut) et type (ajoute au texte existant par défaut) : frappe de confiance.
  */
 async function fillElement(params, defaults = {}) {
     const tabId = await resolveTargetTab(params);
-    const value = params.value !== undefined && params.value !== null
-        ? String(params.value)
-        : (params.text !== undefined && params.text !== null ? String(params.text) : "");
+    const value = fieldText(params.value ?? params.text);
     let locate = defaults.locate || targetLocate(params, { allowActive: true, allowText: false });
     const perKey = boolParam(params.perKey !== undefined ? params.perKey : params.per_key, false);
     // Keys (Enter, or a line break typed key by key) act on the field's form. An engine older than visibleChecked reads the form
     // of the first match only for the accord of an outward action: with one, they keep going to that match.
-    const pressesKeys = keyList(params.keys).length > 0 || (perKey && /[\r\n]/.test(value));
+    const pressesKeys = keyList(params.keys).length > 0 || (perKey && value.includes("\n"));
     if (!pressesKeys || params.visibleChecked === true) locate = fieldLocate(locate, params);
     return await typeIntoElement(tabId, locate, {
         value,
@@ -6982,7 +7043,7 @@ async function fillElement(params, defaults = {}) {
  */
 async function typeKeys(params) {
     const tabId = await resolveTargetTab(params);
-    const text = params.text !== undefined && params.text !== null ? String(params.text) : "";
+    const text = fieldText(params.text);
     const locate = targetLocate(params, { allowText: false });
     const deadline = typingDeadline(params);
     if (locate) {
@@ -8187,8 +8248,8 @@ async function sendCdpCommand(params) {
 const recentUploads = new Map();
 const SAME_UPLOAD_MS = 15 * 60 * 1000;
 
-function noteUpload(tabId, selector, files, previous) {
-    recentUploads.set(tabId, { selector, files: JSON.stringify(files), at: Date.now() });
+function noteUpload(tabId, selector, files, previous, since) {
+    recentUploads.set(tabId, { selector, files: JSON.stringify(files), at: Date.now(), since });
     if (!previous) return {};
     return { warning: `The same file was already put in this field ${Math.round((Date.now() - previous.at) / 1000)}s ago: ` +
         "check that the page does not list it twice." };
@@ -8304,7 +8365,9 @@ async function uploadFiles(params = {}) {
     const previous = recentUploads.get(tabId);
     const same = Boolean(previous && previous.selector === selector && previous.files === JSON.stringify(params.files) &&
         Date.now() - previous.at < SAME_UPLOAD_MS);
-    const sending = same ? inFlightRequests(tabId).size : 0;
+    // Seules comptent les requêtes qui envoient, commencées depuis le dépôt (since : juste avant, la page peut envoyer avant la
+    // réponse de Chrome) : un flux permanent (EventSource, attente longue) faisait refuser pendant 15 min.
+    const sending = same ? [...inFlightRequests(tabId).values()].filter(r => r.at >= previous.since && !/^(GET|HEAD|OPTIONS)$/i.test(r.method)).length : 0;
     if (same && sending > 0) {
         throw new Error(`Upload refused: the same file was put in this field ${Math.round((Date.now() - previous.at) / 1000)}s ` +
             `ago and the page is still sending (${sending} request(s) in flight). Nothing was sent; check the page ` +
@@ -8328,20 +8391,22 @@ async function uploadFiles(params = {}) {
         if (description.node.nodeName === "INPUT" && typeIndex >= 0 && attributes[typeIndex + 1].toLowerCase() === "file") {
             const nodeTarget = description.node?.backendNodeId ? { backendNodeId: description.node.backendNodeId } : { nodeId: query.nodeId };
             const watchId = await watchUploadInput(target, nodeTarget, params.sizes);
+            const since = Date.now();
             await chrome.debugger.sendCommand(target, "DOM.setFileInputFiles", { files: params.files, nodeId: query.nodeId });
             // Noté dès le dépôt, même si la taille est fausse : la page a pu commencer à envoyer.
-            const noted = noteUpload(tabId, selector, params.files, same ? previous : null);
+            const noted = noteUpload(tabId, selector, params.files, same ? previous : null, since);
             const placed = await checkUploadedSizes(target, watchId, params.files, params.sizes);
             return { data: { success: true, method: "direct_dom", files: params.files, selector, ...uploadReport(placed, noted) } };
         }
         await chrome.debugger.sendCommand(target, "Page.setInterceptFileChooserDialog", { enabled: true });
         fileChooserIntercepted = true;
+        const since = Date.now();
         return await new Promise((resolve, reject) => {
             timeoutId = setTimeout(() => reject(new Error("File chooser upload timed out after 10s")), 10000);
             pendingFileChoosers.set(tabId, {
                 files: params.files,
                 sizes: params.sizes,
-                note: () => noteUpload(tabId, selector, params.files, same ? previous : null),
+                note: () => noteUpload(tabId, selector, params.files, same ? previous : null, since),
                 resolve: data => resolve({ data }),
                 reject
             });
@@ -8914,6 +8979,9 @@ const SECRET_BODY_ALLOWED = /^((next|prev|previous)[_-]?(page[_-]?)?token|page[_
 const TOKEN_COUNTER_KEY = /^(\w*_tokens(_details)?|\w*[a-z]Tokens|max_?(\w*_)?tokens|max\w*Tokens|\w*tokens?_?count|tokens?_?used|tokens?_?usage)$/i;
 // Formats d'identifiants connus (jetons OAuth Google, GitHub, OpenAI, Stripe, Slack, AWS, JWT...), masqués partout.
 const KNOWN_SECRET_VALUE = /^(Bearer\s|Basic\s|ya29\.|1\/\/0|gh[pousr]_|github_pat_|glpat-|sk-|sk_(live|test)_|rk_(live|test)_|xox[abprs]-|AKIA[0-9A-Z]{12}|ASIA[0-9A-Z]{12}|AIza[\w-]{30}|eyJ[\w-]+\.[\w-]+\.)/;
+// Formats that nothing else has, masked whatever the name of the key: without « Basic », « Bearer » or a short « sk- », which
+// ordinary values start with too (« Basic plan », the language « sk-SK »).
+const SURE_SECRET_VALUE = /^(ya29\.[\w-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|sk-(?=[\w-]*\d)[\w-]{16,}|[sr]k_(live|test)_\w{8,}|xox[abprs]-[\w-]{8,}|(AKIA|ASIA)[0-9A-Z]{12,}|AIza[\w-]{30,}|eyJ[\w-]{8,}\.[\w-]+\.[\w-]*)/;
 // Préfixes anti-XSSI de certaines API (Google : « )]}' »), gardés tels quels devant le JSON masqué.
 const XSSI_PREFIX = /^(\)\]\}'[^\n]*\n?|for\s*\(;;\);|while\s*\(1\);)/;
 
@@ -8936,7 +9004,7 @@ function secretBodyKey(name, value) {
     // champs de formulaire masqués dans les lectures.
     if (LK.sensitiveName(key)) return true;
     const counter = TOKEN_COUNTER_KEY.test(key);
-    const numeric = value === null || typeof value === "number" || typeof value === "boolean"
+    const numeric = value === null || isRawNumber(value) || typeof value === "number" || typeof value === "boolean"
         || (typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value));
     if (counter && numeric) return false;
     if (!SECRET_BODY_KEY.test(key)) return false;
@@ -8952,8 +9020,30 @@ function maskedValue(value) {
     return typeof value === "string" ? `[masked, ${value.length} chars]` : "[masked]";
 }
 
+// Number that JavaScript would change (a 64-bit identifier rounded, 1.10 read as 1.1), kept as it is written in the body.
+function isRawNumber(value) {
+    return /** @type {any} */ (JSON).isRawJSON(value);
+}
+
+function exactNumber(_key, value, context) {
+    return typeof value === "number" && String(value) !== context.source ? /** @type {any} */ (JSON).rawJSON(context.source) : value;
+}
+
+/** String under a key that says nothing: a credential of a known format, or JSON inside the string. */
+function maskJsonString(value, counter) {
+    if (SURE_SECRET_VALUE.test(value.trim())) {
+        counter.count++;
+        return maskedValue(value);
+    }
+    if (!/^\s*[{[]/.test(value)) return value;
+    const inner = maskSecretBody(value);
+    counter.count += inner.count;
+    return inner.count ? inner.text : value;
+}
+
 function maskJsonValue(value, counter, depth = 0) {
-    if (depth > 64 || value === null || typeof value !== "object") return value;
+    if (typeof value === "string") return maskJsonString(value, counter);
+    if (depth > 64 || value === null || typeof value !== "object" || isRawNumber(value)) return value;
     if (Array.isArray(value)) return value.map(item => maskJsonValue(item, counter, depth + 1));
     const out = {};
     for (const [key, item] of Object.entries(value)) {
@@ -8995,7 +9085,7 @@ function maskSecretBody(text, mimeType = "") {
     const trimmed = rest.trim();
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
         try {
-            const masked = maskJsonValue(JSON.parse(trimmed), counter);
+            const masked = maskJsonValue(/** @type {any} */ (JSON).parse(trimmed, exactNumber), counter);
             return { text: prefix + JSON.stringify(masked), count: counter.count };
         } catch (_) {
             // JSON incomplet ou texte mêlé : motifs ci-dessous.
@@ -9229,7 +9319,8 @@ async function fieldState(params = {}) {
     const expect = params.expect && typeof params.expect === "object" ? params.expect : null;
     const kinds = expect ? ["value", "option", "checked"].filter(k => expect[k] !== undefined && expect[k] !== null) : [];
     if (kinds.length !== 1) return { error: "expect: exactly one key among value, option, checked" };
-    return await editOperation(params, locate, "verify", { expect: { [kinds[0]]: expect[kinds[0]] } }, mouseTimeout(params, 1200));
+    const wanted = kinds[0] === "value" ? fieldText(expect.value) : expect[kinds[0]];
+    return await editOperation(params, locate, "verify", { expect: { [kinds[0]]: wanted } }, mouseTimeout(params, 1200));
 }
 
 async function setChecked(params = {}) {
@@ -9357,14 +9448,19 @@ async function waitForLoad(params = {}) {
                 await sleepMs(pollMs(startTime));
                 continue;
             }
-            const stateRes = await evaluateIsolated({
+            const stateRes = await withTimeout(evaluateIsolated({
                 tabId,
                 code: `document.readyState`
-            });
+            }), Math.max(1, timeoutMs - (Date.now() - startTime)), "page not answering");
             if (stateRes?.data === "complete") {
                 return { data: { readyState: "complete", waitedMs: Date.now() - startTime } };
             }
         } catch (e) {
+            // Page muette (script sans fin, moteur de rendu figé) : dite à l'échéance, avant que le pont ne coupe.
+            if (e?.timedOut && Date.now() - startTime >= timeoutMs) {
+                return { data: { readyState: "timeout", waitedMs: Date.now() - startTime,
+                    note: "The page does not answer: a script keeps it busy, or it froze. Wait again, or browser_navigate to its address." } };
+            }
             // Execution context destroyed during rapid navigation; continue polling until new context settles.
             // Page protected by Chrome reached by a redirect: said at once, never waited for until the timeout.
             if (CHROME_PROTECTED_RAW.test(String(e?.message || ""))) {
