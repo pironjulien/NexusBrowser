@@ -2509,21 +2509,6 @@ function agyMouseKit(spec, textKit, locatorKit) {
     function frameOf(w) {
         try { return (w && w.frameElement) || null; } catch (_) { return null; }
     }
-    function frameOffset(fe) {
-        const r = rectOf(fe);
-        let padL = 0;
-        let padT = 0;
-        try {
-            const v = viewOf(fe).win;
-            const cs = v && typeof v.getComputedStyle === "function" ? v.getComputedStyle(fe) : null;
-            if (cs) { padL = parseFloat(cs.paddingLeft) || 0; padT = parseFloat(cs.paddingTop) || 0; }
-        } catch (_) { /* computed style unavailable (detached frame): no padding offset */ }
-        // Cadre agrandi ou réduit (transform) : sa boîte l'est déjà, pas les mesures internes. Moins d'1 px : arrondi d'offsetWidth.
-        const scale = (shown, laid) => shown > 0 && laid > 0 && Math.abs(shown - laid) >= 1 ? shown / laid : 1;
-        const sx = scale(r.width, fe.offsetWidth);
-        const sy = scale(r.height, fe.offsetHeight);
-        return { x: r.left + ((fe.clientLeft || 0) + padL) * sx, y: r.top + ((fe.clientTop || 0) + padT) * sy, sx, sy };
-    }
     // Point local (repère du document de l'élément) -> viewport principal ; chaque cadre parent doit aussi être atteint.
     function project(el, lx, ly) {
         const own = viewOf(el);
@@ -2540,7 +2525,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
         let depth = 0;
         let fe = frameOf(w);
         while (fe && depth < 32) {
-            const off = frameOffset(fe);
+            const off = lk.frameOffset(fe);
             x = off.x + x * off.sx;
             y = off.y + y * off.sy;
             depth++;
@@ -2934,7 +2919,7 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return { ok: true };
         }
         // Point local au cadre enfant -> repère du cadre racine de ce contexte (cadres same-origin remontés).
-        const off = frameOffset(owner);
+        const off = lk.frameOffset(owner);
         const own = viewOf(owner);
         const mapped = [];
         let blocker = null;
@@ -6400,7 +6385,7 @@ function pageContentScript(params) {
                 if (!doc || !doc.querySelectorAll) return elements;
                 const nodes = doc.querySelectorAll("button, a, input, select, textarea, osds-button, [role='button'], [tabindex], iframe");
                 nodes.forEach((el, idx) => {
-                    const rect = el.getBoundingClientRect();
+                    const rect = lk.pageBox(el);
                     if (rect.width > 0 && rect.height > 0) {
                         elements.push({
                             index: idx,
@@ -7946,8 +7931,9 @@ async function takeScreenshot(params = {}) {
                 // Élément gardé dans le monde isolé : la remesure (élément au-delà de la vue) vise exactement le même,
                 // composants (Shadow DOM) et repères compris.
                 globalThis.__nexusCaptureTarget = el;
+                globalThis.__nexusCaptureBox = ${SENSITIVE_FIELD_EXPR}.pageBox;
                 el.scrollIntoView({ behavior: "instant", block: "center" });
-                const r = el.getBoundingClientRect();
+                const r = globalThis.__nexusCaptureBox(el);
                 if (r.width <= 0 || r.height <= 0) return null;
                 return {
                     x: r.x, y: r.y, width: r.width, height: r.height,
@@ -7996,7 +7982,7 @@ async function takeScreenshot(params = {}) {
                         globalThis.__nexusScrollbarRestore = finish;
                         root.style.setProperty(P, "none");
                         const el = globalThis.__nexusCaptureTarget;
-                        const r = el && el.isConnected !== false ? el.getBoundingClientRect() : null;
+                        const r = el && el.isConnected !== false ? globalThis.__nexusCaptureBox(el) : null;
                         return { applied: true, rect: r && r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height } : null };
                     })()`
                 });
@@ -8522,9 +8508,9 @@ async function visionInspect(params = {}) {
                 seen.add(el);
 
                 let rect;
-                try { rect = el.getBoundingClientRect(); } catch(_) { continue; }
+                try { rect = lk.pageBox(el); } catch(_) { continue; }
                 if (rect.width <= 4 || rect.height <= 4) continue;
-                if (rect.bottom < 0 || rect.top > h || rect.right < 0 || rect.left > w) continue;
+                if (!rect.inView) continue;
 
                 let style;
                 try { style = window.getComputedStyle(el); } catch (_) { /* computed style unavailable (detached element): treated as visible */ }
@@ -9487,7 +9473,7 @@ const IDLE_LISTED = 5;
 
 function openRequests(tabId) {
     const now = Date.now();
-    const counted = [...inFlightRequests(tabId).values()].filter(r => !r.type || IDLE_COUNTED_TYPES.has(r.type));
+    const counted = [...(tabInFlightRequests.get(tabId)?.values() || [])].filter(r => !r.type || IDLE_COUNTED_TYPES.has(r.type));
     return { counted, active: counted.filter(r => now - r.activity < IDLE_QUIET_MS) };
 }
 
@@ -9512,6 +9498,11 @@ async function waitForNetworkIdle(params = {}) {
     let idleSince = null;
 
     while (Date.now() - startTime < timeoutMs) {
+        // Onglet fermé ou débogueur détaché : plus aucune requête n'est suivie, ce n'est pas une page au repos.
+        if (!attachedDebuggers.has(tabId)) {
+            const open = await chrome.tabs.get(tabId).catch(() => null);
+            return { error: open ? `Chrome's debugging of tab ${tabId} was stopped while waiting: its requests are no longer followed. Read the page, or wait again.` : tabGoneMessage(tabId) };
+        }
         const { counted, active } = openRequests(tabId);
         if (active.length === 0) {
             if (idleSince === null) {
@@ -9778,6 +9769,7 @@ async function getInteractiveMap(params = {}) {
     const maxElements = params.maxElements ? parseInt(params.maxElements) : 60;
 
     const buildScript = (startMark, budget) => `(() => {
+        const lk = ${SENSITIVE_FIELD_EXPR};
         if (!window.__nexus_som_elements) {
             window.__nexus_som_elements = new Map();
         } else {
@@ -9818,17 +9810,15 @@ async function getInteractiveMap(params = {}) {
             if (seen.has(el)) continue;
             seen.add(el);
 
-            let rect = { x: 0, y: 0, width: 0, height: 0, top: 0, bottom: 0, left: 0, right: 0 };
+            let rect;
             try {
-                rect = el.getBoundingClientRect();
+                rect = lk.pageBox(el);
             } catch(e) {
                 continue;
             }
 
             if (rect.width <= 4 || rect.height <= 4) continue;
-            if (${viewportOnly}) {
-                if (rect.bottom < 0 || rect.top > h || rect.right < 0 || rect.left > w) continue;
-            }
+            if (${viewportOnly} && !rect.inView) continue;
 
             try {
                 const style = window.getComputedStyle(el);

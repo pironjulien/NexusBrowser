@@ -400,7 +400,11 @@ public sealed partial class RobustnessTests : IDisposable
             string lookalike = Path.Join(home, ".aws" + "ome" + suffixes[Nth(n, 3) % suffixes.Length].Trim(), "f.md");
             if (BridgeSecurity.OutputRefusal(lookalike) is { } refusal) throw new InvalidOperationException($"ordinary folder refused: {lookalike} ({refusal})");
         }), 500);
-        Assert.Null(BridgeSecurity.OutputRefusal(Path.Join(own, "f.md")));
+        Assert.Null(BridgeSecurity.OutputRefusal(Path.Join(own, "exports", "f.md")));
+        Assert.Null(BridgeSecurity.OutputRefusal(Path.Join(own, "screenshots", "f.png")));
+        // Beside them: the bridge token, the pairing keys, the native host and the backups.
+        foreach (string kept in new[] { "", "bridge-token", "paired-extensions.json", "f.md", @"native-host\f.json", @"backups\f.json", "exports2", @"exports\..\bridge-token" })
+            Assert.NotNull(BridgeSecurity.OutputRefusal(Path.Join(own, kept)));
     }
 
     // Bugs found by this test: "out.exe::$DATA" writes out.exe yet its extension read ".exe::$data"; and the folder

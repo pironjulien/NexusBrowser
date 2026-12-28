@@ -219,6 +219,32 @@ public sealed class ClientRegistrationTests : IDisposable
         Assert.Equal("not = [valid", File.ReadAllText(CodexConfig));
     }
 
+    /// <summary>An invalid config.toml stopped the whole update: Antigravity and Claude Desktop were left out, and no result line.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("claude-code")]
+    public void UnreadableCodexConfigFailsThatClientOnlyDuringAnUpdate(string? targets)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(CodexConfig)!);
+        File.WriteAllText(CodexConfig, "model = ");
+        using var output = new StringWriter();
+        string stable = Path.Join(Local, "NexusBrowser", "NexusBrowser.exe");
+        Assert.Equal(1, ClientRegistration.Register(Context(stable), targets, true, output, updateOnly: true));
+        Assert.Contains("Codex: failed: config.toml is not valid TOML: left untouched", output.ToString());
+        Assert.Contains("NEXUS_PACK_RESULT", output.ToString());
+        Assert.Equal("model = ", File.ReadAllText(CodexConfig));
+    }
+
+    [Fact]
+    public void CodexEntryUnderAQuotedNameIsKept()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(CodexConfig)!);
+        const string mine = "[mcp_servers.\"nexus-browser\"]\ncommand = \"x\"\n";
+        File.WriteAllText(CodexConfig, mine);
+        Assert.StartsWith("kept", ClientRegistration.Codex(Context()));
+        Assert.Equal(mine, File.ReadAllText(CodexConfig));
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Antigravity (a plugin, never its global mcp_config.json)
     // ---------------------------------------------------------------------------------------------
@@ -243,6 +269,16 @@ public sealed class ClientRegistrationTests : IDisposable
         AssertJson(new JsonObject { ["mcpServers"] = new JsonObject { ["other"] = new JsonObject { ["command"] = "x" } } }, ReadJson(Path.Join(folder, "mcp_config.json")));
         AssertJson(new JsonObject { ["theme"] = "dark", ["plugins"] = new JsonObject { ["nexus-browser"] = new JsonObject { ["enabled"] = true } } }, ReadJson(Path.Join(folder, "config.json")));
         Assert.Equal("plugin", ClientRegistration.Short(ClientRegistration.Antigravity(Context()))); // run again: same plugin, in place
+    }
+
+    [Fact]
+    public void AntigravityPluginChoiceWrittenAsABooleanIsEnabledLikeTheObjectForm()
+    {
+        string folder = Path.Join(Home, ".gemini", "config");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Join(folder, "config.json"), "{\"plugins\":{\"nexus-browser\":false,\"other\":false}}");
+        Assert.StartsWith("plugin installed and enabled", ClientRegistration.Antigravity(Context()));
+        AssertJson(new JsonObject { ["plugins"] = new JsonObject { ["nexus-browser"] = new JsonObject { ["enabled"] = true }, ["other"] = false } }, ReadJson(Path.Join(folder, "config.json")));
     }
 
     [Fact]

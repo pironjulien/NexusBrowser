@@ -191,7 +191,7 @@ public sealed partial class McpServer
         if (extension.Length == 0) extension = "bin";
         string filename = (GetString(data, "filename") ?? GetString(data, "title") ?? GetString(data, "document_id") ?? "google").Replace('\\', '/');
         string stem = Regex.Replace(Path.GetFileNameWithoutExtension(filename), "[<>:\"/\\\\|?*\\x00-\\x1f]+", "_").Trim(' ', '.', '_');
-        if (stem.Length > 100) stem = stem[..100];
+        stem = Head(stem, 100);
         if (stem.Length == 0) stem = "export";
         string directory = Path.Join(BridgeSecurity.DefaultDataDir(), "exports"); Directory.CreateDirectory(directory);
         string destination = Path.Join(directory, $"{stem}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{Guid.NewGuid():N}.{extension}");

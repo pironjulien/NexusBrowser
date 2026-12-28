@@ -726,8 +726,10 @@ public sealed class InstallerTests : IDisposable
         Assert.Equal(checkout, Files.ReadObject(Path.Join(Path.GetDirectoryName(Current()["exe"]!.ToString())!, "installation.json"))!["repository_root"]!.ToString());
     }
 
-    [Fact]
-    public void AWorkstationDeclaresTheSupervisedDaemonAndAntigravitysPluginOnce()
+    [Theory]
+    [InlineData("""{"theme":"dark"}""")]
+    [InlineData("""{"theme":"dark","plugins":{"nexus-browser":false}}""")]
+    public void AWorkstationDeclaresTheSupervisedDaemonAndAntigravitysPluginOnce(string settings)
     {
         _host.FakeTasks.Definitions[TaskNames.Supervisor] = TaskXml.Build(new TaskXml.Options("sup", @"C:\s.exe", "", "", @"PC\tester"));
         string oneDrive = _dir["onedrive"];
@@ -737,7 +739,7 @@ public sealed class InstallerTests : IDisposable
         string agy = Path.Join(_layout.Home, ".gemini", "config");
         Directory.CreateDirectory(Path.Join(agy, "skills", "nexus-browser"));
         File.WriteAllText(Path.Join(agy, "mcp_config.json"), """{"mcpServers":{"nexus-browser":{"command":"x"},"other":{"command":"y"}}}""");
-        File.WriteAllText(Path.Join(agy, "config.json"), """{"theme":"dark"}""");
+        File.WriteAllText(Path.Join(agy, "config.json"), settings);
         string package = Package("2.36.0");
         Directory.CreateDirectory(Path.Join(package, "plugin", "skills", "nexus-browser"));
         File.WriteAllText(Path.Join(package, "plugin", "plugin.json"), "{}");

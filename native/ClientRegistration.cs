@@ -241,8 +241,12 @@ public static partial class ClientRegistration
     public static string CodexBlock(string exe) =>
         $"[mcp_servers.{Name}]\ncommand = {TomlString(exe)}\nargs = [\"--mcp\"]\n\n[mcp_servers.{Name}.env]\nNEXUS_BROWSER_AGENT = \"Codex\"\n";
 
-    private static TomlTable ReadCodexToml(string text) =>
-        TomlSerializer.Deserialize(text, BrowserTomlContext.Default.TomlTable) ?? new TomlTable();
+    private static TomlTable ReadCodexToml(string text)
+    {
+        try { return TomlSerializer.Deserialize(text, BrowserTomlContext.Default.TomlTable) ?? new TomlTable(); }
+        // Like an unreadable JSON file: it fails Codex alone, never the clients after it.
+        catch (TomlException ex) { throw new InvalidDataException("config.toml is not valid TOML: left untouched", ex); }
+    }
 
     private static bool CodexPluginConfigured(TomlTable data) =>
         data.TryGetValue("plugins", out object? plugins) && plugins is TomlTable configured &&
@@ -263,7 +267,9 @@ public static partial class ClientRegistration
 
     private static bool CodexEditPreservesOtherSettings(TomlTable before, string next, string? exe)
     {
-        var after = ReadCodexToml(next);
+        TomlTable after;
+        try { after = ReadCodexToml(next); }
+        catch (InvalidDataException) { return false; } // e.g. the user's [mcp_servers."nexus-browser"], declared twice
         if (!before.TryGetValue("mcp_servers", out object? current) || current is not TomlTable servers)
             before["mcp_servers"] = servers = new TomlTable();
         if (exe is null)
@@ -362,7 +368,7 @@ public static partial class ClientRegistration
             {
                 var data = ReadJson(app);
                 if (data["plugins"] is not JsonObject plugins) data["plugins"] = plugins = new JsonObject();
-                if (plugins[Name]?["enabled"] is not JsonValue on || !on.TryGetValue<bool>(out bool enabled) || !enabled)
+                if ((plugins[Name] as JsonObject)?["enabled"] is not JsonValue on || !on.TryGetValue<bool>(out bool enabled) || !enabled)
                 {
                     Backup(app, c.Backups);
                     plugins[Name] = new JsonObject { ["enabled"] = true };

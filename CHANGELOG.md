@@ -30,6 +30,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `browser_network_response` keeps numbers exactly as the server wrote them: 64-bit identifiers were rounded. Tokens of a known
   format are masked whatever the name of their field, and so are the secrets of a JSON text held inside a string.
 - `browser_wait_load`, and `browser_new_tab(snapshot=True)` with it, stop at their time limit on a page that does not answer.
+- `browser_wait_network_idle` says that the tab was closed, or that Chrome's debugging was stopped, instead of answering `idle`.
+- Elements of an iframe of the same site are numbered, boxed and captured where the page shows them: `browser_interactive_map`,
+  `browser_vision_inspect`, `browser_content` and `browser_screenshot(mark=N)` gave their place inside the iframe. An element
+  outside the visible part of its iframe is no longer numbered as visible.
+- `browser_export` keeps a list placed directly inside another list, the line breaks of code blocks made with `<br>`, and a space
+  between the blocks of a table cell. Cells that span several rows or columns no longer shift the next ones under the wrong header.
+- `browser_export_gsuite` gives the real path of a file whose long title is cut at an emoji.
+- An invalid `config.toml` of Codex fails Codex alone, with a clear message, and the other AI apps are still set up. A plugin
+  choice of Antigravity written as `true` or `false` no longer stops the installation.
+
+### Security
+- `output_path` is refused for NexusBrowser's own files (bridge token, pairing keys, native host, backups): only its `exports` and
+  `screenshots` folders can be written.
 
 ## [2.51.2] - 2026-12-28
 

@@ -98,6 +98,49 @@ function agyLocatorKit(install) {
         return p && p.tagName ? p : null;
     }
 
+    // --- Place dans la page -------------------------------------------------------------------------------------
+    function boxOf(el) {
+        const r = el.getBoundingClientRect();
+        return { x: r.left !== undefined ? r.left : r.x, y: r.top !== undefined ? r.top : r.y, width: r.width, height: r.height };
+    }
+    /** Origine et échelle du contenu d'un <iframe>, dans le repère du document qui le contient. */
+    function frameOffset(fe) {
+        const r = boxOf(fe);
+        const cs = style(fe);
+        const padL = (cs && parseFloat(cs.paddingLeft)) || 0;
+        const padT = (cs && parseFloat(cs.paddingTop)) || 0;
+        // Cadre agrandi ou réduit (transform) : sa boîte l'est déjà, pas les mesures internes. Moins d'1 px : arrondi d'offsetWidth.
+        const scale = (shown, laid) => shown > 0 && laid > 0 && Math.abs(shown - laid) >= 1 ? shown / laid : 1;
+        const sx = scale(r.width, fe.offsetWidth);
+        const sy = scale(r.height, fe.offsetHeight);
+        return { x: r.x + ((fe.clientLeft || 0) + padL) * sx, y: r.y + ((fe.clientTop || 0) + padT) * sy, sx, sy };
+    }
+    /**
+     * Boîte d'un élément dans le repère de la page, cadres de même origine remontés (getBoundingClientRect s'arrête à son
+     * cadre). inView : dans la vue de la page et de chaque cadre traversé.
+     */
+    function pageBox(el) {
+        const b = boxOf(el);
+        let inView = true;
+        let w = viewOf(el);
+        for (let i = 0; w && i < 32; i++) {
+            const root = w.document && w.document.documentElement;
+            const vw = w.innerWidth || (root && root.clientWidth) || 1;
+            const vh = w.innerHeight || (root && root.clientHeight) || 1;
+            if (b.y + b.height < 0 || b.y > vh || b.x + b.width < 0 || b.x > vw) inView = false;
+            let fe = null;
+            try { fe = w.frameElement; } catch (_) { /* cadre parent d'une autre origine : l'appelant ajoute sa place */ }
+            if (!fe) break;
+            const off = frameOffset(fe);
+            b.x = off.x + b.x * off.sx;
+            b.y = off.y + b.y * off.sy;
+            b.width *= off.sx;
+            b.height *= off.sy;
+            w = viewOf(fe);
+        }
+        return { ...b, left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, inView };
+    }
+
     // --- Correspondance de texte -------------------------------------------------------------------------------
     function pattern(value, exact) {
         if (value instanceof RegExp) return { re: value };
@@ -750,7 +793,7 @@ function agyLocatorKit(install) {
     }
 
     const api = { norm, pattern, matches, isVisible, roleOf, implicitRole, accessibleName, labelTexts, checkedOf, disabledOf,
-        collect, query, describe, frameOfEl, walk, contentText, sensitiveField, sensitiveName, nearest, MASKED_VALUE };
+        collect, query, describe, frameOfEl, walk, contentText, sensitiveField, sensitiveName, nearest, frameOffset, pageBox, MASKED_VALUE };
     // install=true (repli chrome.scripting sans débogueur) : rangé dans la page, renvoie true (sérialisable).
     if (!install) return api;
     try { (typeof window !== "undefined" ? window : globalThis).__nexusBrowserLocatorKit = api; } catch (_) { /* fenêtre figée par la page : kit non rangé, l'appelant le voit absent (null) */ }

@@ -727,13 +727,13 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
         if (File.Exists(agyApp) && !host.IsRunning("Antigravity") && JsonNode.Parse(File.ReadAllText(agyApp)) is JsonObject settings)
         {
             if (settings["plugins"] is not JsonObject plugins) settings["plugins"] = plugins = [];
-            if (plugins["nexus-browser"]?["enabled"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
+            if ((plugins["nexus-browser"] as JsonObject)?["enabled"]?.GetValueKind() != System.Text.Json.JsonValueKind.True)
             {
                 plugins["nexus-browser"] = new JsonObject { ["enabled"] = true };
                 Files.WriteAtomic(agyApp, settings.ToJsonString(Files.Indented));
             }
         }
-        bool pluginOn = Files.ReadObject(agyApp)?["plugins"]?["nexus-browser"]?["enabled"]?.GetValueKind() == System.Text.Json.JsonValueKind.True;
+        bool pluginOn = ((Files.ReadObject(agyApp)?["plugins"] as JsonObject)?["nexus-browser"] as JsonObject)?["enabled"]?.GetValueKind() == System.Text.Json.JsonValueKind.True;
         if (pluginOn) { if (RemoveAntigravityDuplicate(agyConfig, layout.Backups) is { } removed) Journal(removed); }
         else Warn("Antigravity open and plugin nexus-browser not enabled yet: global entry kept (install again with Antigravity closed).");
         Say("Antigravity: nexus-browser declared (plugin only).");

@@ -39,6 +39,7 @@ function agyExportKit() {
         if (node.nodeType === 3) return textData(node);
         if (node.nodeType !== 1) return "";
         if (SKIP_ALWAYS.has(tagOf(node))) return "";
+        if (tagOf(node) === "BR") return "\n";
         return kids(node).map(rawText).join("");
     }
     function maxChars(value) {
@@ -402,6 +403,8 @@ function agyExportKit() {
         if (tag === "EM" || tag === "I" || tag === "CITE" || tag === "DFN") return [{ t: "i", kids: inner() }];
         if (tag === "CODE" || tag === "KBD" || tag === "SAMP" || tag === "TT" || tag === "VAR") return [{ t: "code", v: clean(rawText(node)) }];
         if (tag === "DEL" || tag === "S" || tag === "STRIKE") return [{ t: "del", kids: inner() }];
+        // Bloc mis sur une ligne (cellule, <dd>) : séparé de ses voisins, « Paris2026 » sinon.
+        if (BLOCK_TAGS.has(tag)) return [{ t: "text", v: " " }, ...inner(), { t: "text", v: " " }];
         return inner();
     }
     function codeLang(el) {
@@ -431,8 +434,7 @@ function agyExportKit() {
             return [{ t: "p", inl }];
         }
         if (tag === "UL" || tag === "OL") {
-            const items = kids(el).filter(k => k.nodeType === 1 && tagOf(k) === "LI" && !isNoise(k, ctx.protect))
-                .map(li => blocksOf(kids(li), ctx)).filter(b => b.length);
+            const items = listItems(el, ctx, []);
             if (!items.length) return [];
             ctx.stats.lists++;
             const start = parseInt(attr(el, "start"), 10);
@@ -452,8 +454,10 @@ function agyExportKit() {
         if (tag === "TABLE") return tableOf(el, ctx);
         if (tag === "DL") {
             const out = [];
-            for (const k of kids(el)) {
-                if (k.nodeType !== 1 || isNoise(k, ctx.protect)) continue;
+            // HTML permet d'envelopper chaque groupe <dt>/<dd> dans un <div>.
+            const entries = (node) => kids(node).flatMap(k => k.nodeType !== 1 || isNoise(k, ctx.protect) ? []
+                : tagOf(k) === "DIV" && kids(k).some(c => tagOf(c) === "DT" || tagOf(c) === "DD") ? entries(k) : [k]);
+            for (const k of entries(el)) {
                 const inl = kids(k).flatMap(x => inlineOf(x, ctx));
                 if (!inlineText(inl).trim()) continue;
                 out.push(tagOf(k) === "DT" ? { t: "p", inl: [{ t: "b", kids: inl }] } : { t: "p", inl });
@@ -462,24 +466,73 @@ function agyExportKit() {
         }
         return blocksOf(kids(el), ctx);
     }
+    /** Éléments d'une liste ; un enfant qui n'est pas un <li> (liste imbriquée directe, enveloppe, texte) est gardé aussi. */
+    function listItems(el, ctx, items) {
+        for (const k of kids(el)) {
+            const tag = tagOf(k);
+            if (k.nodeType === 1 && isNoise(k, ctx.protect)) continue;
+            const nested = tag === "UL" || tag === "OL";
+            if (tag && tag !== "LI" && !nested && descendants(k).some(d => tagOf(d) === "LI")) { listItems(k, ctx, items); continue; }
+            const blocks = tag === "LI" ? blocksOf(kids(k), ctx) : blocksOf([k], ctx);
+            if (!blocks.length) continue;
+            if (nested && items.length) items[items.length - 1].push(...blocks);
+            else items.push(blocks);
+        }
+        return items;
+    }
+    const MAX_COLSPAN = 100;
+    /**
+     * Cellules d'une ligne à leur colonne : valeur répétée sous un rowspan, colonnes en plus d'un colspan laissées vides, sinon
+     * les suivantes passent sous le mauvais en-tête. spans : colonne -> { left, inl } des rowspan ouverts de la section.
+     */
+    function placeCells(cells, spans, ctx) {
+        const row = [];
+        let used = 0;
+        const covered = (col) => {
+            const span = spans.get(col);
+            if (!span) return false;
+            row[col] = span.inl;
+            if (span.inl.length) used = Math.max(used, col + 1);
+            if (--span.left <= 0) spans.delete(col);
+            return true;
+        };
+        let col = 0;
+        for (const c of cells) {
+            while (covered(col)) col++;
+            const down = parseInt(attr(c, "rowspan"), 10);
+            const left = down === 0 ? Infinity : down > 1 ? down - 1 : 0;  // 0 : jusqu'à la fin de la section
+            const across = Math.min(MAX_COLSPAN, Math.max(1, parseInt(attr(c, "colspan"), 10) || 1));
+            used = Math.max(used, col + 1);
+            for (let i = 0; i < across; i++, col++) {
+                covered(col);
+                row[col] = i ? [] : kids(c).flatMap(x => inlineOf(x, ctx));
+                if (left) spans.set(col, { left, inl: row[col] });
+            }
+        }
+        for (const later of [...spans.keys()]) if (later >= col) covered(later);
+        return { cells: row, used };
+    }
     function tableOf(table, ctx) {
         const rows = [];
         let nested = false;
+        let single = true;
         const visit = (node) => {
+            const spans = new Map();
             for (const k of kids(node)) {
                 if (!k || k.nodeType !== 1 || isNoise(k, ctx.protect)) continue;
                 const tag = tagOf(k);
                 if (tag === "TR") {
                     const cells = kids(k).filter(c => c.nodeType === 1 && (tagOf(c) === "TD" || tagOf(c) === "TH"));
                     if (cells.some(c => descendants(c).some(d => tagOf(d) === "TABLE"))) nested = true;
-                    rows.push({ header: cells.length > 0 && cells.every(c => tagOf(c) === "TH") || tagOf(node) === "THEAD", cells: cells.map(c => kids(c).flatMap(x => inlineOf(x, ctx))) });
+                    if (cells.length > 1) single = false;
+                    rows.push({ header: cells.length > 0 && cells.every(c => tagOf(c) === "TH") || tagOf(node) === "THEAD", ...placeCells(cells, spans, ctx) });
                 } else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") visit(k);
             }
         };
         visit(table);
-        const cols = Math.max(0, ...rows.map(r => r.cells.length));
+        const cols = Math.max(0, ...rows.map(r => r.used));  // sans les colonnes qu'aucune cellule ne remplit (colspan="100")
         // Tableau de mise en page (une colonne, tableaux imbriqués) : rendu comme un conteneur.
-        if (nested || cols < 2) return blocksOf(kids(table), ctx);
+        if (nested || single) return blocksOf(kids(table), ctx);
         const caption = kids(table).find(k => k.nodeType === 1 && tagOf(k) === "CAPTION");
         ctx.stats.tables++;
         const out = [];

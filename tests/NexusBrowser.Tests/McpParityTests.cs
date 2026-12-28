@@ -890,6 +890,20 @@ public sealed partial class McpParityTests
         finally { File.Delete(destination); }
     }
 
+    /// <summary>A long title cut inside an emoji named a file whose path in the answer ("�") did not exist.</summary>
+    [Fact]
+    public async Task GSuiteFileNameIsNeverCutInsideAnEmoji()
+    {
+        string title = new string('a', 99) + "😀 report";
+        using var session = new EngineSession((_, _) => new JsonObject { ["text"] = "AB", ["title"] = title, ["extension"] = "txt" });
+        var result = await session.CallAsync("browser_export_gsuite", Args("""{"tab_id":7,"max_chars":1}"""));
+        string destination = Path.GetFullPath((string)Payload(result)["data"]!["output_path"]!);
+        Assert.StartsWith(TestEnvironment.Root, destination, StringComparison.OrdinalIgnoreCase);
+        Assert.StartsWith(new string('a', 99) + "_", Path.GetFileName(destination));
+        Assert.True(File.Exists(destination));
+        File.Delete(destination);
+    }
+
     [Fact]
     public async Task DownloadTimestampKeepsAll64Bits()
     {

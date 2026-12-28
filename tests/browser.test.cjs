@@ -10537,3 +10537,100 @@ test('wait_load : une page muette est dite à l\'échéance demandée', async ()
     assert.ok(res.data.waitedMs >= 5000 && res.data.waitedMs < 5200, String(res.data.waitedMs));
     assert.match(res.data.note, /does not answer/);
 });
+
+test('wait_network_idle : onglet fermé ou débogueur détaché pendant l\'attente, jamais « idle »', async () => {
+    const waiting = async (stop) => {
+        let armed = false;
+        let gone = false;
+        const h = harness({}, {virtualTime: true,
+            tabs: {get: async (id) => { if (gone) throw new Error(`No tab with id: ${id}.`); return {id, url: 'https://x.invalid/', status: 'complete', windowId: 10}; }},
+            debuggerSendCommand: async (target, method) => {
+                if (armed && method === 'Network.enable') { armed = false; gone = stop === 'removeTab'; h[stop](1); }
+                return undefined;
+            }});
+        await h.run('eval', {tabId: 1, code: '1'});
+        await h.emit(1, 'Network.requestWillBeSent', {requestId: 'pay', type: 'XHR', timestamp: 1, request: {url: 'https://x.invalid/pay', method: 'POST', headers: {}}});
+        armed = true;
+        const res = await h.run('wait_network_idle', {tabId: 1, timeoutMs: 2000});
+        assert.equal(h.evalInContext('tabInFlightRequests.has(1)'), false);
+        return res;
+    };
+    assert.match((await waiting('removeTab')).error, /^Tab 1 was closed while waiting/);
+    assert.match((await waiting('detachedByChrome')).error, /requests are no longer followed/);
+});
+
+test('iframe de même origine : carte, vision, content et capture par mark dans le repère de la page, échelle du cadre comprise', async () => {
+    const inner = richDom((h) => [h('button', {id: 'in'}, 'Payer'), h('button', {id: 'below'}, 'Plus bas')]);
+    const {h, dom} = richHarness((h) => [h('button', {id: 'out'}, 'Dehors'), h('iframe', {id: 'fr'}), h('iframe', {id: 'low'})]);
+    const frame = dom.byId('fr');
+    Object.assign(frame, {contentDocument: inner.doc, clientLeft: 2, clientTop: 3, offsetWidth: 400, offsetHeight: 300});
+    frame.rect = {x: 300, y: 400, width: 200, height: 150};  // cadre réduit de moitié
+    Object.assign(inner.win, {frameElement: frame, innerWidth: 396, innerHeight: 294});
+    inner.byId('in').rect = {x: 10, y: 20, width: 100, height: 40};
+    inner.byId('below').rect = {x: 10, y: 500, width: 100, height: 40};  // hors de la vue du cadre
+    dom.win.innerHeight = 800;
+    dom.win.location = {href: 'https://x.invalid/'};
+    dom.byId('low').rect = {x: 0, y: 2000, width: 400, height: 300};  // cadre hors de la vue de la page
+    const far = richDom((h) => [h('button', {}, 'Hors de la vue')]);
+    dom.byId('low').contentDocument = far.doc;
+    far.win.frameElement = dom.byId('low');
+    // Origine du contenu : (300 + 2 x 0,5, 400 + 3 x 0,5) ; bouton : (10, 20) x 0,5 en plus.
+    const rect = {x: 306, y: 412, width: 50, height: 20};
+    const map = (await h.run('interactive_map', {tabId: 1})).data.elements;
+    assert.deepEqual(plain(map.map(e => e.label)), ['Dehors', 'Payer']);
+    assert.deepEqual(plain(map[1].rect), rect);
+    assert.deepEqual(plain(map[1].box_2d), [514, 239, 539, 278]);
+    const vision = (await h.run('vision_inspect', {tabId: 1})).data.markers;
+    assert.deepEqual(plain(vision.map(e => e.text)), ['Dehors', 'Payer']);
+    assert.deepEqual(plain(vision[1].rect), rect);
+    const content = (await h.run('content', {tabId: 1})).data.elements.find(e => e.id === 'in');
+    assert.deepEqual([content.frame, plain(content.rect)], ['fr', rect]);
+    // Page de taille inconnue (remesure, barre masquée) puis connue.
+    for (const size of [{}, {clientWidth: 1280, clientHeight: 800}]) {
+        Object.assign(dom.html, size);
+        assert.equal((await h.run('screenshot', {tabId: 1, selector: `#${vision[1].mark}`})).error, undefined);
+        assert.deepEqual(plain(h.calls.filter(c => c.method === 'Page.captureScreenshot').at(-1).params.clip), {...rect, scale: 1});
+    }
+});
+
+// Export of one element of a page, as an agent asks for it.
+async function exported(build, format = 'markdown') {
+    const {h} = richHarness((h) => [h('div', {id: 'x'}, ...build(h))]);
+    const res = await h.run('export_content', {tabId: 1, selector: '#x', format});
+    assert.equal(res.error, undefined, res.error);
+    return res.data.content;
+}
+
+test('export : liste imbriquée directe, <li> enveloppés et contenu hors <li> gardés, dans l\'ordre', async () => {
+    const li = (h, text) => h('li', {}, text);
+    assert.equal(await exported((h) => [h('ul', {}, li(h, 'A'), h('ul', {}, li(h, 'B')), li(h, 'C'))]), '- A\n  - B\n- C');
+    assert.equal(await exported((h) => [h('ul', {}, h('ul', {}, li(h, 'B')), li(h, 'C'))]), '- - B\n- C');
+    assert.equal(await exported((h) => [h('ol', {}, h('div', {}, li(h, 'A'), li(h, 'B')), h('p', {}, 'Note'), '\n  ', li(h, 'C'))]), '1. A\n2. B\n3. Note\n4. C');
+});
+
+test('export : un <br> d\'un bloc de code reste un retour à la ligne', async () => {
+    const build = (h) => [h('pre', {}, h('code', {}, h('span', {}, 'const a = 1;', h('br', {})), h('span', {}, 'const b = 2;', h('br', {}))))];
+    assert.equal(await exported(build), '```\nconst a = 1;\nconst b = 2;\n```');
+    assert.equal(await exported(build, 'text'), 'const a = 1;\nconst b = 2;');
+});
+
+test('export : blocs voisins d\'une cellule séparés, <dl> à groupes <div>', async () => {
+    const table = await exported((h) => [h('table', {}, h('tr', {}, h('th', {}, 'Where'), h('th', {}, 'What')),
+        h('tr', {}, h('td', {}, h('div', {}, 'Paris'), h('div', {}, '2026')), h('td', {}, h('ul', {}, h('li', {}, 'One'), h('li', {}, 'Two')))))]);
+    assert.equal(table, '| Where | What |\n| --- | --- |\n| Paris 2026 | One Two |');
+    assert.equal(await exported((h) => [h('dl', {}, h('div', {}, h('dt', {}, 'Name'), h('dd', {}, 'Bob')), h('dt', {}, 'City'), h('dd', {}, 'Lyon'))]),
+        '**Name**\n\nBob\n\n**City**\n\nLyon');
+});
+
+test('export : rowspan et colspan, chaque valeur sous son en-tête', async () => {
+    const row = (h, ...cells) => h('tr', {}, ...cells.map(c => typeof c === 'string' ? h('td', {}, c) : h('td', c[1], c[0])));
+    const text = (build) => exported((h) => [h('table', {}, ...build(h))], 'text');
+    assert.equal(await text((h) => [row(h, 'Year', 'City', 'Price'), row(h, ['2025', {rowspan: '2'}], 'Paris', '10'), row(h, 'Lyon', '20'), row(h, '2026', 'Nice', '30')]),
+        'Year\tCity\tPrice\n2025\tParis\t10\n2025\tLyon\t20\n2026\tNice\t30');
+    assert.equal(await text((h) => [row(h, 'A', 'B', 'C'), row(h, ['wide', {colspan: '2'}], 'c'), row(h, 'a', ['b', {rowspan: '2', colspan: '2'}]), row(h, 'a2')]),
+        'A\tB\tC\nwide\t\tc\na\tb\t\na2\tb\t');
+    // rowspan=0 : jusqu'à la fin de sa section, pas au-delà ; colspan="100" n'ajoute pas de colonne vide.
+    assert.equal(await text((h) => [h('tbody', {}, row(h, ['x', {rowspan: '0'}], '1'), row(h, '2'), row(h, '3')), h('tbody', {}, row(h, 'y', '4'), row(h, ['Total', {colspan: '100'}]))]),
+        'x\t1\nx\t2\nx\t3\ny\t4\nTotal\t');
+    assert.equal(await text((h) => [row(h, 'A', 'B', 'C'), row(h, '1', '2', ['3', {rowspan: '2'}]), row(h, '4', '5')]), 'A\tB\tC\n1\t2\t3\n4\t5\t3');
+});

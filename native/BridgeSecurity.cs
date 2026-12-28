@@ -625,10 +625,12 @@ public static partial class BridgeSecurity
         ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".lnk", ".url", ".reg", ".cpl", ".sys", ".inf",
     };
 
+    private static readonly string[] OwnOutputFolders = ["exports", "screenshots"];
+
     /// <summary>
     /// Refusal for a file the engine would write (output_path, output): never in a secrets or configuration folder of
     /// the agents (their settings run commands), a system folder or a startup folder, and never a runnable file, since
-    /// what is written may come from a web page. NexusBrowser's own cache stays writable; anything else is free.
+    /// what is written may come from a web page. NexusBrowser's own output folders stay writable; anything else is free.
     /// </summary>
     public static string? OutputRefusal(string fullPath)
     {
@@ -655,7 +657,8 @@ public static partial class BridgeSecurity
         string own = CanonicalPath(Path.Join(home, ".nexus", "nexus-browser"));
         // A whole folder name, never a bare prefix: ~\.nexus\nexus-browser2 passed as the engine's own folder and ~\.awsome
         // was refused as ~\.aws (found by RobustnessTests).
-        if (key == own || key.StartsWith(own + @"\", StringComparison.Ordinal)) return null;
+        // Its output folders only: the bridge token, pairing keys and native host are beside them.
+        if (OwnOutputFolders.Any(folder => key.StartsWith($@"{own}\{folder}\", StringComparison.Ordinal))) return null;
         foreach (var root in roots)
         {
             if (string.IsNullOrEmpty(root)) continue;
