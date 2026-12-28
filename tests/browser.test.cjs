@@ -10634,3 +10634,50 @@ test('export : rowspan et colspan, chaque valeur sous son en-tête', async () =>
         'x\t1\nx\t2\nx\t3\ny\t4\nTotal\t');
     assert.equal(await text((h) => [row(h, 'A', 'B', 'C'), row(h, '1', '2', ['3', {rowspan: '2'}]), row(h, '4', '5')]), 'A\tB\tC\n1\t2\t3\n4\t5\t3');
 });
+
+test('recherche par texte : shadow root, cadre de même origine et bouton <input> trouvés sous un conteneur', async () => {
+    const {h, dom} = richHarness((h) => [
+        h('div', {}, h('div', {}, h('x-card', {id: 'card'}))),
+        h('div', {}, h('iframe', {id: 'frame'})),
+        h('form', {}, h('input', {id: 'go', type: 'submit', value: 'Valider'})),
+        h('p', {}, 'Autre texte')
+    ]);
+    const inside = richDom((h) => [h('div', {}, h('div', {}, h('x-card', {id: 'inner'})), h('span', {}, 'Dans le cadre'))]);
+    const shadowOf = (d, id, text) => {
+        const host = d.byId(id);
+        const box = d.h('div', {}, d.h('span', {}, text));
+        for (const el of [box, ...box.descendants()]) el.rect = {x: 10, y: 10, width: 100, height: 20};
+        host.shadowRoot = {nodeType: 11, host, children: [box], childNodes: [box], querySelectorAll: () => [box, ...box.descendants()]};
+    };
+    shadowOf(dom, 'card', 'Chargement');
+    shadowOf(inside, 'inner', 'Au fond');
+    dom.byId('frame').contentDocument = inside.doc;
+    const count = async (text) => (await h.run('find', {tabId: 1, locator: {text}})).data.count;
+    // browser_wait_for(gone=True) conclut sur ce compte : 0 disait « disparu » d'un texte encore affiché.
+    for (const text of ['Chargement', 'Dans le cadre', 'Au fond', 'Valider', 'Autre texte']) assert.equal(await count(text), 1, text);
+    assert.equal(await count('Absent'), 0);
+});
+
+test('valeur d\'un champ sensible : jamais dans le nom de la ligne, liste ou zone combinée comprises', () => {
+    const dom = richDom((h) => [
+        h('tr', {id: 'card'}, h('td', {}, 'Carte'), h('td', {}, h('input', {role: 'combobox', autocomplete: 'cc-number', value: '4111 1111'}))),
+        h('tr', {id: 'list'}, h('td', {}, 'Carte'), h('td', {}, h('input', {list: 'cards', name: 'cardNumber', value: '4111 1111'}))),
+        h('tr', {id: 'month'}, h('td', {}, 'Mois'), h('td', {}, h('select', {autocomplete: 'cc-exp-month'}, h('option', {}, '09')))),
+        h('tr', {id: 'city'}, h('td', {}, 'Ville'), h('td', {}, h('input', {role: 'combobox', value: 'Lyon'})))
+    ]);
+    dom.doc.querySelectorAll('option')[0].selected = true;
+    const names = plain(['card', 'list', 'month', 'city'].map(id => kit.accessibleName(dom.byId(id))));
+    assert.deepEqual(names, ['Carte', 'Carte', 'Mois', 'Ville Lyon']);
+    // Le nom calculé par Chrome reprend cette valeur : écarté pour cette ligne seulement.
+    const ax = [{el: dom.byId('card'), role: 'row', name: 'Carte 4111 1111'}, {el: dom.byId('city'), role: 'row', name: 'Ville de Chrome'}];
+    const found = (name) => plain(kit.query(dom.doc, {role: 'row', name}, ax).matches.map(m => kit.describe(m).name));
+    assert.deepEqual([found('Carte')[0], found('Ville')[0]], ['Carte', 'Ville de Chrome']);
+});
+
+test('deux champs dans un même libellé : jugés sans se lire l\'un l\'autre sans fin', () => {
+    const dom = richDom((h) => [h('label', {}, 'Phone', h('input', {id: 'a', role: 'combobox', value: '+33'}), h('input', {id: 'b', value: '612'}))]);
+    assert.equal(kit.sensitiveField(dom.byId('a')), false);
+    assert.equal(kit.accessibleName(dom.byId('b')), 'Phone +33');
+    const card = richDom((h) => [h('label', {}, 'Card number', h('input', {id: 'a'}), h('input', {id: 'b'}))]);
+    assert.equal(kit.sensitiveField(card.byId('b')), true);
+});

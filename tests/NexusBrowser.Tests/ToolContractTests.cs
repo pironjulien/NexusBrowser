@@ -536,11 +536,12 @@ public sealed partial class ToolContractTests
             ("browser_fill", """{"selector":"a","value":"x","timeout_ms":45000,"tab_id":1}"""),
             ("browser_check", """{"selector":"a","timeout_ms":20000,"tab_id":1}"""),
             ("browser_wait_download", """{"timeout_ms":48000,"tab_id":1}"""),
+            ("browser_scroll", """{"selector":"a","timeout_ms":30000,"tab_id":1}"""),
             ("browser_wait_load", """{"timeout_ms":1000,"tab_id":1}"""), // never under the ordinary 20 s
         };
         foreach (var (tool, args) in calls) await session.CallAsync(tool, Args(args));
         var timeouts = session.Commands.Where(c => (string?)c["action"] != "cdp-send").Select(c => (double)c["timeout"]!).ToList();
-        Assert.Equal([35.0, 55.0, 35.0, 45.0, 50.0, 25.0, 53.0, 20.0], timeouts);
+        Assert.Equal([35.0, 55.0, 35.0, 45.0, 50.0, 25.0, 53.0, 35.0, 20.0], timeouts);
 
         // The AI apps give up on a tool call after 60 s (Claude, Codex): a wait they would cut is refused, nothing sent.
         foreach (var (tool, extra, wait) in new[] { ("browser_wait_load", "", 60000), ("browser_wait_network_idle", "", 115000), ("browser_wait_download", "", 90000), ("browser_wait_for", ",\"text\":\"x\"", 50001), ("browser_click", ",\"selector\":\"a\"", 200000) })

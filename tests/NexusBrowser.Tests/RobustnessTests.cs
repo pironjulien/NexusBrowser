@@ -517,6 +517,29 @@ public sealed partial class RobustnessTests : IDisposable
         Assert.Contains("a@b.c", shown);
     }
 
+    [Theory]
+    [InlineData("shippingAddress", false)]
+    [InlineData("shopping_list", false)]
+    [InlineData("opinion", false)]
+    [InlineData("passengers", false)]
+    [InlineData("className", false)]
+    [InlineData("pin", true)]
+    [InlineData("userPIN", true)]
+    [InlineData("PINCode", true)]
+    [InlineData("pin_code", true)]
+    [InlineData("userpin", true)]
+    [InlineData("otp2", true)]
+    [InlineData("cardNumber", true)]
+    [InlineData("db-pass", true)]
+    [InlineData("motDePasse", true)]
+    [InlineData("passphrase", true)]
+    [InlineData("SSN", true)]
+    public void OnlyASecretKeyHidesItsValueInTheSummary(string key, bool hidden)
+    {
+        string shown = McpServer.MaskWebMcpInput(new JsonObject { [key] = "the value" })!.ToJsonString();
+        Assert.Equal(!hidden, shown.Contains("the value", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AnyPageFormIsCheckedWithoutFailing()
     {

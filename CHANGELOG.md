@@ -39,10 +39,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `browser_export_gsuite` gives the real path of a file whose long title is cut at an emoji.
 - An invalid `config.toml` of Codex fails Codex alone, with a clear message, and the other AI apps are still set up. A plugin
   choice of Antigravity written as `true` or `false` no longer stops the installation.
+- A text inside a web component or an iframe of the same site, or on an `<input type="submit">`, is found wherever it is in the
+  page. `browser_wait_for(gone=True)` no longer answers that such a text has gone while it is still displayed.
+- An error thrown by a `browser_eval` script or by a tool of the page (WebMCP) is always `unknown`, never `not_done` and safe to
+  resend because of its words. `browser_fill_form` stopped after a first filled field says `partial`.
+- Two fields inside the same `<label>` no longer make a search or a click fail with "Maximum call stack size exceeded".
+- `browser_scroll` waits as long as its `timeout_ms` asks, beyond 20 seconds too.
+- The summary to approve for a tool of the page shows the shipping address, the passengers and the like: they were masked as if
+  they were a PIN or a password.
 
 ### Security
 - `output_path` is refused for NexusBrowser's own files (bridge token, pairing keys, native host, backups): only its `exports` and
   `screenshots` folders can be written.
+- The value of a card or code field with a drop-down list no longer appears in the name of the row or cell around it.
+- The summary to approve for a tool of the page no longer shows as a recipient a card number that it masks elsewhere.
 
 ## [2.51.2] - 2026-12-28
 

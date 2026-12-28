@@ -66,7 +66,13 @@ public sealed partial class McpServer
             return failure.ToJsonString(CompactJson);
         }
         string error = GetString(failure, "error") ?? "";
-        if (PartialTypingError.IsMatch(error))
+        // Thrown by the browser_eval script itself (extension, scriptErrorMessage): it ran, and its text is the page's.
+        if (error.StartsWith("script error", StringComparison.Ordinal))
+        {
+            failure["outcome"] = "unknown";
+            failure["retry_safe"] = false;
+        }
+        else if (PartialTypingError.IsMatch(error))
         {
             failure["outcome"] = "partial";
             failure["retry_safe"] = false;

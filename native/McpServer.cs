@@ -1734,11 +1734,12 @@ public sealed partial class McpServer : IDisposable
                 var p = RequireTabParams(args);
                 p["direction"] = GetString(args, "direction") ?? "down";
                 p["y"] = GetInt(args, "y", 400);
-                p["timeoutMs"] = GetInt(args, "timeout_ms", 1200);
+                int timeoutMs = GetInt(args, "timeout_ms", 1200);
+                p["timeoutMs"] = timeoutMs;
                 if (args["locator"] is not null) p["locator"] = args["locator"]!.DeepClone();
                 if (TryGetInt(args, "mark") is { } mark) p["mark"] = mark;
                 if (GetString(args, "selector") is { } sel) p["selector"] = sel;
-                return await CallBridgeFormattedAsync("scroll", p, 20.0, identity, pid, ct: ct);
+                return await CallBridgeFormattedAsync("scroll", p, 20.0, identity, pid, waitMs: timeoutMs, ct: ct);
             }
 
             case "browser_wait_network_idle":
@@ -2497,6 +2498,7 @@ public sealed partial class McpServer : IDisposable
             result["status"] = "error";
             result["error"] = GetBool(obj, "dialogOpened", false) ? GetString(obj, "message") ?? "A dialog interrupted the page." : $"WebMCP tool failed: {GetString(obj, "error") ?? "tool failed"}";
             if (GetBool(obj, "dialogOpened", false)) result["dialogOpened"] = true;
+            else { result["outcome"] = "unknown"; result["retry_safe"] = false; } // the tool ran: its text never says that nothing was done
         }
         string note = SessionAccords(identity).Read($"tab {parameters["tab_id"]}", data?.ToJsonString(CompactJson));
         if (note.Length > 0) result["untrusted_note"] = note;
@@ -2572,15 +2574,20 @@ public sealed partial class McpServer : IDisposable
         return "";
     }
 
+    private const string MaskedWebMcpValue = "[masked value]";
+
     // Everything under a secret key is masked, objects and arrays included: only the value right under it was, so
     // {"card":{"number":"4111..."}} showed the card number in the summary (found by RobustnessTests).
     internal static JsonNode? MaskWebMcpInput(JsonNode? value, string key = "", bool secret = false)
     {
-        secret |= Regex.IsMatch(key, "pass(word|wd|code)?|pin|otp|cvv|cvc|card|iban|secret|token|ssn", RegexOptions.IgnoreCase);
+        // pass, pin, otp and ssn only at the end of a word: they are also inside "shippingAddress", "passengers", "className",
+        // which the user must be able to read before approving.
+        string words = Regex.Replace(key, "([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])", "$1$3 $2$4");
+        secret |= Regex.IsMatch(words, "pass(w|code|phrase|key|port)|(pin|otp)(code|number)|(passe?|pin|otp|ssn)s?(?![a-z])|cvv|cvc|card|iban|secret|token", RegexOptions.IgnoreCase);
         if (value is JsonObject obj) return new JsonObject(obj.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, MaskWebMcpInput(kv.Value, kv.Key, secret))));
         if (value is JsonArray arr) return new JsonArray(arr.Select(v => MaskWebMcpInput(v, key, secret)).ToArray());
         if (secret && value is not null && value.ToString().Length > 0)
-            return JsonValue.Create("[masked value]");
+            return JsonValue.Create(MaskedWebMcpValue);
         return value?.DeepClone();
     }
 
@@ -2645,14 +2652,15 @@ public sealed partial class McpServer : IDisposable
         string reason = WebMcpReason(definition, GetString(page, "title") ?? "", input);
         if (reason.Length > 0)
         {
-            string raw = input.ToJsonString(CompactJson), shown = MaskWebMcpInput(input)!.ToJsonString(CompactJson);
+            var masked = MaskWebMcpInput(input)!;
+            string raw = input.ToJsonString(CompactJson), shown = masked.ToJsonString(CompactJson);
             string content = "input: " + shown;
             if (raw != shown) content += $" (masked values bound by fingerprint {Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)))[..12]})";
             if (definition["declarative"] is JsonObject declarative && GetString(declarative, "action") is { Length: > 0 } destination)
                 content += $" | submits the form to {(GetString(declarative, "method") ?? "get").ToUpperInvariant()} {destination}";
             string target = (GetString(definition, "name") ?? toolName) + (GetString(definition, "title") is { Length: > 0 } title ? $" ({title})" : "") + $" at {GetString(definition, "origin") ?? "?"}";
             string refusal = SessionAccords(identity).Check(GardeFous.BuildAction("browser", "webmcp tool", target,
-                WebMcpRecipients(input), content, context: PageContext(page)), GetBool(args, "confirm", false), GetString(args, "accord"));
+                WebMcpRecipients(masked).Where(recipient => recipient != MaskedWebMcpValue), content, context: PageContext(page)), GetBool(args, "confirm", false), GetString(args, "accord"));
             if (refusal.Length > 0) throw new AccordRequiredException($"WebMCP tool call, {reason}.\n{refusal}");
         }
         else if (!GetBool(args, "confirm", false) && WebMcpTexts(definition).Any(text => GardeFous.Destroys(text, GetString(page, "title"))))
@@ -2740,11 +2748,21 @@ public sealed partial class McpServer : IDisposable
             AttachPageErrors(envelope, pageErrors, identity, $"tab {tabId}");
             return envelope.ToJsonString(CompactJson);
         }
-        string Failed(string reason) => Answer(new JsonObject
+        string Failed(string reason)
         {
-            ["status"] = "error", ["error"] = reason + ". The following fields were not touched. Earlier fields read back without any gesture: see final_verified (null = unknown). Do not report the form as filled.",
-            ["data"] = new JsonObject { ["fields"] = results.DeepClone(), ["all_verified"] = false },
-        });
+            var envelope = new JsonObject
+            {
+                ["status"] = "error", ["error"] = reason + ". The following fields were not touched. Earlier fields read back without any gesture: see final_verified (null = unknown). Do not report the form as filled.",
+                ["data"] = new JsonObject { ["fields"] = results.DeepClone(), ["all_verified"] = false },
+            };
+            // Earlier fields were filled: "Element not found" for this one never means that nothing was done.
+            if (results.Any(entry => entry is JsonObject field && GetBool(field, "ok", false)))
+            {
+                envelope["outcome"] = UnknownOutcomeError.IsMatch(reason) ? "unknown" : "partial";
+                envelope["retry_safe"] = false;
+            }
+            return Answer(envelope);
+        }
         foreach (var step in steps)
         {
             try

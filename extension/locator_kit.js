@@ -62,6 +62,7 @@ function agyLocatorKit(install) {
         return words.some((w, i) => (SENSITIVE_WORDS.has(w) && (w !== "pin" || pin(i))) || (i > 0 && SENSITIVE_WORDS.has(words[i - 1] + w)));
     }
     const MASKED_VALUE = "[masked value]";
+    let readingLabel = false;
     function sensitiveField(el) {
         if (!el || typeof el !== "object") return false;
         let type = "";
@@ -75,7 +76,13 @@ function agyLocatorKit(install) {
         if (sensitiveName(String(attr(el, "name") || "") + " " + String(attr(el, "id") || ""))) return true;
         // Libellé affiché (« Numéro de carte ») d'un champ au nom neutre ; un long texte n'est pas le nom d'un secret.
         if (SENSITIVE_LABEL_FREE.has(type)) return false;
-        return [norm(attr(el, "aria-label")), labelText(el)].some(t => t.length <= 60 && sensitiveName(t, true));
+        // Le texte du libellé contient les autres champs qu'il entoure, jugés ici à leur tour : sans leur libellé, sinon
+        // deux champs d'un même <label> se liraient l'un l'autre sans fin.
+        if (readingLabel) return false;
+        readingLabel = true;
+        try {
+            return [norm(attr(el, "aria-label")), labelText(el)].some(t => t.length <= 60 && sensitiveName(t, true));
+        } finally { readingLabel = false; }
     }
     function norm(value) {
         return String(value === undefined || value === null ? "" : value).replace(/[\s ]+/g, " ").trim();
@@ -271,8 +278,8 @@ function agyLocatorKit(install) {
     }
     function controlText(el) {
         const role = roleOf(el);
+        if (["textbox", "searchbox", "spinbutton", "combobox", "listbox"].includes(role) && sensitiveField(el)) return "";
         if (role === "textbox" || role === "searchbox" || role === "spinbutton") {
-            if (sensitiveField(el)) return "";
             return el.isContentEditable ? norm(el.textContent) : norm(el.value);
         }
         if (role === "combobox" || role === "listbox") {
@@ -373,6 +380,13 @@ function agyLocatorKit(install) {
             if (t) return t;
         }
         return norm(attr(el, "title") || attr(el, "placeholder") || attr(el, "aria-placeholder"));
+    }
+    /** Nom calculé par Chrome (axPool), sauf s'il peut reprendre la valeur d'un champ sensible contenu dans l'élément. */
+    function nameOf(item) {
+        const el = item.el;
+        if (item.name === undefined || item.name === null) return accessibleName(el);
+        const secret = el.querySelectorAll && Array.from(el.querySelectorAll("input,select,textarea")).some(sensitiveField);
+        return secret ? accessibleName(el) : item.name;
     }
 
     // --- États ----------------------------------------------------------------------------------------------------
@@ -477,31 +491,45 @@ function agyLocatorKit(install) {
     function byText(doc, pat) {
         const out = [];
         const prune = pat.re ? null : pat.text.toLowerCase();
+        // Ce que textContent ne dit pas (shadow root, cadre, bouton <input>), avec ses ancêtres : jamais écarté sur son texte.
+        const untold = new Set();
+        function note(root) {
+            if (prune === null || !root || !root.querySelectorAll) return;
+            for (const el of Array.from(root.querySelectorAll("*"))) {
+                if (!el.shadowRoot && !["IFRAME", "FRAME", "INPUT"].includes(tagOf(el))) continue;
+                for (let n = el; n && !untold.has(n); n = n.parentElement) untold.add(n);
+            }
+        }
         function test(el) {
             const t = ownText(el);
             return t !== null && matches(t, pat);
         }
         function maybe(el) {
-            if (prune === null) return true;
-            const t = norm(el.textContent).toLowerCase();
-            return t.includes(prune) || !!el.shadowRoot || tagOf(el) === "IFRAME";
+            return prune === null || untold.has(el) || norm(el.textContent).toLowerCase().includes(prune);
         }
         function visit(el, frame) {
             if (SKIP.has(tagOf(el))) return false;
             let childHit = false;
             const kids = Array.from(el.children || []);
             for (const c of kids) if (maybe(c) && visit(c, frame)) childHit = true;
-            if (el.shadowRoot) for (const c of Array.from(el.shadowRoot.children || [])) if (visit(c, frame)) childHit = true;
+            if (el.shadowRoot) {
+                note(el.shadowRoot);
+                for (const c of Array.from(el.shadowRoot.children || [])) if (visit(c, frame)) childHit = true;
+            }
             if (tagOf(el) === "IFRAME" || tagOf(el) === "FRAME") {
                 let inner = null;
                 try { inner = el.contentDocument; } catch (_) { /* cadre d'une autre origine : document illisible, ignoré */ }
-                if (inner && inner.body) visit(inner.body, (frame ? frame + " > " : "") + frameLabel(el));
+                if (inner && inner.body) {
+                    note(inner);
+                    visit(inner.body, (frame ? frame + " > " : "") + frameLabel(el));
+                }
                 return false;
             }
             if (!childHit && test(el)) { out.push({ el, frame }); return true; }
             return childHit;
         }
         const body = doc.body || doc.documentElement;
+        note(doc);
         if (body) visit(body, "");
         return out;
     }
@@ -615,7 +643,7 @@ function agyLocatorKit(install) {
             let name = null;
             if (pats.name) {
                 if (loc.anyRole && !role && !roleOf(el)) continue;  // name seul : seulement les éléments qui ont un rôle
-                name = item.name !== undefined && item.name !== null ? item.name : accessibleName(el);
+                name = nameOf(item);
                 if (!matches(name, pats.name)) continue;
             }
             if (pats.hasText && !matches(shownText(el), pats.hasText)) continue;
@@ -780,7 +808,7 @@ function agyLocatorKit(install) {
             const el = item.el;
             const elRole = item.role || roleOf(el);
             if (!elRole || !isVisible(el) || ariaHidden(el)) continue;
-            const name = norm(item.name !== undefined && item.name !== null ? item.name : accessibleName(el));
+            const name = norm(nameOf(item));
             if (!name || name.length > 200) continue;
             const score = likeness(target, folded(name)) + (role && elRole === role ? 0.1 : 0);
             if (score < NEAREST_MIN) continue;

@@ -73,6 +73,16 @@ public sealed class RetryOutcomeTests
         Assert.False((bool)answer["retry_safe"]!);
     }
 
+    [Theory]
+    [InlineData("script error Error: Element not found: .next\n    at <anonymous>:1:1")]
+    [InlineData("script error: Connection refused")]
+    public void AnErrorThrownByTheScriptIsUnknownWhateverItsText(string message)
+    {
+        var answer = Outcome(Error(message), idempotent: false);
+        Assert.Equal("unknown", (string?)answer["outcome"]);
+        Assert.False((bool)answer["retry_safe"]!);
+    }
+
     [Fact]
     public void AnIdempotentToolIsAlwaysSafeAndAnUnrecognizedErrorIsNotGuessed()
     {

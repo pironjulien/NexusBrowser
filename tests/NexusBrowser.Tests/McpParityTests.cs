@@ -250,6 +250,51 @@ public sealed partial class McpParityTests
         Assert.NotEqual(true, (bool?)Payload(result)["retry_safe"]);
     }
 
+    [Theory]
+    [InlineData("Element not found for mark #2", "partial")]
+    [InlineData("Command 'fill' timed out after 20s.", "unknown")]
+    public async Task FillFormStoppedAfterAFilledFieldIsNeverNotDone(string error, string outcome)
+    {
+        using var session = new EngineSession((action, parameters) => action == "fill" && (int)parameters["mark"]! == 2
+            ? throw new InvalidOperationException(error) : new JsonObject { ["verified"] = true });
+        var answer = Payload(await session.CallAsync("browser_fill_form", Args("""{"tab_id":7,"fields":[{"mark":1,"value":"a"},{"mark":2,"value":"b"}]}""")));
+        Assert.Contains(error, (string?)answer["error"]);
+        Assert.Equal(outcome, (string?)answer["outcome"]);
+        Assert.False((bool)answer["retry_safe"]!);
+        // Nothing filled before the missing field: safe to resend once fixed.
+        answer = Payload(await session.CallAsync("browser_fill_form", Args("""{"tab_id":7,"fields":[{"mark":2,"value":"b"}]}""")));
+        Assert.Equal(outcome == "partial" ? "not_done" : "unknown", (string?)answer["outcome"]);
+    }
+
+    private static JsonObject WebMcpPage(string page) => new() { ["result"] = new JsonObject { ["value"] = Args(page) } };
+
+    [Theory]
+    [InlineData("Payment refused by the bank")]
+    [InlineData("no answer after 30000 ms (cancelled)")]
+    public async Task AWebMcpToolThatFailedIsUnknownWhateverItsText(string error)
+    {
+        using var session = new EngineSession((_, parameters) => WebMcpPage(((string)parameters["commandParams"]!["expression"]!).Contains("\"key\":\"k\"", StringComparison.Ordinal)
+            ? $$"""{"supported":true,"failed":true,"error":"{{error}}"}"""
+            : """{"supported":true,"tool":{"name":"lookup","description":"Shows a table","origin":"https://example.test","key":"k"}}"""));
+        var answer = Payload(await session.CallAsync("browser_webmcp_call", Args("""{"tab_id":7,"tool":"lookup","input":{}}""")));
+        Assert.Equal("WebMCP tool failed: " + error, (string?)answer["error"]);
+        Assert.Equal("unknown", (string?)answer["outcome"]);
+        Assert.False((bool)answer["retry_safe"]!);
+    }
+
+    [Fact]
+    public async Task TheWebMcpSummaryHidesTheCardAndShowsTheShippingAddress()
+    {
+        using var session = new EngineSession((_, _) => WebMcpPage("""{"supported":true,"tool":{"name":"pay","description":"Pay the order","origin":"https://example.test","key":"k"}}"""));
+        string text = (await session.CallAsync("browser_webmcp_call", Args(
+            """{"tab_id":7,"tool":"pay","input":{"card":{"number":"4111111111111111"},"shippingAddress":"1 Main Street","email":"buyer@example.test"}}"""))).ToJsonString();
+        Assert.Contains("accord", text);
+        Assert.DoesNotContain("4111", text);
+        Assert.DoesNotContain("to [masked value]", text);
+        Assert.Contains("1 Main Street", text);
+        Assert.Contains("buyer@example.test", text);
+    }
+
     private static JsonObject Button(string name) => new() { ["role"] = "button", ["tag"] = "button", ["name"] = name };
 
     private static JsonObject PageOnly() => new()
