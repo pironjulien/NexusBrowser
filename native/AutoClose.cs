@@ -149,9 +149,13 @@ public sealed partial class BridgeServer
         {
             var tabs = await SendCommandToChromeAsync("list-tabs", new JsonObject(), 5, tab.Owner, housekeeping: true) as JsonArray;
             var state = tabs?.OfType<JsonObject>().FirstOrDefault(t => t["id"] is JsonValue v && v.TryGetValue(out int listed) && listed == id);
+            // A verification page no answer has mentioned yet (a plain read does not look for one): the user's to pass.
+            bool untouched = state is not null && !IsTrue(state["active"]) &&
+                await SendCommandToChromeAsync("check-handoff", new JsonObject { ["tab_id"] = id }, 5, tab.Owner, housekeeping: true) is JsonObject page &&
+                page["handoffRequired"] is JsonValue handoff && handoff.GetValueKind() == JsonValueKind.False;
             // Whether the user has clicked or typed in this page: a form they filled there says so nowhere else, and an ordinary page
             // does not ask before closing. A page that does not answer keeps its tab.
-            bool untouched = state is not null && !IsTrue(state["active"]) &&
+            untouched = untouched &&
                 await SendCommandToChromeAsync("cdp-send", new JsonObject
                 {
                     ["tab_id"] = id, ["method"] = "Runtime.evaluate",
@@ -179,8 +183,9 @@ public sealed partial class BridgeServer
             }
             return true;
         }
-        catch (Exception ex) when (IsNoExtension(ex.Message) || IsReloading(ex.Message) || ex is CommandCancelledException)
+        catch (Exception ex) when (IsNoExtension(ex.Message) || IsReloading(ex.Message) || ex is CommandCancelledException or IOException)
         {
+            // IOException: the extension disconnected meanwhile. The next try reads the tabs again.
             lock (_stateLock) tab.Closing = false;
             return false;
         }

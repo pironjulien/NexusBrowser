@@ -10213,3 +10213,142 @@ test('navigate : la page d\'erreur de Chrome est dite, une page chargée non', a
     assert.equal(loaded.load_failed, undefined);
     assert.equal(loaded.note, undefined);
 });
+
+test('wait_saved : un changement signalé par Gmail est oublié avec sa page, la suivante est jugée pour elle-même', async () => {
+    let pending = null;
+    const h = harness({}, {tabs: GMAIL_TAB, debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) return {result: {value: pending}};
+        if (method === 'Input.dispatchMouseEvent' && params?.type === 'mouseReleased') pending = 'Requests are pending.';
+        return undefined;
+    }});
+    assert.ok((await h.run('click', {tabId: 1, selector: 'button'})).data.unsaved);
+    pending = null;
+    await h.emit(1, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://mail.google.com/'}});
+    // Écriture sans réponse du serveur : rien ne prouve l'enregistrement.
+    h.emit(1, 'Network.requestWillBeSent', {requestId: 'p1', type: 'XHR', wallTime: Date.now() / 1000, request: {url: 'https://mail.google.com/save', method: 'POST'}});
+    assert.equal((await h.run('wait_saved', {tabId: 1, timeoutMs: 300})).data?.saved, null);
+});
+
+test('reload_extension : attend aussi les relevés faits après le geste, sa réponse n\'est pas coupée', async () => {
+    let answered = false;
+    let reloadedBefore = null;
+    let reload = null;
+    const h = harness({}, {tabs: GMAIL_TAB, runtime: {reload() { reloadedBefore = !answered; }}, debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Runtime.evaluate' && /BeforeUnloadEvent/.test(params?.expression || '')) {
+            reload ??= h.run('reload_extension', {drain_s: 10}, INSTALLER);
+            await new Promise(resolve => setTimeout(resolve, 400));
+            return {result: {value: 'Requests are pending.'}};
+        }
+        return undefined;
+    }});
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    answered = true;
+    assert.ok(res.data.unsaved);
+    assert.equal((await reload).data?.reloading, true);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(reloadedBefore, false);
+});
+
+test('clic dans une iframe réduite par CSS : le point suit son échelle (même origine et autre origine)', async () => {
+    for (const sameOriginDocument of [true, false]) {
+        const {h, iframe, attach} = crossOriginHarness({oopif: !sameOriginDocument, sameOriginDocument});
+        // Moitié de sa taille : boîte affichée 400 x 300, mise en page 800 x 600, bordure 2/3 px réduite aussi.
+        Object.assign(iframe, {offsetWidth: 800, offsetHeight: 600});
+        await attach();
+        await h.run('click', {tabId: 1, locator: {role: 'button', name: 'Action cadre', nth: 1}});
+        const press = h.mouse().find(e => e.type === 'mousePressed');
+        assert.deepEqual([press.x, press.y], [100 + (2 + 60) / 2, 200 + (3 + 20) / 2]);
+    }
+});
+
+test('select_option : liste, fieldset ou groupe désactivé refusé sans rien poser ; liste activée entre-temps attendue', async () => {
+    const list = (h, attrs, group = {}) => h('select', {id: 's', ...attrs}, h('option', {value: 'free'}, 'Free'), h('optgroup', group, h('option', {value: 'pro'}, 'Pro')));
+    for (const [build, message] of [
+        [(h) => [list(h, {disabled: ''})], /<select#s> is disabled: nothing was done/],
+        [(h) => [h('fieldset', {disabled: ''}, list(h, {}))], /<select#s> is disabled: nothing was done/],
+        [(h) => [list(h, {}, {disabled: ''})], /Option "Pro" is disabled: nothing was done/]
+    ]) {
+        const {h, dom} = richHarness(build);
+        assert.match((await h.run('select_option', {tabId: 1, selector: '#s', text: 'Pro', timeoutMs: 50})).error || '', message);
+        assert.equal(dom.byId('s').value, 'free');
+        assert.equal(dom.synthetic.length, 0);
+    }
+    const {h, dom} = richHarness((h) => [list(h, {disabled: ''})]);
+    setTimeout(() => { delete dom.byId('s').attrs.disabled; }, 200);
+    assert.equal((await h.run('select_option', {tabId: 1, selector: '#s', text: 'Pro'})).data?.selectedValue, 'pro');
+});
+
+test('onglet fermé pendant son chargement : pas noté comme une anomalie', async () => {
+    let closed = false;
+    const h = harness({}, {virtualTime: true, tabs: {get: async (id) => {
+        if (closed) throw new Error(`No tab with id: ${id}.`);
+        return {id, url: 'https://a.invalid/', windowId: 10, active: false, status: 'loading'};
+    }}});
+    await h.run('create_tab', {url: 'https://a.invalid/'});
+    await h.ctx.sleepMs(50);
+    assert.equal(h.evalInContext('loadingTabs.size'), 1);
+    closed = true;
+    await h.ctx.sleepMs(500);
+    assert.equal(h.evalInContext('loadingTabs.size'), 0);
+    assert.deepEqual(plain(h.evalInContext('swallowedRing.map(e => e.where)')).filter(w => /rendering while loading/.test(w)), []);
+});
+
+test('localisateur par rôle : ordre du document, que l\'arbre d\'accessibilité ait répondu ou non', () => {
+    const dom = richDom((h) => [h('div', {id: 'editor', contenteditable: 'true'}, 'Note'), h('input', {id: 'a'}), h('div', {}, h('input', {id: 'b'})), h('input', {id: 'c'})]);
+    const kit = vm.runInNewContext(harness().evalInContext('SENSITIVE_FIELD_EXPR'), dom.page);
+    const ids = (axPool) => plain(kit.query(dom.doc, {role: 'textbox'}, axPool).matches.map(m => m.el.id));
+    // Arbre rendu en largeur, sans l'éditeur (Chrome ne l'expose pas comme textbox).
+    const ax = ['c', 'a', 'b'].map(id => ({el: dom.byId(id), role: 'textbox', name: id}));
+    assert.deepEqual(ids(null), ['editor', 'a', 'b', 'c']);
+    assert.deepEqual(ids(ax), ids(null));
+    assert.equal(kit.query(dom.doc, {role: 'textbox'}, ax).matches[1].name, null);
+    assert.deepEqual(plain(kit.query(dom.doc, {role: 'textbox', name: 'c'}, ax).matches.map(m => m.el.id)), ['c']);  // nom calculé par Chrome gardé
+});
+
+test('clic dans une iframe hors processus : renvoyé s\'il est perdu, jamais s\'il a touché un autre élément du cadre', async () => {
+    let presses = 0;
+    let dropped = 1;
+    const make = (moved = () => {}) => crossOriginHarness({oopif: true, onCommand: (target, method, params) => {
+        if (method !== 'Input.dispatchMouseEvent') return null;
+        if (params.type === 'mouseMoved') { moved(); return null; }
+        if (params.type === 'mousePressed') presses++;
+        return presses <= dropped ? {} : null;
+    }});
+    const click = {tabId: 1, locator: {role: 'button', name: 'Action cadre', nth: 1}};
+    const lost = make();
+    await lost.attach();
+    const again = await lost.h.run('click', click);
+    assert.equal(again.data.trusted_click, true, JSON.stringify(again));
+    assert.equal(again.data.resent, true);
+    assert.equal(presses, 2);
+    // Le survol affiche une bulle par-dessus le bouton : c'est elle qui reçoit le clic.
+    presses = dropped = 0;
+    const covered = make(() => {
+        const bubble = {tagName: 'DIV', id: 'bubble', parentNode: null, ownerDocument: covered.frame.doc};
+        covered.frame.doc.elementFromPoint = () => bubble;
+    });
+    await covered.attach();
+    const res = await covered.h.run('click', click);
+    assert.equal(res.data.trusted_click, false, JSON.stringify(res));
+    assert.equal(res.data.resent, undefined);
+    assert.equal(presses, 1);
+});
+
+test('groupe de l\'agent créé dans la fenêtre de l\'onglet ; onglet passé dans une autre fenêtre : pas dit remis à sa place', async () => {
+    const groups = [];
+    const place = {id: 5, url: 'https://example.org/', title: 'X', windowId: 20, index: 3, groupId: -1};
+    const h = harness({}, {autoOwn: false, tabs: {
+        get: async () => ({...place}),
+        // Comme Chrome : sans fenêtre donnée, le groupe naît dans la fenêtre courante (10).
+        group: async (p) => { groups.push(plain(p)); place.windowId = p.createProperties?.windowId ?? 10; place.groupId = 101; return 101; },
+        ungroup: async () => { place.groupId = -1; },
+        move: async () => {}
+    }});
+    await h.run('adopt_tab', {tabId: 5, userAsked: true, group: 'Claude'});
+    assert.deepEqual(groups, [{tabIds: [5], createProperties: {windowId: 20}}]);
+    assert.equal(place.windowId, 20);
+    assert.equal((await h.run('release_tab', {tabId: 5})).data.restored, true);
+    await h.run('adopt_tab', {tabId: 5, userAsked: true, group: 'Claude'});
+    place.windowId = 30;  // déplacé par l'utilisateur
+    assert.equal((await h.run('release_tab', {tabId: 5})).data.restored, false);
+});

@@ -891,6 +891,7 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         if (!params?.frame?.parentId && !source.sessionId) {
             resetNetworkTracking(source.tabId);
             writeGestures.delete(source.tabId);
+            unsavedGestures.delete(source.tabId);
             mainDocumentArrived(source.tabId);
         }
         // Cadre hors processus : Chrome n'y annonce pas la fin des mondes. Un numéro d'avant pourrait en désigner un autre.
@@ -1290,6 +1291,16 @@ async function handleCommand(req) {
     if (reloadDraining && !RELOAD_ADMITTED_ACTIONS.has(action)) return { error: RELOADING_MESSAGE };
     const counted = action !== "reload_extension";
     if (counted) commandsRunning++;
+    try {
+        return await runAdmittedCommand(action, params, client);
+    } finally {
+        // Après les relevés qui suivent le geste : un rechargement parti avant eux couperait sa réponse.
+        if (counted && --commandsRunning === 0) for (const wake of [...idleWaiters]) wake();
+    }
+}
+
+/** Commande admise (handleCommand) : son exécution, puis les relevés ajoutés à sa réponse. */
+async function runAdmittedCommand(action, params, client) {
     const tabId = requestedTabId(params);
     if (tabId !== null) tabCommandsInFlight.set(tabId, (tabCommandsInFlight.get(tabId) || 0) + 1);
     // Travail d'agent visible pour l'utilisateur (logo qui tourne) : commandes de page et ouverture d'onglet, jamais
@@ -1315,7 +1326,6 @@ async function handleCommand(req) {
             else tabCommandsInFlight.delete(tabId);
         }
         if (busyAgent) busyEnd(busyAgent);
-        if (counted && --commandsRunning === 0) for (const wake of [...idleWaiters]) wake();
     }
     const visible = tabId !== null && ownedBy(tabOwners.get(tabId), client) ? tabId : null;
     // Evaluation may legitimately return an object containing an error field.
@@ -2508,7 +2518,11 @@ function agyMouseKit(spec, textKit, locatorKit) {
             const cs = v && typeof v.getComputedStyle === "function" ? v.getComputedStyle(fe) : null;
             if (cs) { padL = parseFloat(cs.paddingLeft) || 0; padT = parseFloat(cs.paddingTop) || 0; }
         } catch (_) { /* computed style unavailable (detached frame): no padding offset */ }
-        return { x: r.left + (fe.clientLeft || 0) + padL, y: r.top + (fe.clientTop || 0) + padT };
+        // Cadre agrandi ou réduit (transform) : sa boîte l'est déjà, pas les mesures internes. Moins d'1 px : arrondi d'offsetWidth.
+        const scale = (shown, laid) => shown > 0 && laid > 0 && Math.abs(shown - laid) >= 1 ? shown / laid : 1;
+        const sx = scale(r.width, fe.offsetWidth);
+        const sy = scale(r.height, fe.offsetHeight);
+        return { x: r.left + ((fe.clientLeft || 0) + padL) * sx, y: r.top + ((fe.clientTop || 0) + padT) * sy, sx, sy };
     }
     // Point local (repère du document de l'élément) -> viewport principal ; chaque cadre parent doit aussi être atteint.
     function project(el, lx, ly) {
@@ -2527,8 +2541,8 @@ function agyMouseKit(spec, textKit, locatorKit) {
         let fe = frameOf(w);
         while (fe && depth < 32) {
             const off = frameOffset(fe);
-            x += off.x;
-            y += off.y;
+            x = off.x + x * off.sx;
+            y = off.y + y * off.sy;
             depth++;
             const parent = viewOf(fe);
             if (check) {
@@ -2927,8 +2941,8 @@ function agyMouseKit(spec, textKit, locatorKit) {
         let reason = null;
         let depth = 0;
         for (const p of spec.points || []) {
-            const x = off.x + Number(p.x);
-            const y = off.y + Number(p.y);
+            const x = off.x + Number(p.x) * off.sx;
+            const y = off.y + Number(p.y) * off.sy;
             if (spec.check !== false) {
                 const hit = deepHit(own.doc, x, y);
                 if (hit === null) { reason = reason || "frame outside the viewport"; continue; }
@@ -3123,6 +3137,10 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return state();
         }
         if (op === "selectOption") {
+            // L'utilisateur ne pourrait pas choisir, et un champ désactivé n'est pas envoyé : attendu (editOperation), puis refusé.
+            if (lk ? lk.disabledOf(el) : el.disabled) {
+                return { disabled: true, error: "<" + (describe(el) || "element") + "> is disabled: nothing was done." };
+            }
             let options = Array.from(el.options || []);
             if (kind !== "select" && !options.length && typeof el.querySelectorAll === "function") {
                 // Composant qui expose value et des <option> (ou équivalents) : même traitement que l'ancien chemin.
@@ -3141,7 +3159,11 @@ function agyMouseKit(spec, textKit, locatorKit) {
                 || options.find(o => want.text !== undefined && want.text !== null && n(textOf(o)).includes(n(want.text)))
                 || (Number.isInteger(want.index) ? options[want.index] : undefined);
             if (!match) return { error: "No option matches " + JSON.stringify(want) + " (options: " + options.slice(0, 15).map(o => JSON.stringify(textOf(o))).join(", ") + ")" };
-            if (match.disabled) return { error: "Option " + JSON.stringify(textOf(match)) + " is disabled" };
+            // option.disabled reste faux dans un <optgroup disabled>.
+            const group = match.parentElement;
+            if (match.disabled || (group && tagUp(group) === "OPTGROUP" && group.disabled)) {
+                return { error: "Option " + JSON.stringify(textOf(match)) + " is disabled: nothing was done." };
+            }
             el.value = valueOf(match);
             match.selected = true;
             const Ev = own.win.Event || (typeof Event !== "undefined" ? Event : null);
@@ -3559,7 +3581,8 @@ async function startLoading(tabId) {
     focusEmulatedTabs.add(sessionKey(target));
     // Surveillé tout de suite : une page bloquée (boîte, script sans fin) ne répond pas à la commande.
     Promise.all([watchLoading(tabId, load), chrome.debugger.sendCommand(target, "Emulation.setFocusEmulationEnabled", { enabled: true })]).catch(async error => {
-        swallowed("rendering while loading", error);
+        // Onglet fermé pendant son chargement : rien d'anormal (la plupart des lignes du journal en 2.51).
+        if (!/No tab with (given )?id/i.test(String(error?.message || error))) swallowed("rendering while loading", error);
         if (loadingTabs.get(tabId) === load) await endLoading(tabId);
     });
 }
@@ -4632,13 +4655,14 @@ async function performMouseAction(params, options) {
     // Page principale : perdu seulement si le document n'a rien vu (un élément redessiné reçoit le clic sans que la sonde le
     // compte) et si Chrome n'a jamais compté d'appui, ni avant ni après. Sans ces deux preuves, jamais de relance : le clic
     // partirait deux fois.
-    const lost = (p) => !!p && (quick ? p.any === 0 && p.untouched === true : p.seen.length === 0);
+    // Cadre hors processus : le document du cadre n'a rien vu ; un appui reçu par un autre élément n'est pas perdu.
+    const lost = (p) => !!p && p.any === 0 && (!quick || p.untouched === true);
     if (kind !== "hover" && (quick || (root.key !== "top" && root.sessionId)) && lost(probe)) {
         // Iframe hors processus : son processus de rendu prend parfois l'émulation du focus après le premier clic
         // (mesuré le 16/10 : environ 1 premier clic sur 5 perdu). La sonde prouve qu'AUCUN événement (pas même
-        // pointerdown) n'a atteint l'élément, dont le point a été vérifié : une seule relance, sans doublon possible.
-        // Le premier clic part sans attendre la prise de l'émulation (quickFocus) : jusqu'à deux relances, chacune
-        // seulement si la sonde prouve que rien n'est arrivé, comme avant l'attente fixe plus une relance.
+        // pointerdown) n'a atteint le document du cadre, et le point a été vérifié : pas de doublon possible.
+        // Le premier clic part sans attendre la prise de l'émulation (quickFocus) : une relance toutes les 150 ms pendant
+        // 1,2 s, chacune seulement si la sonde prouve que rien n'est arrivé.
         // Page principale : une seule relance.
         const retryMs = quick ? FOCUS_RETRY_STEP_MS : 2 * FOCUS_EMULATION_CHILD_SETTLE_MS;
         for (let waited = 0; waited < retryMs && lost(probe); waited += FOCUS_RETRY_STEP_MS) {
@@ -5141,7 +5165,8 @@ async function groupTabs(params = {}) {
     if (groupId !== null) {
         groupId = await chrome.tabs.group({ tabIds: /** @type {[number, ...number[]]} */ (tabIds), groupId });
     } else {
-        groupId = await chrome.tabs.group({ tabIds: /** @type {[number, ...number[]]} */ (tabIds) });
+        // Sans fenêtre donnée, Chrome crée le groupe dans la fenêtre courante et y emmène l'onglet.
+        groupId = await chrome.tabs.group({ tabIds: /** @type {[number, ...number[]]} */ (tabIds), ...(windowId ? { createProperties: { windowId } } : {}) });
     }
 
     // Titre, couleur et repli ne sont annoncés que s'ils ont vraiment été appliqués (relus dans la réponse de Chrome).
@@ -5417,14 +5442,16 @@ async function adoptTab(params = {}, client = null) {
 async function restoreAdoptedPlace(tabId, restore) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; }
+    // Passé dans une autre fenêtre, peut-être par l'utilisateur : laissé là, et pas dit remis à sa place.
+    let back = tab.windowId === restore.windowId;
     if (restore.groupId >= 0) {
-        try { await chrome.tabs.group({ tabIds: [tabId], groupId: restore.groupId }); }
+        try { await chrome.tabs.group({ tabIds: [tabId], groupId: restore.groupId }); back = true; }
         catch (_) { if (tab.groupId >= 0) await chrome.tabs.ungroup?.(tabId)?.catch?.(() => {}); }  // groupe disparu
     } else if (Number.isInteger(tab.groupId) && tab.groupId >= 0) {
         await chrome.tabs.ungroup?.(tabId);
     }
     if (tab.windowId === restore.windowId && chrome.tabs.move) await chrome.tabs.move(tabId, { index: restore.index });
-    return true;
+    return back;
 }
 
 /**
@@ -9160,7 +9187,7 @@ async function editOperation(params, locate, op, extra, timeoutMs) {
         let res;
         for (;;) {
             res = await locateAndRun(target, locate, runEdit);
-            if (res?.__dialog || res?.success || !(res?.notFound) || Date.now() - start >= timeoutMs) break;
+            if (res?.__dialog || res?.success || !(res?.notFound || res?.disabled) || Date.now() - start >= timeoutMs) break;
             await sleepMs(MOUSE_RETRY_MS);
         }
         if (res?.__dialog) return { data: dialogInterruption(res.__dialog) };

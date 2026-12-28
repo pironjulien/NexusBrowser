@@ -529,10 +529,16 @@ function agyLocatorKit(install) {
             pool = byText(doc, pats.text);
         } else {
             // Arbre d'accessibilité de Chrome d'abord (rôle et nom calculés par Chrome), puis le DOM pour ce qu'il
-            // ne couvre pas (ex. contenteditable sans rôle, que Chrome n'expose pas comme textbox).
-            pool = axPool ? axPool.slice() : [];
-            const known = new Set(pool.map(item => item.el));
-            walk(doc, (el, frame) => { if (!SKIP.has(tagOf(el)) && !known.has(el)) pool.push({ el, frame }); });
+            // ne couvre pas (ex. contenteditable sans rôle, que Chrome n'expose pas comme textbox). Ordre du parcours du DOM :
+            // nth vise le même élément que l'arbre ait répondu ou non. À la fin, ce que le parcours n'atteint pas.
+            pool = [];
+            const known = new Map((axPool || []).map(item => [item.el, item]));
+            walk(doc, (el, frame) => {
+                if (SKIP.has(tagOf(el))) return;
+                pool.push(known.get(el) || { el, frame });
+                known.delete(el);
+            });
+            pool.push(...known.values());
         }
         const out = [];
         for (const item of pool) {

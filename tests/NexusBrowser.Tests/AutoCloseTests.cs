@@ -26,6 +26,7 @@ public sealed class AutoCloseTests : IDisposable
         public bool UsersOwn;         // the site was open in the user's tab: taken over
         public JsonNode? Touched = false;  // navigator.userActivation.hasBeenActive
         public Action? BeforeClosing;
+        public Action? BeforeListing;
         public string[] Reclaimed = [];
         private int _next = 100;
 
@@ -40,7 +41,7 @@ public sealed class AutoCloseTests : IDisposable
                     case "cdp_send": return new JsonObject { ["result"] = new JsonObject { ["type"] = "boolean", ["value"] = Touched?.DeepClone() } };
                     case "create_tab" when UsersOwn: Tabs[++_next] = false; return new JsonObject { ["id"] = _next, ["adopted"] = true, ["reused_user_tab"] = true };
                     case "create_tab": Tabs[++_next] = false; return new JsonObject { ["id"] = _next };
-                    case "list_tabs": return new JsonArray([.. Tabs.Select(t => (JsonNode)new JsonObject { ["id"] = t.Key, ["active"] = t.Value, ["owner"] = "Codex", ["state"] = "mine" })]);
+                    case "list_tabs": BeforeListing?.Invoke(); return new JsonArray([.. Tabs.Select(t => (JsonNode)new JsonObject { ["id"] = t.Key, ["active"] = t.Value, ["owner"] = "Codex", ["state"] = "mine" })]);
                     case "close_tab" when AsksBeforeClosing: return new JsonObject { ["success"] = false, ["dialogOpened"] = true };
                     case "close_tab": BeforeClosing?.Invoke(); Tabs.Remove((int)p!["tab_id"]!); return new JsonObject { ["success"] = true };
                     case "heartbeat": return new JsonObject { ["alive"] = true, ["reclaimed"] = new JsonArray([.. Reclaimed.Select(id => (JsonNode)int.Parse(id, System.Globalization.CultureInfo.InvariantCulture))]) };
@@ -86,6 +87,33 @@ public sealed class AutoCloseTests : IDisposable
             await Bridge.DisposeAsync();
             Stop.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task AnExtensionLostDuringTheClosingDoesNotEndTheWatch()
+    {
+        await using var rig = await StartAsync(400);
+        rig.BeforeListing = () => { rig.BeforeListing = null; rig.Ws.Abort(); };
+        int tab = await rig.OpenAsync();
+        await rig.Responder.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        rig.Ws.Dispose();
+        rig.Ws = await FakeExtension.ConnectAsync(rig.Bridge.WsPort);
+        var (_, _, channel) = await FakeExtension.HandshakeAsync(rig.Ws, BridgeSecurity.LoadOrCreateToken(_dir["token"]), "native", "service_worker");
+        rig.Responder = FakeExtension.RespondAsync(rig.Ws, channel, rig.Received, rig.Answer, rig.Stop.Token);
+        await rig.UntilAsync(() => !rig.Open(tab), "the tab never closed");
+    }
+
+    [Fact]
+    public async Task AVerificationPageThatNoAnswerMentionedStays()
+    {
+        await using var rig = await StartAsync(300);
+        rig.Verification = true;
+        int tab = await rig.OpenAsync();
+        await rig.SendAsync("content", new JsonObject { ["tab_id"] = tab });
+        await rig.UntilAsync(() => rig.Actions.Contains("check_handoff"), "the page was never asked");
+        await Task.Delay(700, TestContext.Current.CancellationToken);
+        Assert.True(rig.Open(tab));
+        Assert.DoesNotContain("close_tab", rig.Actions);
     }
 
     private async Task<Rig> StartAsync(int idleMs)

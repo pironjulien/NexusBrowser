@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Clicks, hovers and drags land on the right spot in an iframe that the page shrinks or enlarges with a CSS transform.
+- A click in an iframe of another site is no longer sent again, up to eight times, when another element of that frame received it.
+- `nth` in a role locator follows the order of the page, so it no longer changes target depending on Chrome's accessibility tree.
+- `browser_select_option` waits for a disabled list, then refuses it (or an option of a disabled group) instead of answering success.
+- An agent's tab group is created in the window of the tab: with two windows, a user's tab taken over no longer moves to the
+  other one. `browser_release_tab` says `restored: false` for a tab that is now in another window.
+- `browser_wait_for(saved=True)` forgets a change that Gmail reported once the tab shows another page.
+- `browser_new_tab(auto_close=True)`: a verification page stays open even when no answer had mentioned it, and an extension that
+  disconnects at the wrong moment no longer stops the closing of the other tabs.
+- An extension update no longer cuts the answer of a click that has just been done.
+- A tab closed while it loads is no longer logged as an anomaly.
+
 ## [2.51.2] - 2026-12-28
 
 ### Fixed
