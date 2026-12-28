@@ -507,7 +507,7 @@ public sealed partial class McpServer
             return envelope.ToJsonString(CompactJson);
         }
         var changes = new JsonObject();
-        foreach (string key in new[] { "changes", "added", "removed", "snapshot" })
+        foreach (string key in new[] { "changes", "added", "removed", "snapshot", "note" })
             if (data[key] is { } value) changes[key] = value.DeepClone();
         envelope["changes"] = changes;
         if (GetString(snap, "untrusted_note") is { } note && envelope["untrusted_note"] is null) envelope["untrusted_note"] = note;

@@ -2312,6 +2312,22 @@ public sealed partial class McpServer : IDisposable
                 spec["mark"] = mark;
             }
             var aimed = await ProbeTriggerAsync(WithShortcuts(spec), tabId, identity, pid, ct);
+            if (GetBool(aimed, "stale", false) && spec["mark"] is { } staleMark)
+            {
+                // The page replaced the marked element: the extension would act on the one that took its place. A read-back makes it
+                // find that one now (recoverMark), so its own dialog and form are read, not those of the removed element.
+                string? why = null;
+                try
+                {
+                    await CallBridgeRawAsync("field-state", new JsonObject
+                    {
+                        ["mark"] = staleMark.DeepClone(), ["expect"] = new JsonObject { ["checked"] = true }, ["timeoutMs"] = 0, ["tab_id"] = tabId,
+                    }, 20, identity, pid, ct);
+                }
+                catch (Exception ex) when (Boundary.Recoverable(ex)) { why = ex.Message; } // not found again, or no state to read: the second reading tells
+                aimed = await ProbeTriggerAsync(spec, tabId, identity, pid, ct);
+                if (why is not null && GetBool(aimed, "stale", false)) aimed["reason"] = why;
+            }
             if (!GetBool(aimed, "twin", false)) return [aimed];
             // An extension up to 2.48.0 types in the first match, hidden or not: checked too.
             spec["index"] = 0;
@@ -2916,17 +2932,16 @@ public sealed partial class McpServer : IDisposable
             return WithOutcome(ErrorJson("until needs a tab: give tab_id to the batch (or to its steps). Nothing was done."), false);
 
         int? defaultTab = TryGetInt(args, "tab_id");
-        // Without a batch tab, the condition is read where it is read after a pass, in the tab of the last step that names one:
+        // The condition is read where it is read after a pass, in the tab of the last step (its own, else the batch's):
         // before the first pass too. Left unread there, a "Next" went one page past the one already showing the result (28/12/2026).
         // Not when the steps start by taking or loading that tab, or by answering its dialog: before them it shows nothing of use,
         // or cannot be read.
         int? lastTab = defaultTab;
-        if (until is not null && defaultTab is null)
+        int? TabOf(JsonNode? step) => TryGetInt(step?["args"] as JsonObject, "tab_id") ?? defaultTab;
+        if (until is not null && steps.Select(TabOf).LastOrDefault(tab => tab is not null) is int stepsTab)
         {
-            var naming = steps.Where(step => TryGetInt(step?["args"] as JsonObject, "tab_id") is not null).ToList();
-            int? stepsTab = TryGetInt(naming[^1]!["args"] as JsonObject, "tab_id");
-            string? opens = naming.First(step => TryGetInt(step!["args"] as JsonObject, "tab_id") == stepsTab)!["tool"]?.ToString();
-            if (opens is not ("browser_adopt_tab" or "browser_navigate" or "browser_reload" or "browser_handle_dialog" or "browser_wait_load")) lastTab = stepsTab;
+            string? opens = steps.First(step => TabOf(step) == stepsTab)?["tool"]?.ToString();
+            lastTab = opens is "browser_adopt_tab" or "browser_navigate" or "browser_reload" or "browser_handle_dialog" or "browser_wait_load" ? null : stepsTab;
         }
         bool keepAll = GetBool(args, "keep_all", false);
         var results = new JsonArray();
@@ -3010,7 +3025,7 @@ public sealed partial class McpServer : IDisposable
         {
             if (index > 0 && TimeUp()) return await TimeLimitAsync(index);
             var stepObj = steps[index] as JsonObject;
-            string? toolName = stepObj?["tool"]?.GetValue<string>();
+            string? toolName = stepObj is null ? null : GetString(stepObj, "tool");
             var stepArgs = (stepObj?["args"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject();
 
             if (string.IsNullOrEmpty(toolName) || toolName == "browser_batch")

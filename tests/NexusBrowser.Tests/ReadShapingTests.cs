@@ -449,6 +449,20 @@ public sealed class ReadShapingTests : IDisposable
     }
 
     [Fact]
+    public async Task IncludeChangesSaysThatIframesWereNotCompared()
+    {
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "axtree" => new JsonObject { ["changes"] = "none", ["note"] = "1 iframe(s) not compared" },
+            "cdp-send" => new JsonObject { ["result"] = new JsonObject { ["value"] = new JsonObject { ["success"] = true, ["label"] = "Go", ["clickable"] = true } } },
+            _ => new JsonObject { ["success"] = true },
+        });
+        var click = Payload(await session.CallAsync("browser_click", Args("""{"tab_id":1,"selector":"#go","include_changes":true}""")));
+        Assert.Equal("none", (string?)click["changes"]!["changes"]);
+        Assert.Equal("1 iframe(s) not compared", (string?)click["changes"]!["note"]);
+    }
+
+    [Fact]
     public async Task AnActionThatOpensADialogReadsNoChangesBehindIt()
     {
         // 25 s went by before: the page answers nothing until the dialog is closed.

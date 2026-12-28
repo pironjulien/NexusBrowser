@@ -61,7 +61,7 @@ async function webmcpProbe(spec) {
     const abort = new AbortController();
     let timer;
     const late = new Promise((_, reject) => {
-        timer = setTimeout(() => { abort.abort(); reject(new Error(`no answer after ${spec.timeoutMs} ms (cancelled)`)); }, spec.timeoutMs);
+        timer = setTimeout(() => { abort.abort(); reject(new Error(`no answer after ${spec.timeoutMs} ms (cancel requested: the tool may have acted)`)); }, spec.timeoutMs);
     });
     try {
         const output = await Promise.race([mc.executeTool(tool, spec.input || {}, { signal: abort.signal }), late]);

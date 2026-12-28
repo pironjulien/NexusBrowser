@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using NexusBrowser.Native;
 using Xunit;
 
@@ -332,6 +333,53 @@ public sealed class OutwardGuardTests
         Assert.True((bool)session.Commands.Single(c => (string)c["action"]! == "find")["params"]!["around"]!);
         string probe = (string)session.Commands.First(c => (string)c["action"]! == "cdp-send")["params"]!["commandParams"]!["expression"]!;
         Assert.EndsWith("""({"tag":"div","keys":["Alt\u002BS"],"typed":true,"box":{"x":1,"y":2,"width":3,"height":4},"point":{"x":2.5,"y":4}})""".Replace("\\u002B", "+"), probe.Replace("\\u002B", "+"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("{\"tab_id\":7,\"mark\":4}")]
+    [InlineData("{\"tab_id\":7,\"selector\":\"#4\"}")]
+    public async Task AReplacedMarkIsCheckedOnTheElementThatWillBeClicked(string args)
+    {
+        // Only the button was redrawn: "OK" alone says nothing, the dialog around the new one asks to send.
+        bool found = false;
+        JsonObject? readBack = null;
+        using var session = new EngineSession((action, parameters) =>
+        {
+            if (action == "field-state") { readBack = parameters; found = true; throw new InvalidOperationException("The mark points to a label or a container"); }
+            if (action != "cdp-send") return new JsonObject();
+            return found ? Value("""{"success":true,"label":"OK","clickable":true,"controls":[{"name":"OK","kind":"button","dialog":{"texts":["Send this message?"],"buttons":["OK","Cancel"],"options":[]}}]}""")
+                : Value("""{"success":false,"notFound":true,"stale":true,"reason":"The page replaced the marked element"}""");
+        });
+        Assert.True(Asked(await session.CallAsync("browser_click", Json(args))));
+        Assert.Equal(4, (int)readBack!["mark"]!);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
+    [Fact]
+    public async Task AReplacedMarkThatIsNotFoundAgainIsRefusedWithItsReason()
+    {
+        using var session = new EngineSession((action, _) => action == "field-state"
+            ? throw new InvalidOperationException("Mark #4 is stale: the page replaced its element and no button \"OK\" is left")
+            : Value("""{"success":false,"notFound":true,"stale":true,"reason":"The page replaced the marked element"}"""));
+        var answer = Payload(await session.CallAsync("browser_click", Json("""{"tab_id":7,"mark":4,"timeout_ms":0}""")));
+        Assert.Contains("no button \"OK\" is left. Nothing was done.", (string?)answer["error"]);
+        Assert.Equal("not_done", (string?)answer["outcome"]);
+        Assert.DoesNotContain("click", session.Actions);
+    }
+
+    [Fact]
+    public async Task ADateChangedAfterTheAccordVoidsItsToken()
+    {
+        string day = "2027-01-10";
+        using var session = new EngineSession((action, _) => action == "cdp-send"
+            ? Value($$"""{"success":true,"label":"Book now","clickable":true,"form":true,"submits":["Book now"],"fields":[{"label":"Arrival","type":"date","value":"{{day}}"}]}""")
+            : new JsonObject());
+        var asked = Payload(await session.CallAsync("browser_click", Json("""{"tab_id":7,"selector":"#b"}""")));
+        Assert.Contains("Arrival: 2027-01-10", (string?)asked["error"]);
+        string token = Regex.Match((string)asked["error"]!, "accord=\"([a-f0-9]+)\"").Groups[1].Value;
+        day = "2027-01-17";
+        Assert.True(Asked(await session.CallAsync("browser_click", Json($$"""{"tab_id":7,"selector":"#b","confirm":true,"accord":"{{token}}"}"""))));
+        Assert.DoesNotContain("click", session.Actions);
     }
 
     /// <summary>The extension types in the only visible match of a selector, one up to 2.48.0 in the first: Enter is checked in the

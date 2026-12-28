@@ -10,7 +10,8 @@ namespace NexusBrowser.Native;
 /// </summary>
 public static class StructureMeasure
 {
-    private static readonly HashSet<string> NoDataTypes = new(StringComparer.Ordinal) { "checkbox", "radio", "button", "submit", "reset", "image", "hidden", "search", "range", "color", "select-one" };
+    private static readonly HashSet<string> NoDataTypes = new(StringComparer.Ordinal) { "checkbox", "radio", "button", "submit", "reset", "image", "hidden", "search", "range", "color", "select-one",
+        "date", "month", "week", "time", "datetime-local" };
 
     /// <summary>What the structure says is leaving, as fixed words joined by commas; "" when nothing is, "unread" when the
     /// page's structure could not be read (a cross-origin frame).</summary>

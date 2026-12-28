@@ -467,8 +467,9 @@ function triggerProbe(spec) {
         if (!a || tag(a) === "BODY" || tag(a) === "HTML") return { ...notFound("No element has focus"), ...openDialog() };
         el = a;
     }
-    // Mark d'un élément que la page a remplacé : l'extension tape dans son remplaçant, dont le formulaire n'est pas celui lu ici.
-    if (spec.typed && el.isConnected === false) return notFound("The page replaced the marked element: run browser_interactive_map or browser_axtree again");
+    // Mark d'un élément que la page a remplacé : l'extension agit sur son remplaçant, dont la boîte et le formulaire ne sont pas
+    // ceux lus ici. stale : le serveur fait retrouver le remplaçant, puis relit.
+    if (el.isConnected === false) return { ...notFound("The page replaced the marked element: run browser_interactive_map or browser_axtree again"), stale: true };
     if (spec.typed) el = editTarget(el);
     // La frappe va aussi dans un élément éditable qui a un rôle de contrôle (nom d'une page ou d'un onglet, renommé sur place).
     const typable = isField(el) || (!!spec.typed && writable(el));
@@ -501,6 +502,9 @@ function triggerProbe(spec) {
         const found = [];
         for (const n of deepDescendants(root)) {
             if (isField(n) && (!n.isContentEditable || isHost(n))) { found.push({ f: n }); continue; }
+            // Une date ou une case cochée part avec le formulaire : montrée et liée à l'accord, jamais un destinataire.
+            if (isPicker(n)) { found.push({ f: n, picked: true }); continue; }
+            if (tag(n) === "INPUT" && ["checkbox", "radio"].includes(typeOf(n))) { if (n.checked) found.push({ f: n, ticked: true }); continue; }
             if (tag(n) !== "IFRAME" || hidden(n)) continue;
             let inner = null, size = null;
             try { size = n.getBoundingClientRect(); } catch (_) {}
@@ -566,10 +570,16 @@ function triggerProbe(spec) {
     const RECIPIENT = /(^|[^a-z])(to|cc|bcc|recipients?|destinataires?|emails?|e-mail|mail|phone|tel|mobile|numero)([^a-z]|$)/i;
     if (container) {
         submits = (owned.length ? owned : buttonsIn(container)).slice(0, 20).map(nameOf).filter(Boolean);
-        for (const { f, label: frame, rich } of writtenFields(container).slice(0, 40)) {
+        for (const { f, label: frame, rich, picked, ticked } of writtenFields(container)) {
             const type = rich ? "contenteditable" : typeOf(f) || (f.isContentEditable ? "contenteditable" : tag(f).toLowerCase());
             const label = frame || nameOf(f) || clip(attr(f, "name") || attr(f, "id"), 80);
+            if (ticked) {
+                // Un bouton radio se lit avec son groupe : « Oui » seul ne dit pas à quelle question.
+                fields.push(type === "radio" && attr(f, "name") ? { label: clip(attr(f, "name"), 80), type, value: nameOf(f) || clip(f.value, 80) } : { label, type, value: "checked" });
+                continue;
+            }
             if (sensitive(f)) { fields.push({ label, type, masked: true }); continue; }
+            if (picked) { fields.push({ label, type, value: clip(f.value, 80) }); continue; }
             let value;
             if (tag(f) === "SELECT") {
                 const opts = Array.from(f.options || []);

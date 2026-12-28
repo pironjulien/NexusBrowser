@@ -2877,6 +2877,23 @@ test("trigger_probe.js (accord des gestes sortants) : lecture sans geste du déc
     const typed = tf({});
     assert.deepEqual([typed.field, typed.submits], [true, ['Submit']]);
 });
+test("trigger_probe.js : dates, cases et boutons radio cochés, et champs au-delà du quarantième, font partie de ce qui part", () => {
+    const dom = richDom((h) => [h('form', {id: 'book'},
+        ...Array.from({length: 42}, (_, i) => h('input', {id: 'e' + i, 'aria-label': 'Empty ' + i})),
+        h('input', {id: 'day', type: 'date', 'aria-label': 'Phone call day'}), h('input', {type: 'month', id: 'exp', autocomplete: 'cc-exp', 'aria-label': 'Expiry'}),
+        h('input', {type: 'checkbox', id: 'pub', name: 'email', checked: '', 'aria-label': 'Make public'}), h('input', {type: 'checkbox', id: 'off', 'aria-label': 'Gift'}),
+        h('input', {type: 'radio', id: 'r1', name: 'delivery', checked: '', 'aria-label': 'Express'}), h('input', {type: 'radio', id: 'r2', name: 'delivery', 'aria-label': 'Standard'}),
+        h('textarea', {id: 'why', 'aria-label': 'Message'}), h('button', {id: 'go', type: 'submit'}, 'Submit'))]);
+    dom.byId('day').value = '2027-01-10';
+    dom.byId('exp').value = '2029-05';
+    dom.byId('why').value = 'Hello';
+    const read = triggerProbeOf(dom)({selector: '#go'});
+    assert.deepEqual(read.fields.filter(f => f.value || f.masked), [
+        {label: 'Phone call day', type: 'date', value: '2027-01-10'}, {label: 'Expiry', type: 'month', masked: true},
+        {label: 'Make public', type: 'checkbox', value: 'checked'}, {label: 'delivery', type: 'radio', value: 'Express'},
+        {label: 'Message', type: 'textarea', value: 'Hello'}]);
+    assert.deepEqual(read.recipients, []);
+});
 test("trigger_probe.js : bouton d'un composant web (texte rendu par un slot ou dans la shadow root) lu quel que soit le ciblage", async () => {
     // Partner Center, 26/10 : <he-card> contient <he-button> dont le <button> est dans la shadow root et affiche, par
     // un <slot>, le texte « Publier maintenant » placé dans le DOM clair. Le bouton lui-même n'a aucun texte DOM.
@@ -6514,6 +6531,22 @@ test('mark périmée : élément remplacé retrouvé par rôle et nom, dit dans 
     assert.equal(res.error, undefined);
     assert.deepEqual(plain(res.data.recovered_mark), {mark, role: 'button', name: 'Enregistrer'});
     assert.deepEqual(dom.trusted.filter(t => t.type === 'click').map(t => t.el.id), ['save2']);
+});
+
+test('mark périmée : la sonde de l\'accord le dit, une relecture retrouve le remplaçant, et le clic dit encore recovered_mark', async () => {
+    const {h, dom} = richHarness((h) => [h('button', {id: 'save'}, 'Enregistrer')]);
+    const map = await h.run('interactive_map', {tabId: 1, viewportOnly: false});
+    const mark = map.data.elements[0].mark;
+    replaceButton(dom, 'save', 'save2', 'Enregistrer');
+    const probe = async () => (await h.run('cdp_send', {tabId: 1, method: 'Runtime.evaluate', mark,
+        commandParams: {expression: `(${TRIGGER_PROBE})({"mark":${mark}})`, returnByValue: true}})).data.result.value;
+    const before = await probe();
+    assert.deepEqual([before.stale, before.notFound], [true, true]);
+    await h.run('field_state', {tabId: 1, mark, expect: {checked: true}, timeoutMs: 0});
+    const after = await probe();
+    assert.deepEqual([after.stale, after.label], [undefined, 'Enregistrer']);
+    const res = await h.run('click', {tabId: 1, mark});
+    assert.deepEqual(plain(res.data.recovered_mark), {mark, role: 'button', name: 'Enregistrer'});
 });
 
 test('mark périmée : homonymes ou élément disparu = refus sans clic, « Nothing was sent »', async () => {

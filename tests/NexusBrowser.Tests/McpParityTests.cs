@@ -270,7 +270,7 @@ public sealed partial class McpParityTests
 
     [Theory]
     [InlineData("Payment refused by the bank")]
-    [InlineData("no answer after 30000 ms (cancelled)")]
+    [InlineData("no answer after 30000 ms (cancel requested: the tool may have acted)")]
     public async Task AWebMcpToolThatFailedIsUnknownWhateverItsText(string error)
     {
         using var session = new EngineSession((_, parameters) => WebMcpPage(((string)parameters["commandParams"]!["expression"]!).Contains("\"key\":\"k\"", StringComparison.Ordinal)
@@ -642,6 +642,27 @@ public sealed partial class McpParityTests
             """{"repeat":5,"until":{"locator":{"text":"Result"}},"steps":[{"tool":"browser_reload","args":{"tab_id":5}},{"tool":"browser_scroll","args":{"tab_id":5}}]}""")));
         Assert.Equal(1, (int)answer["passes_run"]!);
         Assert.Equal(2, clicks);
+        // The same two rules when the batch has its own tab: a step's tab wins over it, and an inherited tab counts like a named one.
+        tabs.Clear();
+        answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":4,"repeat":5,"until":{"locator":{"text":"Result"}},"steps":[{"tool":"browser_scroll","args":{"tab_id":5}}]}""")));
+        Assert.Equal(0, (int)answer["passes_run"]!);
+        Assert.Equal([5], tabs);
+        answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"repeat":5,"until":{"locator":{"text":"Result"}},"steps":[{"tool":"browser_reload","args":{}},{"tool":"browser_scroll","args":{}}]}""")));
+        Assert.Equal(1, (int)answer["passes_run"]!);
+        Assert.Equal(4, clicks);
+    }
+
+    [Fact]
+    public async Task ABatchStepWhoseToolIsNotATextKeepsTheStepsAlreadyRun()
+    {
+        using var session = new EngineSession((_, _) => new JsonObject { ["success"] = true, ["position"] = 1 });
+        var answer = Payload(await session.CallAsync("browser_batch", Args(
+            """{"tab_id":5,"steps":[{"tool":"browser_scroll","args":{}},{"tool":3,"args":{}}]}""")));
+        Assert.Equal(1, (int)answer["stopped_at"]!);
+        Assert.Equal("success", (string?)answer["steps"]![0]!["status"]);
+        Assert.Equal("partial", (string?)answer["outcome"]);
     }
 
     [Fact]

@@ -2317,8 +2317,16 @@ function agyMouseKit(spec, textKit, locatorKit) {
             return null;
         }
         win0.__nexus_som_elements.set(mark, list[0].el);
+        m.recovered = true;
         recoveredMark = { mark, role: m.role, name: m.name };
         return list[0].el;
+    }
+    // Élément d'une mark. Déjà retrouvé par une lecture (contrôle du geste par le moteur) : dit aussi dans la réponse du geste.
+    function markedElement(mark, el) {
+        if (el && el.isConnected === false) return recoverMark(mark);
+        const m = win0.__nexus_som_meta && typeof win0.__nexus_som_meta.get === "function" ? win0.__nexus_som_meta.get(mark) : null;
+        if (el && m && m.recovered) recoveredMark = { mark, role: m.role, name: m.name };
+        return el;
     }
     function locate(loc) {
         if (!loc) return null;
@@ -2366,13 +2374,12 @@ function agyMouseKit(spec, textKit, locatorKit) {
         const som = win0.__nexus_som_elements;
         if (loc.mark !== undefined && loc.mark !== null) {
             const el = som && typeof som.get === "function" ? (som.get(Number(loc.mark)) || null) : null;
-            return el && el.isConnected === false ? recoverMark(Number(loc.mark)) : el;
+            return markedElement(Number(loc.mark), el);
         }
         if (loc.selector) {
             const sel = String(loc.selector);
             if (/^#[0-9]+$/.test(sel) && som && typeof som.has === "function" && som.has(Number(sel.slice(1)))) {
-                const el = som.get(Number(sel.slice(1)));
-                return el && el.isConnected === false ? recoverMark(Number(sel.slice(1))) : el;
+                return markedElement(Number(sel.slice(1)), som.get(Number(sel.slice(1))));
             }
             return loc.onlyVisible && lk ? fieldOf(sel) : findDeep(doc0, sel, loc.index || 0);
         }

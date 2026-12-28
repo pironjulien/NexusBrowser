@@ -45,6 +45,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   resend because of its words. `browser_fill_form` stopped after a first filled field says `partial`.
 - Two fields inside the same `<label>` no longer make a search or a click fail with "Maximum call stack size exceeded".
 - `browser_scroll` waits as long as its `timeout_ms` asks, beyond 20 seconds too.
+- `browser_batch` with a `tab_id` reads `until` in the tab of its last step, and not before a first step that reloads or opens
+  that tab. A step whose `tool` is not a text no longer hides the steps already done.
+- `include_changes=True` says again that the inside of iframes was not compared when it answers `changes: "none"`.
+- A tool of the page (WebMCP) that does not answer in time is said to have possibly acted, no longer to be cancelled.
 - The summary to approve for a tool of the page shows the shipping address, the passengers and the like: they were masked as if
   they were a PIN or a password.
 
@@ -52,6 +56,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `output_path` is refused for NexusBrowser's own files (bridge token, pairing keys, native host, backups): only its `exports` and
   `screenshots` folders can be written.
 - The value of a card or code field with a drop-down list no longer appears in the name of the row or cell around it.
+- The summary to approve for a form also shows its dates, times, ranges, colors, checked boxes and chosen radio buttons, and
+  every field beyond the fortieth. Changing one of them voids the approval, and a long form with entered data always asks for it.
+- A click on a mark whose element the page has replaced is checked on the new element, with its own dialog and form.
 - The summary to approve for a tool of the page no longer shows as a recipient a card number that it masks elsewhere.
 
 ## [2.51.2] - 2026-12-28
