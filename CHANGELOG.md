@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.1] - 2026-12-28
+
+### Fixed
+- Exports cut at `max_chars` (page, Google Docs, YouTube transcript) no longer end on half an emoji, read as `�`.
+- The last answer reaches a client that closes its input right after asking: the launcher could end while it was still being
+  written, and the client read a cut line.
+
 ## [2.51.0] - 2026-12-26
 
 ### Added
@@ -3216,7 +3223,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...HEAD
+[2.51.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...v2.51.1
 [2.51.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...v2.51.0
 [2.50.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.49.0...v2.50.0
 [2.49.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.48.0...v2.49.0

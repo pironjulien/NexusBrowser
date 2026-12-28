@@ -3912,6 +3912,16 @@ test('export : zone par selector ou locator (strict), troncature signalée', asy
     assert.ok(cut.content.length <= 120 && cut.total_chars > 120);
 });
 
+test('export : une coupure ne tombe jamais au milieu d\'un emoji', async () => {
+    const page = (h) => [h('div', {id: 'story'}, h('p', {}, '😀'.repeat(200)))];
+    const {h} = exportHarness(page);
+    for (const maxChars of [100, 101]) {
+        const cut = (await h.run('export_content', {tabId: 1, selector: '#story', format: 'text', maxChars})).data;
+        assert.equal(cut.truncated, true);
+        assert.equal(cut.content, '😀'.repeat(50));
+    }
+});
+
 // --- Google Docs / Sheets / Slides ---------------------------------------------------------------------------
 function fakeResponse({status = 200, body = '', bytes = null, type = 'text/plain; charset=utf-8', url = null, disposition = null} = {}) {
     const headers = {'content-type': type};

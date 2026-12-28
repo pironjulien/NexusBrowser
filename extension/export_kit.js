@@ -53,6 +53,7 @@ function agyExportKit() {
         let cut = s.slice(0, max);
         const nl = cut.lastIndexOf("\n");
         if (nl > max * 0.8) cut = cut.slice(0, nl);
+        if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1); // jamais au milieu d'un emoji
         return { content: cut, truncated: true, total_chars: s.length };
     }
     function absolute(href, base) {

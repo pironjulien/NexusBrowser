@@ -838,6 +838,27 @@ public sealed partial class McpParityTests
         finally { File.Delete(destination); }
     }
 
+    /// <summary>A text export cut at max_chars never ends on half an emoji (it was read as "A�").</summary>
+    [Theory]
+    [InlineData(1, "A")]
+    [InlineData(2, "A")]
+    [InlineData(3, "A😀")]
+    [InlineData(4, "A😀B")]
+    public async Task GSuiteTextIsNeverCutInsideAnEmoji(int maxChars, string expected)
+    {
+        using var session = new EngineSession((_, _) => new JsonObject { ["text"] = "A😀B", ["filename"] = "emoji.txt", ["extension"] = "txt" });
+        var result = await session.CallAsync("browser_export_gsuite", Args($$"""{"tab_id":7,"max_chars":{{maxChars}}}"""));
+        Assert.False((bool)result["isError"]!, result.ToJsonString());
+        var data = (JsonObject)Payload(result)["data"]!;
+        Assert.Equal(expected, (string?)data["text"]);
+        Assert.Equal(maxChars < 4, (bool)data["truncated"]!);
+        if (maxChars >= 4) return;
+        string destination = Path.GetFullPath((string)data["output_path"]!);
+        Assert.StartsWith(TestEnvironment.Root, destination, StringComparison.OrdinalIgnoreCase);
+        try { Assert.Equal("A😀B", File.ReadAllText(destination)); }
+        finally { File.Delete(destination); }
+    }
+
     [Fact]
     public async Task DownloadTimestampKeepsAll64Bits()
     {

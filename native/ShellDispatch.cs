@@ -44,7 +44,6 @@ sealed unsafe partial class ShellDispatch : IDisposable
     const int ParameterNotFound = unchecked((int)0x80020004); // DISP_E_PARAMNOTFOUND: an omitted optional argument
     static readonly StrategyBasedComWrappers Wrappers = new();
     static readonly Guid DispatchInterface = new("00020400-0000-0000-C000-000000000046");
-    static readonly Guid ShellApplication = new("13709620-C279-11CE-A49E-444553540000");
     static readonly Guid ShellWindowsClass = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
 
     [LibraryImport("ole32.dll")] private static partial int CoCreateInstance(in Guid clsid, nint outer, uint context, in Guid iid, out nint instance);
@@ -62,9 +61,8 @@ sealed unsafe partial class ShellDispatch : IDisposable
         dispatch = (IDispatch)Wrappers.GetOrCreateObjectForComInstance(pointer, CreateObjectFlags.UniqueInstance);
     }
 
-    // The shell's automation root (Shell.Application) and the ShellWindows collection, created as Activator did
+    // The ShellWindows collection, created as Activator did
     // (CLSCTX_SERVER: in-process, local or remote server).
-    internal static ShellDispatch CreateShellApplication() => Create(ShellApplication);
     internal static ShellDispatch CreateShellWindows() => Create(ShellWindowsClass);
     static ShellDispatch Create(Guid clsid)
     {
@@ -78,16 +76,6 @@ sealed unsafe partial class ShellDispatch : IDisposable
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(unknown, in DispatchInterface, out var instance));
         return new ShellDispatch(instance);
     }
-
-    // The IUnknown identity of the object: two references to the same COM object compare equal.
-    internal bool SameObject(ShellDispatch other)
-    {
-        var mine = Marshal.QueryInterface(pointer, in IUnknownInterface, out var a) >= 0 ? a : 0;
-        var theirs = Marshal.QueryInterface(other.pointer, in IUnknownInterface, out var b) >= 0 ? b : 0;
-        try { return mine != 0 && mine == theirs; }
-        finally { if (mine != 0) Marshal.Release(mine); if (theirs != 0) Marshal.Release(theirs); }
-    }
-    static readonly Guid IUnknownInterface = new("00000000-0000-0000-C000-000000000046");
 
     // A property read or a method call by name. Arguments: string, int, bool, null (an omitted optional argument) or
     // a reference (ref int / ref object) through Reference. The result: null, string, int, long, bool, a ShellDispatch

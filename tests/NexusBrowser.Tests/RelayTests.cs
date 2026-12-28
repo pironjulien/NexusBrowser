@@ -207,6 +207,27 @@ internal sealed class LineSink : Stream
 /// </summary>
 public sealed class RelayTests : IDisposable
 {
+    /// <summary>A client that takes its time to read.</summary>
+    private sealed class SlowClient : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count) { Thread.Sleep(400); base.Write(buffer, offset, count); }
+        public override void Write(ReadOnlySpan<byte> buffer) { Thread.Sleep(400); base.Write(buffer); }
+    }
+
+    /// <summary>A client that asks, then closes its input at once: the launcher ended with the engine while the answer was
+    /// still being written, and the client read a cut line (28/12/2026).</summary>
+    [Fact]
+    public void TheLastAnswerIsWholeWhenTheClientClosesAtOnce()
+    {
+        var input = new LineQueue();
+        input.Add("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""");
+        input.Add(null);
+        using var client = new SlowClient();
+        using var relay = new McpRelay(() => @"C:\engine.exe", (_, _) => new FakeRelayEngine("one"), input, client, TimeSpan.FromSeconds(5), null);
+        Assert.Equal(0, relay.Run(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
+        Assert.Equal("""{"jsonrpc":"2.0","id":1,"result":{"engine":"one"}}""" + "\n", Encoding.UTF8.GetString(client.ToArray()));
+    }
+
     private const string Initialize = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}""";
     private const string Initialized = """{"jsonrpc":"2.0","method":"notifications/initialized"}""";
     private static readonly TimeSpan Within = TimeSpan.FromSeconds(10);

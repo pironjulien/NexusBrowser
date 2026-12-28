@@ -83,6 +83,8 @@ internal sealed class McpRelay : IDisposable
     private readonly TextReader _input;
     private readonly Stream _output;
     private readonly TimeSpan _quiet;
+    private static readonly TimeSpan LastAnswerWait = TimeSpan.FromSeconds(5);
+    private readonly Dictionary<IRelayEngine, Thread> _pumps = []; // under _state
     private readonly string? _log;
     private readonly object _toEngine = new();   // held while a line goes to the engine, and while the engine is exchanged
     private readonly object _toClient = new();
@@ -141,6 +143,17 @@ internal sealed class McpRelay : IDisposable
     /// <summary>Relays until the client closes its side, or the engine ends by itself; returns the engine's exit code.</summary>
     public int Run(TimeSpan checkEvery, CancellationToken stop = default)
     {
+        int code = RunSession(checkEvery, stop, out var last);
+        // The engine has ended, its last answer may still be on its way to the client: ending now cut it (a `tools/list`
+        // read as 4,096 bytes, 28/12/2026). Bounded: a client that no longer reads does not keep the launcher.
+        Thread? pump;
+        lock (_state) _pumps.TryGetValue(last, out pump);
+        pump?.Join(LastAnswerWait);
+        return code;
+    }
+
+    private int RunSession(TimeSpan checkEvery, CancellationToken stop, out IRelayEngine last)
+    {
         using var watch = new Timer(_ => { try { SwapIfIdle(); } catch (Exception) { /* the next check retries; the session goes on */ } },
             null, checkEvery, checkEvery);
         // The client's lines are read on their own task: an engine that ends by itself (a crash) ends the session at
@@ -174,10 +187,10 @@ internal sealed class McpRelay : IDisposable
                 if (!ReferenceEquals(current, _engine)) continue;
                 _closed = true;
             }
+            last = current;
             return current.Exited.Result;
         }
         _closed = true;
-        IRelayEngine last;
         lock (_toEngine) { last = _engine; try { last.Input.Close(); } catch (IOException) { } }
         return last.Exited.GetAwaiter().GetResult();
     }
@@ -374,6 +387,7 @@ internal sealed class McpRelay : IDisposable
             catch (IOException) { /* the engine or the client ended */ }
             catch (ObjectDisposedException) { /* the engine ended */ }
         }) { IsBackground = true, Name = "engine stdout" };
+        lock (_state) _pumps[engine] = thread;
         thread.Start();
     }
 
