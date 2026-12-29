@@ -11,7 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `nth` in a role locator follows the order of the page, so it no longer changes target depending on Chrome's accessibility tree.
 - `browser_select_option` waits for a disabled list, then refuses it (or an option of a disabled group) instead of answering success.
 - An agent's tab group is created in the window of the tab: with two windows, a user's tab taken over no longer moves to the
-  other one. `browser_release_tab` says `restored: false` for a tab that is now in another window.
+  other one. `browser_release_tab` leaves a tab that is now in another window where it is, and says `restored: false` for it, as
+  for a tab whose own group no longer exists.
 - `browser_wait_for(saved=True)` forgets a change that Gmail reported once the tab shows another page.
 - `browser_new_tab(auto_close=True)`: a verification page stays open even when no answer had mentioned it, and an extension that
   disconnects at the wrong moment no longer stops the closing of the other tabs.

@@ -5443,22 +5443,26 @@ async function adoptTab(params = {}, client = null) {
 
 /**
  * Onglet adopté rendu à Julien : de retour dans son groupe d'origine (ou hors groupe) et à sa position, si possible. Sorti
- * entre-temps du groupe où l'agent l'avait mis, il a été rangé par Julien : laissé là.
+ * entre-temps du groupe où l'agent l'avait mis, ou passé dans une autre fenêtre, il a été rangé par Julien : laissé là.
+ * Vrai seulement si Chrome le montre revenu dans son groupe d'origine (ou hors groupe).
  */
 async function restoreAdoptedPlace(tabId, restore) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; }
-    if (tab.groupId !== restore.agentGroupId) return false;
-    // Passé dans une autre fenêtre, peut-être par l'utilisateur : laissé là, et pas dit remis à sa place.
-    let back = tab.windowId === restore.windowId;
+    if (tab.groupId !== restore.agentGroupId || tab.windowId !== restore.windowId) return false;
     if (restore.groupId >= 0) {
-        try { await chrome.tabs.group({ tabIds: [tabId], groupId: restore.groupId }); back = true; }
-        catch (_) { if (tab.groupId >= 0) await chrome.tabs.ungroup?.(tabId)?.catch?.(() => {}); }  // groupe disparu
-    } else if (Number.isInteger(tab.groupId) && tab.groupId >= 0) {
-        await chrome.tabs.ungroup?.(tabId);
+        try { await chrome.tabs.group({ tabIds: [tabId], groupId: restore.groupId }); }
+        catch (_) { await chrome.tabs.ungroup(tabId); }  // groupe disparu
+    } else {
+        await chrome.tabs.ungroup(tabId);
     }
-    if (tab.windowId === restore.windowId && chrome.tabs.move) await chrome.tabs.move(tabId, { index: restore.index });
-    return back;
+    // Son groupe a pu passer dans une autre fenêtre, et l'onglet l'y suivre : sa position d'avant n'y veut rien dire.
+    tab = await chrome.tabs.get(tabId);
+    if (tab.windowId === restore.windowId) {
+        await chrome.tabs.move(tabId, { index: restore.index });
+        tab = await chrome.tabs.get(tabId);
+    }
+    return tab.groupId === restore.groupId;
 }
 
 /**
