@@ -5238,24 +5238,87 @@ async function selectTab(params) {
     return { data: { success: true, tab } };
 }
 
+// Chrome refuse tout nouvel onglet du profil tant qu'un bouton de la souris tient un onglet, dans n'importe quelle fenêtre
+// (« Tabs cannot be edited right now ») : le geste de l'utilisateur est attendu, dans la limite du délai du pont (20 s).
+const TAB_STRIP_LOCKED = /tabs cannot be edited/i;
+const OPEN_LOCKED_MS = 8000;
+const OPEN_RETRY_MS = 150;
+const OPEN_ROUNDS = 3;  // autre refus : la liste des fenêtres est relue (fenêtre fermée entre-temps), sans insister
+
 /**
- * Fenêtre NORMALE où ouvrir un onglet de fond. Sans windowId, Chrome vise la dernière fenêtre active : si c'est une
- * fenêtre d'application (PWA, Codex LB), il ne peut pas y ajouter d'onglet et ouvre une nouvelle fenêtre qui prend le
- * premier plan à Julien. null : aucune fenêtre normale (il faudra en créer une, réduite et sans focus).
+ * Fenêtres NORMALES où ouvrir un onglet, la dernière utilisée d'abord. Sans windowId, Chrome vise la dernière fenêtre
+ * active : si c'est une fenêtre d'application (PWA, Codex LB), il ne peut pas y ajouter d'onglet et ouvre une nouvelle
+ * fenêtre qui prend le premier plan à Julien. Liste vide : aucune fenêtre normale. undefined : au choix de Chrome.
  */
-async function backgroundWindowId() {
-    if (!chrome.windows?.getLastFocused) return undefined;  // API absente : comportement par défaut de Chrome
+async function normalWindowIds() {
+    if (!chrome.windows?.getLastFocused) return [undefined];
+    const ids = [];
     try {
         const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-        if (win?.id !== undefined && win.type === "normal") return win.id;
+        if (win?.id !== undefined && win.type === "normal") ids.push(win.id);
     } catch (_) {
         // aucune fenêtre normale
     }
     if (chrome.windows.getAll) {
-        const normal = (await chrome.windows.getAll({ windowTypes: ["normal"] })).filter((w) => w.type === "normal");
-        if (normal.length) return normal[0].id;
+        for (const win of await chrome.windows.getAll({ windowTypes: ["normal"] })) {
+            if (win.type === "normal" && !ids.includes(win.id)) ids.push(win.id);
+        }
     }
-    return null;
+    return ids;
+}
+
+/**
+ * Onglet ouvert dans une fenêtre normale existante, malgré un refus passager de Chrome ; tab null : il n'en existe aucune,
+ * seul cas où une fenêtre est créée. refused : ce que Chrome a refusé avant, dit dans la réponse et les journaux.
+ */
+async function openInNormalWindow(url, active) {
+    const started = Date.now();
+    let refusals = 0;
+    let lastError = null;
+    const refused = () => refusals ? `${lastError?.message || lastError} (${refusals} refusal${refusals > 1 ? "s" : ""}, ${Date.now() - started} ms)` : null;
+    let rounds = 0;  // sans les attentes d'un geste de l'utilisateur
+    let seenNone = false;
+    for (;;) {
+        const ids = await normalWindowIds();
+        if (!ids.length) {
+            // Relu une fois : Chrome qui démarre peut répondre avant que sa première fenêtre soit connue.
+            if (seenNone) return { tab: null, refused: refused() };
+            seenNone = true;
+            await sleepMs(OPEN_RETRY_MS);
+            continue;
+        }
+        let locked = false;
+        for (const windowId of ids) {
+            try {
+                const tab = await chrome.tabs.create(windowId === undefined ? { url, active } : { url, active, windowId });
+                return { tab, refused: refused() };
+            } catch (error) {
+                refusals++;
+                lastError = error;
+                swallowed("new tab refused by Chrome", error);
+                locked = TAB_STRIP_LOCKED.test(String(error?.message || error));
+                if (locked) break;  // vaut pour toutes les fenêtres du profil
+            }
+        }
+        if (!locked) rounds++;
+        if (Date.now() - started >= OPEN_LOCKED_MS || rounds >= OPEN_ROUNDS) {
+            throw new Error(`Chrome refused the new tab, nothing was done: ${refused()}. ` +
+                (locked ? "The user is holding a tab with the mouse: try again in a moment." : "No window was opened instead."));
+        }
+        await sleepMs(OPEN_RETRY_MS);
+    }
+}
+
+/**
+ * Fenêtre normale créée parce qu'il n'y en a aucune. Derrière, elle est réduite ensuite : Chrome l'affiche malgré
+ * state "minimized" à la création (mesuré le 29/12 : état « normal »), et sans focused: false il lui donne même le focus.
+ */
+async function createNormalWindow(url, active) {
+    const win = await chrome.windows.create(active ? { url, focused: true, type: "normal" } : { url, focused: false, state: "minimized", type: "normal" });
+    if (!active && Number.isInteger(win?.id) && win.state !== "minimized" && chrome.windows.update) {
+        try { await chrome.windows.update(win.id, { state: "minimized" }); } catch (error) { swallowed("new window kept minimized", error); }
+    }
+    return win;
 }
 
 /**
@@ -5315,6 +5378,26 @@ async function userTabForSite(url) {
     return { tabs: free, busy: candidates.length > free.length };
 }
 
+const NO_NORMAL_WINDOW = "no normal Chrome window was open";
+let windowCreation = Promise.resolve();
+
+/**
+ * Onglet dans une fenêtre existante (tab), sinon dans une fenêtre créée (createdTab). Une création à la fois, après une
+ * nouvelle recherche : deux agents qui ouvrent un onglet ensemble sans fenêtre n'en créent qu'une.
+ */
+async function openTabOrWindow(url, active) {
+    const found = await openInNormalWindow(url, active);
+    if (found.tab) return { ...found, createdTab: null };
+    const turn = windowCreation.then(async () => {
+        const again = await openInNormalWindow(url, active);
+        if (again.tab) return { ...again, createdTab: null };
+        swallowed("window created for a new tab", NO_NORMAL_WINDOW);
+        return { tab: null, refused: found.refused || again.refused, createdTab: await tabOfNewWindow(await createNormalWindow(url, active)) };
+    });
+    windowCreation = turn.then(() => {}, () => {});
+    return await turn;
+}
+
 async function createTab(params, client = null) {
     const url = checkNavigableUrl(params.url || "about:blank");
     // Site déjà ouvert par l'utilisateur (il s'y est connecté à la demande de l'agent) : son onglet est repris tel quel,
@@ -5349,27 +5432,13 @@ async function createTab(params, client = null) {
             "dialog opened before the tab could be watched. Read it again in a moment; if it stays silent, browser_navigate to the same address shows such a dialog.";
         return { data: { ...newTabFields(tab, url), ...extra, owner: client?.agent || null, ...(dialog ? dialogInterruption(dialog) : {}) } };
     };
-    const windowId = active ? undefined : await backgroundWindowId();
-    if (windowId === null) {
-        // Seule une fenêtre d'application existe : nouvelle fenêtre normale réduite, sans focus.
-        const win = await chrome.windows.create({ url, focused: false, state: "minimized", type: "normal" });
-        const createdTab = await tabOfNewWindow(win);
+    const { tab, refused, createdTab } = await openTabOrWindow(url, active);
+    const refusedNote = refused ? { openRefused: refused } : {};
+    if (createdTab) {
         await ownOrClose(createdTab.id, client);
         await renderOpenedTab(createdTab.id, active ? null : url);
-        return opened(createdTab, { windowCreated: true });
+        return opened(createdTab, { windowCreated: true, windowReason: NO_NORMAL_WINDOW, ...refusedNote });
     }
-
-    let tab;
-    try {
-        tab = await chrome.tabs.create(windowId === undefined ? { url, active } : { url, active, windowId });
-    } catch (e) {
-        const win = await chrome.windows.create(active ? { url, focused: true } : { url, focused: false, state: "minimized" });
-        const createdTab = await tabOfNewWindow(win);
-        await ownOrClose(createdTab.id, client);
-        await renderOpenedTab(createdTab.id, active ? null : url);
-        return opened(createdTab, { windowCreated: true });
-    }
-    // Seul l'échec de chrome.tabs.create mène à la fenêtre de repli : un onglet ouvert n'est jamais doublé.
     await ownOrClose(tab.id, client);
     await renderOpenedTab(tab.id, active ? null : url);
     let assignedGroupId = tab.groupId !== undefined ? tab.groupId : -1;
@@ -5394,7 +5463,7 @@ async function createTab(params, client = null) {
 
     const busyNote = userBusy ? { note: "The user is working in their own tab on this site (the tab shown in the Chrome window " +
         "they are using): it was left to them and this new tab opened instead. If the site asks to sign in here, ask the user." } : {};
-    return opened(tab, { groupId: assignedGroupId, ...busyNote });
+    return opened(tab, { groupId: assignedGroupId, ...busyNote, ...refusedNote });
 }
 
 /**

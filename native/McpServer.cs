@@ -1261,7 +1261,8 @@ public sealed partial class McpServer : IDisposable
 
     /// <summary>
     /// What the review needs to act on a line without a cause: preuve and detail for an unknown issue ("~"), the
-    /// arguments' names and broken rules for "Invalid tool arguments" (detail). Fixed texts or names, never page text.
+    /// arguments' names and broken rules for "Invalid tool arguments" (detail), a window created or a refusal of Chrome
+    /// behind a new tab (detail). Fixed texts or names, never page text.
     /// </summary>
     private static void AddJournalDetail(JsonObject ligne, JsonObject? answer, string? rawError)
     {
@@ -1272,6 +1273,8 @@ public sealed partial class McpServer : IDisposable
         }
         else if (Journal.DetailArguments(rawError) is { } arguments)
             ligne["detail"] = arguments;
+        else if (Journal.DetailOuverture(answer) is { } opening)
+            ligne["detail"] = opening;
     }
 
     /// <summary>

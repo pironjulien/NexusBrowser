@@ -1463,6 +1463,90 @@ test('new_tab de fond : fenêtre normale visée, jamais la fenêtre d\'applicati
     assert.deepEqual(JSON.parse(JSON.stringify(windowsCreated)), [{ url: 'https://example.com/b', focused: false, state: 'minimized', type: 'normal' }]);
 });
 
+// 29/12/2026 : bouton de la souris enfoncé sur un onglet, Chrome refuse tout nouvel onglet du profil ; l'extension ouvrait
+// alors une fenêtre, que Chrome affiche malgré state: 'minimized' (vérifié dans Chromium 151, windows_api.cc : ShowInactive).
+const TAB_STRIP_LOCKED = 'Tabs cannot be edited right now (user may be dragging a tab).';
+function windowsHarness({normal = [5], create, onWindow, state = 'normal'}) {
+    const seen = {tabs: [], created: [], updated: []};
+    const h = harness({}, {
+        virtualTime: true,
+        tabs: {create: async (p) => { seen.tabs.push(p.windowId); create?.(p, seen.tabs.length); return {id: 77, url: p.url, active: p.active, windowId: p.windowId}; }},
+        windows: {
+            getLastFocused: async () => { if (!normal.length) throw new Error('No last-focused window'); return {id: normal[0], type: 'normal'}; },
+            getAll: async () => normal.map(id => ({id, type: 'normal'})),
+            create: async (p) => { seen.created.push(p); await settle(); onWindow?.(); return {id: 12, state, tabs: [{id: 120, url: p.url, active: true, windowId: 12}]}; },
+            update: async (id, p) => { seen.updated.push([id, plain(p)]); return {id, ...p}; },
+        }
+    });
+    return {h, seen};
+}
+
+test('new_tab de fond : onglets bloqués un instant par un geste de l\'utilisateur, nouvel essai dans la même fenêtre, jamais une fenêtre de plus', async () => {
+    const {h, seen} = windowsHarness({normal: [5, 6], create: (_, n) => { if (n < 4) throw new Error(TAB_STRIP_LOCKED); }});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.equal(res.data?.id, 77, res.error || '');
+    assert.deepEqual(seen.created, []);
+    assert.equal(res.data.windowCreated, undefined);
+    assert.deepEqual(seen.tabs, [5, 5, 5, 5]);  // le blocage vaut pour tout le profil : pas d'autre fenêtre à essayer
+    assert.match(res.data.openRefused, /user may be dragging a tab.*3 refusals/);
+});
+
+test('new_tab de fond : onglets bloqués trop longtemps, erreur claire et rien d\'ouvert', async () => {
+    const {h, seen} = windowsHarness({create: () => { throw new Error(TAB_STRIP_LOCKED); }});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.match(res.error, /nothing was done/);
+    assert.match(res.error, /user may be dragging a tab/);
+    assert.deepEqual(seen.created, []);
+});
+
+test('new_tab de fond : fenêtre visée fermée entre-temps, l\'onglet s\'ouvre dans une autre fenêtre normale', async () => {
+    const {h, seen} = windowsHarness({normal: [5, 6], create: (p) => { if (p.windowId === 5) throw new Error('No window with id: 5.'); }});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.equal(res.data?.id, 77, res.error || '');
+    assert.deepEqual(seen.tabs, [5, 6]);
+    assert.deepEqual(seen.created, []);
+    assert.match(res.data.openRefused, /No window with id: 5/);
+});
+
+test('new_tab de fond : aucune fenêtre normale, une seule fenêtre créée, vraiment réduite, et la raison est dite', async () => {
+    const {h, seen} = windowsHarness({normal: []});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.equal(res.data?.windowCreated, true, res.error || '');
+    assert.equal(res.data.windowReason, 'no normal Chrome window was open');
+    assert.equal(seen.created.length, 1);
+    assert.deepEqual(seen.updated, [[12, {state: 'minimized'}]]);
+    const reduced = windowsHarness({normal: [], state: 'minimized'});
+    await reduced.h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.deepEqual(reduced.seen.updated, []);
+});
+
+test('new_tab de fond : deux agents en même temps sans fenêtre normale, une seule fenêtre créée', async () => {
+    const normal = [];
+    const {h, seen} = windowsHarness({normal, onWindow: () => normal.push(12)});
+    const [a, b] = await Promise.all(['a', 'b'].map(x => h.run('create_tab', {url: `https://example.com/${x}`, group: false})));
+    assert.equal(seen.created.length, 1);
+    assert.deepEqual([a.data.windowCreated, b.data.windowCreated].filter(Boolean), [true]);
+    assert.deepEqual(seen.tabs, [12]);
+});
+
+test('new_tab de fond : l\'attente d\'un geste n\'use pas les essais prévus pour une fenêtre fermée', async () => {
+    const {h, seen} = windowsHarness({create: (_, n) => {
+        if (n <= 6) throw new Error(TAB_STRIP_LOCKED);
+        if (n === 7) throw new Error('No window with id: 5.');
+    }});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', group: false});
+    assert.equal(res.data?.id, 77, res.error || '');
+    assert.equal(seen.tabs.length, 8);
+    assert.deepEqual(seen.created, []);
+});
+
+test('new_tab au premier plan : onglets bloqués un instant, pas de fenêtre de plus non plus', async () => {
+    const {h, seen} = windowsHarness({create: (_, n) => { if (n < 2) throw new Error(TAB_STRIP_LOCKED); }});
+    const res = await h.run('create_tab', {url: 'https://example.com/a', active: true, group: false});
+    assert.equal(res.data?.id, 77, res.error || '');
+    assert.deepEqual(seen.created, []);
+});
+
 test('group_tabs explicitly groups specified tabs with custom color and title', async () => {
     const h = harness({}, {
         tabGroups: {
@@ -2613,7 +2697,7 @@ test('selector not found: did you mean the visible element carrying the same val
     const res = await h.run('fill', {tabId: 1, selector: 'textarea[name=releaseNotes]', value: 'v1.0.20', timeoutMs: 50});
     assert.match(res.error, /Element not found/);
     // Same tag first, unique and visible only (the hidden textarea is left out), as a selector resent as is.
-    assert.ok(res.error.includes('Did you mean: ["textarea#releaseNotes","input[placeholder=\\"releaseNotes\\"]"]'), res.error);
+    assert.ok(res.error.includes('Did you mean: ["textarea#releaseNotes","input[placeholder=\\"releaseNotes\\"]"]'), res.error || '');
     assert.equal(dom.byId('releaseNotes').value, '');
     const click = await h.run('click', {tabId: 1, selector: 'button[name="submit"]', timeoutMs: 50});
     assert.ok(click.error.includes('Did you mean: ["button[data-testid=\\"submit\\"]"]?'), click.error);
@@ -4716,16 +4800,15 @@ test('arrêt d\'urgence : une attente (chargement) en cours est interrompue', as
 });
 
 test('repli windows.create : id de l\'ONGLET créé (relu par tabs.query), jamais celui de la fenêtre', async () => {
-    const windows = (id) => ({getLastFocused: async () => ({id: 5, type: 'normal'}), create: async () => ({id})});
+    const windows = (id) => ({getLastFocused: async () => { throw new Error('No last-focused window'); }, getAll: async () => [], create: async () => ({id})});
     const h = harness({}, {autoOwn: false, windows: windows(12), tabs: {
-        create: async () => { throw new Error('No current window'); },
         query: async ({windowId} = {}) => windowId === 12 ? [{id: 121, windowId: 12, url: 'https://x.invalid'}] : []
     }});
     const res = await h.run('create_tab', {url: 'https://x.invalid', group: false}, AGENT_A);
     assert.equal(res.data.id, 121);
     assert.equal(h.owners()['121'].agent, 'Claude');
     assert.equal(h.owners()['12'], undefined);
-    const none = harness({}, {autoOwn: false, windows: windows(13), tabs: {create: async () => { throw new Error('x'); }, query: async () => []}});
+    const none = harness({}, {autoOwn: false, windows: windows(13), tabs: {query: async () => []}});
     assert.match((await none.run('create_tab', {url: 'https://x.invalid', group: false}, AGENT_A)).error, /tab was not found/);
     assert.deepEqual(none.owners(), {});
 });
@@ -6677,7 +6760,7 @@ test('2.40.6 navigate : une redirection du site vers l\'adresse de départ est u
             : undefined
     });
     const res = await h.run('navigate', {tabId: 1, url: 'https://new.invalid/login'});
-    assert.equal(res.error, undefined, res.error);
+    assert.equal(res.error, undefined, res.error || '');
     assert.equal(res.data.redirected_back, true);
     assert.match(res.data.note, /redirected the tab back to https:\/\/old\.invalid\//);
 
@@ -7556,7 +7639,7 @@ test('2.44.0 wait_download : jamais le fichier déjà rendu à un autre agent ; 
     list = [mine, cdn];
     const res = await h.run('wait_download', {tabId: 1, timeoutMs: 300}, AGENT_A);
     assert.match(res.error, /^No download from http:\/\/127\.0\.0\.1:5 .*other sites: "report\.pdf" from https:\/\/cdn\.invalid \(complete\): yours only if/);
-    assert.ok(!/a\.csv|secret-token|private|Downloads/.test(res.error), res.error);
+    assert.ok(!/a\.csv|secret-token|private|Downloads/.test(res.error), res.error || '');
 });
 
 test('2.44.0 axtree snapshot : une ligne par iframe, « contenu non inclus » ; changes "none" le rappelle', async () => {
@@ -9886,7 +9969,7 @@ test('fill : champs identiques de shadow roots différentes, le localisateur pro
         const fields = shadowFields(dom);
         const res = await h.run('fill', {tabId: 1, selector: '.sh', value: 'abc'});
         const offered = offeredIn(res.error);
-        assert.equal(offered.length, 2, res.error);
+        assert.equal(offered.length, 2, res.error || '');
         assert.notEqual(offered[0], offered[1]);
         for (const [i, target] of offered.entries()) {
             assert.match(target, /^locator \{/);
@@ -10713,7 +10796,7 @@ test('iframe de même origine : carte, vision, content et capture par mark dans 
 async function exported(build, format = 'markdown') {
     const {h} = richHarness((h) => [h('div', {id: 'x'}, ...build(h))]);
     const res = await h.run('export_content', {tabId: 1, selector: '#x', format});
-    assert.equal(res.error, undefined, res.error);
+    assert.equal(res.error, undefined, res.error || '');
     return res.data.content;
 }
 

@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.5] - 2026-12-29
+
+### Fixed
+- `browser_new_tab` no longer opens a second Chrome window while one is already open. Chrome refuses every new tab as long as the user
+  holds a tab with the mouse, and any refusal opened a window. The tab now waits for that moment to pass, then opens in the existing
+  window, or in another one if that window has just been closed. After 8 seconds the call fails and says that nothing was done.
+- The window created when no normal Chrome window is open is really minimized: Chrome showed it despite the request.
+
+### Changed
+- `browser_new_tab` says why it created a window (`windowReason`) and what Chrome refused before the tab opened (`openRefused`), also in
+  the journal and in `bridge.log`.
+
 ## [2.51.4] - 2026-12-29
 
 ### Security
@@ -3312,7 +3324,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...HEAD
+[2.51.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...v2.51.5
 [2.51.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...v2.51.4
 [2.51.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...v2.51.3
 [2.51.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...v2.51.2

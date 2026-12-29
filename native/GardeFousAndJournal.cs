@@ -1464,6 +1464,19 @@ public static class Journal
     }
 
     /// <summary>
+    /// What happened behind a new tab that opened, for the journal's detail field: a window created and why, what Chrome
+    /// refused before (29/12: a second window, journalled as a plain success). Null for an ordinary opening.
+    /// </summary>
+    public static string? DetailOuverture(JsonObject? answer)
+    {
+        if (answer?["data"] is not JsonObject data) return null;
+        var parts = new List<string>();
+        if (IsTrue(data["windowCreated"])) parts.Add($"window created: {GardeFous.Text(data["windowReason"])}".TrimEnd(' ', ':'));
+        if (GardeFous.Text(data["openRefused"]) is { Length: > 0 } refused) parts.Add($"Chrome refused first: {refused}");
+        return parts.Count == 0 ? null : Nettoyer(string.Join("; ", parts), ErreurChars);
+    }
+
+    /// <summary>
     /// Why an answer's issue is "~" (unknown), for the shared journal's preuve and detail fields: "impossible" when
     /// the effect could not be read back (a dialog blocked the page, the page changed during the click), "absente"
     /// when it was read and nothing proved it (no trusted event reached the element, synthetic events only, a value

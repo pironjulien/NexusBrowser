@@ -73,6 +73,14 @@ public sealed class ErreurFieldTests
     }
 
     [Theory]
+    // 29/12: a second Chrome window opened by browser_new_tab, journalled as a plain success.
+    [InlineData("""{"status":"success","data":{"id":1,"windowCreated":true,"windowReason":"no normal Chrome window was open"}}""", "window created: no normal Chrome window was open")]
+    [InlineData("""{"status":"success","data":{"id":1,"openRefused":"No window with id: 5. (1 refusal, 3 ms)"}}""", "Chrome refused first: No window with id: 5. (1 refusal, 3 ms)")]
+    [InlineData("""{"status":"success","data":{"id":1}}""", null)]
+    public void ATabThatOpenedInAnUnusualWaySaysWhy(string answer, string? detail) =>
+        Assert.Equal(detail, Journal.DetailOuverture(JsonNode.Parse(answer) as JsonObject));
+
+    [Theory]
     // 06-13/12: 44 clicks "~" with neither erreur nor detail.
     [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":false}}""", "absente", "no trusted event reached the element")]
     [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":null}}""", "impossible", "page changed during the click, effect not read back")]
