@@ -96,6 +96,8 @@ Let the user's local AI agents drive Chrome in their own background tabs, throug
 
 ## Remote code
 
+The dashboard no longer asks this question (2026-12-29); the answer stays here in case it comes back.
+
 ```text
 No. All the code that runs in the extension's own context is in the package. The local bridge on the same PC sends
 commands (open a tab, click, read). Some of them evaluate a script in the agent's tab through the DevTools protocol
@@ -120,14 +122,10 @@ commands (open a tab, click, read). Some of them evaluate a script in the agent'
 
 ## Test instructions for the reviewer
 
+The dashboard field takes 500 characters at most.
+
 ```text
-The extension needs its local bridge (Windows 10/11): install NexusSystem from the Microsoft Store
-(https://apps.microsoft.com/detail/9NSH2P3QLWT1) and pick NexusBrowser, or in PowerShell:
-  Invoke-WebRequest https://github.com/pironjulien/NexusBrowser/releases/latest/download/get.ps1 -OutFile get.ps1
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
-With an AI client it declared (Claude Code, Codex, Antigravity), ask: "Open https://example.com in a background tab
-and give me the page as Markdown." With no AI client at all, the command line opens the tab in the name of Claude:
-  $env:NEXUS_BROWSER_AGENT = 'Claude'; '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_new_tab","arguments":{"url":"https://example.com"}}}' | & (Get-Content "$env:LOCALAPPDATA\NexusBrowser\current.json" | ConvertFrom-Json).exe --mcp | Out-String
-A tab opens in the background, in a tab group named after the agent; the toolbar popup shows the bridge state and
-each agent's tabs. No account is needed.
+Windows 10/11, no account. 1) Install NexusSystem (https://apps.microsoft.com/detail/9NSH2P3QLWT1) and pick NexusBrowser. 2) In PowerShell:
+$env:NEXUS_BROWSER_AGENT='Claude';'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_new_tab","arguments":{"url":"https://example.com"}}}'|&(gc "$env:LOCALAPPDATA\NexusBrowser\current.json"|ConvertFrom-Json).exe --mcp
+A tab opens in the background in the group "Claude"; the toolbar popup shows the bridge state and the agents' tabs.
 ```
