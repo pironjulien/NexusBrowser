@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.3] - 2026-12-29
+
 ### Fixed
 - Clicks, hovers and drags land on the right spot in an iframe that the page shrinks or enlarges with a CSS transform.
 - A click in an iframe of another site is no longer sent again, up to eight times, when another element of that frame received it.
@@ -3300,7 +3302,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...HEAD
+[2.51.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...v2.51.3
 [2.51.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...v2.51.2
 [2.51.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...v2.51.1
 [2.51.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.50.0...v2.51.0
