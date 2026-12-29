@@ -10396,7 +10396,8 @@ test('groupe de l\'agent créé dans la fenêtre de l\'onglet ; onglet passé da
 
 test('onglet adopté rendu : restored suit le groupe que Chrome montre à la fin', async () => {
     // home : fenêtre du groupe d'origine (null : groupe disparu) ; dropped : Chrome sort l'onglet du groupe en le déplaçant.
-    const release = async ({home = null, stuck = false, dropped = false}) => {
+    // sorted : Julien range l'onglet dans le groupe 77 juste après sa sortie du groupe de l'agent.
+    const release = async ({home = null, stuck = false, dropped = false, sorted = false}) => {
         const place = {id: 5, url: 'https://example.org/', title: 'X', windowId: 10, index: 3, groupId: 44};
         const h = harness({}, {autoOwn: false, tabs: {
             get: async () => ({...place}),
@@ -10406,9 +10407,11 @@ test('onglet adopté rendu : restored suit le groupe que Chrome montre à la fin
                     place.windowId = home;
                 }
                 place.index = 9;
-                return place.groupId = groupId ?? 101;
+                place.groupId = groupId ?? 101;
+                if (sorted && groupId === 44) place.groupId = 77;
+                return groupId ?? 101;
             },
-            ungroup: async () => { if (stuck) throw new Error('Tabs cannot be edited right now.'); place.groupId = -1; },
+            ungroup: async () => { if (stuck) throw new Error('Tabs cannot be edited right now.'); place.groupId = sorted ? 77 : -1; },
             move: async (id, {index}) => { place.index = index; if (dropped) place.groupId = -1; }
         }});
         await h.run('adopt_tab', {tabId: 5, userAsked: true, group: 'Claude'});
@@ -10419,6 +10422,7 @@ test('onglet adopté rendu : restored suit le groupe que Chrome montre à la fin
     assert.deepEqual(await release({}), [false, 10, 3, -1]);
     assert.deepEqual(await release({stuck: true}), [false, 10, 9, 101]);
     assert.deepEqual(await release({home: 10, dropped: true}), [false, 10, 3, -1]);
+    for (const home of [10, null]) assert.deepEqual(await release({home, sorted: true}), [false, 10, 9, 77]);  // laissé là où Julien l'a rangé
     assert.deepEqual(await release({home: 20}), [true, 20, 9, 44]);  // groupe passé dans une autre fenêtre : suivi, sans position
 });
 

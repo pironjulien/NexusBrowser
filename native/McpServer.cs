@@ -2599,7 +2599,7 @@ public sealed partial class McpServer : IDisposable
         // pass, pin, otp and ssn only at the end of a word or before a word that names a value ("pinvalue"): they are also inside
         // "shippingAddress", "passengers", "className", which the user must be able to read before approving.
         string words = Regex.Replace(key, "([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])", "$1$3 $2$4");
-        secret |= Regex.IsMatch(words, "pass(w|phrase|key|port)|(pass|pin|otp|ssn)(value|code|num|digit|input|field|text|string|hash|confirm|verif|entry|last|(val|no|nr|nb)(?![a-z]))|(passe?|pin|otp|ssn)s?(?![a-z])|cvv|cvc|card|iban|secret|token", RegexOptions.IgnoreCase);
+        secret |= Regex.IsMatch(words, "pass(w|phrase|key|port)|(pass|pin|otp|ssn)(value|code|num|digit|input|field|text|string|hash|confirm|verif|entry|last|(val|no|nr|nb|id)(?![a-z]))|(passe?|pin|otp|ssn)s?(?![a-z])|cvv|cvc|card|iban|secret|token", RegexOptions.IgnoreCase);
         if (value is JsonObject obj) return new JsonObject(obj.Select(kv => new KeyValuePair<string, JsonNode?>(kv.Key, MaskWebMcpInput(kv.Value, kv.Key, secret))));
         if (value is JsonArray arr) return new JsonArray(arr.Select(v => MaskWebMcpInput(v, key, secret)).ToArray());
         if (secret && value is not null && value.ToString().Length > 0)

@@ -19,7 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An extension update no longer cuts the answer of a click that has just been done.
 - A tab closed while it loads is no longer logged as an anomaly.
 - A user's tab taken over by `browser_new_tab` stays where the user put it when it is handed back. A tab is put back in its
-  place only when the agent had moved it, and only if it is still in the agent's group.
+  place only when the agent had moved it, and only if it is still in the agent's group. If it is seen in another group right
+  after leaving the agent's, it is not moved either.
 - `browser_reload` says `load_failed` when the page ends on Chrome's own error page, like `browser_navigate`.
 - Page snapshots no longer lose a short text, such as an amount or a count, that is also part of the name of the dialog or
   region around it. They no longer keep in memory the elements that the page has removed.

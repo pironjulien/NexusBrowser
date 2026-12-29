@@ -5450,15 +5450,16 @@ async function restoreAdoptedPlace(tabId, restore) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; }
     if (tab.groupId !== restore.agentGroupId || tab.windowId !== restore.windowId) return false;
-    if (restore.groupId >= 0) {
-        try { await chrome.tabs.group({ tabIds: [tabId], groupId: restore.groupId }); }
-        catch (_) { await chrome.tabs.ungroup(tabId); }  // groupe disparu
-    } else {
-        await chrome.tabs.ungroup(tabId);
+    let groupId = restore.groupId;
+    if (groupId >= 0) {
+        try { await chrome.tabs.group({ tabIds: [tabId], groupId }); }
+        catch (_) { groupId = -1; }  // groupe disparu
     }
+    if (groupId < 0) await chrome.tabs.ungroup(tabId);
     // Son groupe a pu passer dans une autre fenêtre, et l'onglet l'y suivre : sa position d'avant n'y veut rien dire.
+    // Dans un autre groupe que celui où il vient d'être remis : Julien l'a rangé entre-temps, laissé là.
     tab = await chrome.tabs.get(tabId);
-    if (tab.windowId === restore.windowId) {
+    if (tab.windowId === restore.windowId && tab.groupId === groupId) {
         await chrome.tabs.move(tabId, { index: restore.index });
         tab = await chrome.tabs.get(tabId);
     }
