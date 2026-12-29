@@ -3100,6 +3100,21 @@ test('localisateur ambigu entre cadres : candidats listés avec leur cadre', asy
     assert.deepEqual(plain(found.data.candidates[1].box), {x: 112, y: 213, width: 100, height: 20});
 });
 
+test('iframe d\'une autre origine réduite par la page : positions et tailles annoncées dans le repère du viewport principal', async () => {
+    for (const cmd of ['find', 'interactive_map', 'content']) {
+        const {h, attach, iframe, top, frame} = crossOriginHarness();
+        for (const {win} of [top, frame]) win.location ||= {href: 'http://127.0.0.1/'};
+        Object.assign(iframe, {rect: {x: 100, y: 200, width: 200, height: 150}, offsetWidth: 400, offsetHeight: 300});
+        await attach();
+        const res = await h.run(cmd, {tabId: 1, viewportOnly: false, locator: {role: 'button', name: 'Action cadre'}});
+        assert.ok(res.data, `${cmd} ${JSON.stringify(res)}`);
+        const box = cmd === 'find' ? res.data.candidates[1].box : res.data.elements.find(el => el.crossOriginFrame && JSON.stringify(el).includes('Action cadre')).rect;
+        // Bouton (10, 10, 100 x 20) du cadre, bordure (2, 3), le tout à l'échelle 1/2 depuis (100, 200).
+        assert.deepEqual([box.width, box.height], [50, 10], cmd);
+        assert.ok(Math.abs(box.x - 106) <= 0.5 && Math.abs(box.y - 206.5) <= 0.5, `${cmd} ${JSON.stringify(box)}`);
+    }
+});
+
 test('saisie de confiance dans une iframe d\'une autre origine', async () => {
     const {h, frame, attach} = crossOriginHarness({oopif: true});
     await attach();
@@ -6349,6 +6364,34 @@ test('onglet ouvert par l\'onglet de fond d\'un agent (target=_blank, window.ope
     assert.deepEqual(plain(updates), []);
     assert.deepEqual(plain(windowUpdates), []);
     assert.equal(h.owners()[55].openedBy, 5);
+});
+
+test('axtree : la valeur d\'une carte ou d\'un code ne sort pas non plus par le nom de la ligne, de la cellule ou du lien autour', async () => {
+    const dom = {11: {nodeName: 'SELECT', attributes: ['autocomplete', 'cc-exp-month']}, 12: {nodeName: 'INPUT', attributes: ['autocomplete', 'cc-number']}};
+    const nodes = () => [
+        {nodeId: '1', role: {value: 'RootWebArea'}, name: {value: 'Paiement'}, childIds: ['2', '9']},
+        {nodeId: '2', role: {value: 'row'}, name: {value: 'Carte 12 4912 3456 7890 1234 Visa'}, description: {value: 'fin 4912 3456  7890 1234'}, childIds: ['3', '4', '5']},
+        {nodeId: '3', role: {value: 'cell'}, name: {value: '12'}, childIds: ['3a']},
+        {nodeId: '3a', role: {value: 'combobox'}, name: {value: 'Mois'}, value: {value: '12'}, backendDOMNodeId: 11},
+        {nodeId: '4', role: {value: 'cell'}, name: {value: '4912 3456 7890 1234'}, childIds: ['4a']},
+        {nodeId: '4a', role: {value: 'textbox'}, name: {value: 'Numéro'}, value: {value: '4912 3456 7890 1234'}, backendDOMNodeId: 12},
+        {nodeId: '5', role: {value: 'cell'}, name: {value: 'Visa'}},
+        {nodeId: '9', role: {value: 'button'}, name: {value: 'Payer 12 EUR'}, backendDOMNodeId: 13}
+    ];
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method === 'Accessibility.getFullAXTree') return {nodes: nodes()};
+        if (method === 'DOM.describeNode') return {node: dom[params.backendNodeId] || {nodeName: 'BUTTON', attributes: []}};
+        return undefined;
+    }});
+    const full = await h.run('axtree', {tabId: 1});
+    const named = Object.fromEntries(full.data.nodes.map(n => [n.nodeId, n.name]));
+    assert.equal(named[2], 'Carte [masked value] [masked value] Visa');
+    assert.equal(full.data.nodes.find(n => n.nodeId === '2').description, 'fin [masked value]');
+    assert.deepEqual([named[3], named[4], named[5]], ['[masked value]', '[masked value]', 'Visa']);
+    assert.equal(named[9], 'Payer 12 EUR');  // hors du champ : intact
+    const snapshot = (await h.run('axtree', {tabId: 1, mode: 'snapshot'})).data.snapshot;
+    assert.doesNotMatch(JSON.stringify([full, snapshot]), /4912|3456|7890/);
+    assert.match(snapshot, /Payer 12 EUR/);
 });
 
 // Instantané d'accessibilité compact (axtree mode snapshot) : références [#N] utilisables par les gestes par mark.

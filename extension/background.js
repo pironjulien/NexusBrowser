@@ -4140,6 +4140,31 @@ async function projectToTop(root, points, check = true) {
     return { ok: true, points: pts, depth };
 }
 
+/**
+ * Boxes read in a frame of another site, as they show in the main page: a CSS transform on the iframe moves and resizes them.
+ * Untouched when the frame cannot be placed.
+ */
+async function boxesInTop(root, boxes, what) {
+    if (!boxes.length) return boxes;
+    try {
+        const corners = boxes.flatMap(b => [{ x: b.x, y: b.y }, { x: b.x + b.width, y: b.y }, { x: b.x, y: b.y + b.height },
+            { x: b.x + b.width, y: b.y + b.height }]);
+        const proj = await projectToTop(root, corners, false);
+        if (!proj.ok || proj.points.length !== corners.length) return boxes;
+        return boxes.map((box, i) => {
+            const at = proj.points.slice(i * 4, i * 4 + 4);
+            const x = Math.min(...at.map(p => p.x)), y = Math.min(...at.map(p => p.y));
+            return { ...box, x, y, width: Math.max(...at.map(p => p.x)) - x, height: Math.max(...at.map(p => p.y)) - y };
+        });
+    } catch (error) {
+        swallowed(what, error);
+        return boxes;
+    }
+}
+
+const roundedBox = (box, by = 1) => ({ ...box, x: Math.round(box.x * by) / by, y: Math.round(box.y * by) / by,
+    width: Math.round(box.width * by) / by, height: Math.round(box.height * by) / by });
+
 async function revealRoot(root) {
     for (let cur = root, guard = 0; cur && cur.key !== "top" && guard < 16; cur = cur.parent, guard++) {
         const res = await ownerCall(cur, { phase: "reveal" });
@@ -5884,7 +5909,8 @@ async function axNodeSensitive(target, backendNodeId) {
 
 /**
  * Nœuds AX du cadre principal, et ceux d'un champ sensible (carte, code ; Chrome ne masque que les mots de passe) : sa
- * valeur et celle de ses nœuds de texte descendants (StaticText, InlineTextBox, qui la répètent comme nom).
+ * valeur et celle de ses nœuds de texte descendants (StaticText, InlineTextBox, qui la répètent comme nom). Le nom des
+ * éléments qui l'entourent est rendu sans elle.
  */
 async function maskedAxNodes(target) {
     // Never Accessibility.enable, which getFullAXTree does not need: when a tree was read on the empty document that a new tab or
@@ -5894,6 +5920,9 @@ async function maskedAxNodes(target) {
     const raw = axResult?.nodes || [];
     const byId = new Map(raw.map(n => [n.nodeId, n]));
     const masked = new Set();
+    const parentOf = new Map(raw.flatMap(n => (n.childIds || []).map(child => [child, n.nodeId])));
+    const secrets = new Map();  // element around sensitive fields -> their values
+    const flat = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
     for (const n of raw) {
         if (n.ignored || !n.backendDOMNodeId || !n.value || n.value.value === undefined || n.value.value === "") continue;
         if (!(await axNodeSensitive(target, n.backendDOMNodeId))) continue;
@@ -5903,6 +5932,20 @@ async function maskedAxNodes(target) {
             if (masked.has(id)) continue;
             masked.add(id);
             for (const child of byId.get(id)?.childIds || []) stack.push(child);
+        }
+        // Chrome names a row, a cell, a link or a label by its content, the value of the field inside included (29/12/2026).
+        const secret = flat(n.value.value);
+        for (let id = parentOf.get(n.nodeId), i = 0; secret && id !== undefined && i < 1000; id = parentOf.get(id), i++) {
+            secrets.set(id, [...(secrets.get(id) || []), secret]);
+        }
+    }
+    for (const [id, values] of secrets) {
+        const around = byId.get(id);
+        values.sort((a, b) => b.length - a.length);  // "12" (month) must not cut a card number that contains it
+        for (const key of ["name", "description"]) {
+            const said = flat(around?.[key]?.value);
+            const safe = values.reduce((text, secret) => text.split(secret).join(LK.MASKED_VALUE), said);
+            if (safe !== said) around[key] = { ...around[key], value: safe };
         }
     }
     return { raw, byId, masked };
@@ -6353,17 +6396,13 @@ async function getPageContent(params = {}) {
         if (mode === "text") {
             if (typeof top.data === "string" && value) top.data += `\n\n--- frame ${root.label} ---\n${value}`;
         } else if (top.data && Array.isArray(top.data.elements) && value && Array.isArray(value.elements)) {
-            let offset = { x: 0, y: 0 };
-            try {
-                const proj = await projectToTop(root, [{ x: 0, y: 0 }], false);
-                if (proj.ok) offset = proj.points[0];
-            } catch (error) { swallowed("frame offset for page content", error); }
-            for (const el of value.elements) {
+            const rects = await boxesInTop(root, value.elements.map(el => el.rect), "frame offset for page content");
+            for (const [i, el] of value.elements.entries()) {
                 top.data.elements.push({
                     ...el,
                     frame: frameLabelOf(root, el.frame === "top" ? "" : el.frame),
                     crossOriginFrame: true,
-                    rect: { ...el.rect, x: Math.round(el.rect.x + offset.x), y: Math.round(el.rect.y + offset.y) }
+                    rect: roundedBox(rects[i])
                 });
             }
             top.data.frames = [...(top.data.frames || []), { frame: root.label, url: value.url }];
@@ -9393,15 +9432,11 @@ async function findInPage(tabId, locator, params) {
     if (found.invalid) return { error: found.error };
     const candidates = [];
     for (const part of found.perRoot) {
-        let offset = { x: 0, y: 0 };
-        if (part.root.key !== "top" && part.candidates.length) {
-            try {
-                const proj = await projectToTop(part.root, [{ x: 0, y: 0 }], false);
-                if (proj.ok) offset = proj.points[0];
-            } catch (error) { swallowed("frame offset for found elements", error); }
-        }
+        const placed = part.candidates.filter(c => c.box);
+        const boxes = part.root.key === "top" ? placed.map(c => c.box)
+            : await boxesInTop(part.root, placed.map(c => c.box), "frame offset for found elements");
+        placed.forEach((c, i) => { c.box = roundedBox(boxes[i], 10); });
         for (const c of part.candidates) {
-            if (c.box) c.box = { ...c.box, x: Math.round((c.box.x + offset.x) * 10) / 10, y: Math.round((c.box.y + offset.y) * 10) / 10 };
             if (part.root.key !== "top") c.crossOriginFrame = true;
             candidates.push(c);
         }
@@ -9925,15 +9960,11 @@ async function getInteractiveMap(params = {}) {
     }, async (root, value) => {
         if (!value || !Array.isArray(value.elements)) return;
         frames.push({ frame: root.label, url: value.url, count: value.elements.length });
-        let offset = { x: 0, y: 0 };
-        try {
-            const proj = await projectToTop(root, [{ x: 0, y: 0 }], false);
-            if (proj.ok) offset = proj.points[0];
-        } catch (error) { swallowed("frame offset for the interactive map", error); }
+        const rects = await boxesInTop(root, value.elements.map(el => el.rect), "frame offset for the interactive map");
         const vw = top.data.viewport?.width || 1;
         const vh = top.data.viewport?.height || 1;
-        for (const el of value.elements) {
-            const rect = { ...el.rect, x: Math.round(el.rect.x + offset.x), y: Math.round(el.rect.y + offset.y) };
+        for (const [i, el] of value.elements.entries()) {
+            const rect = roundedBox(rects[i]);
             const clamp = (v) => Math.max(0, Math.min(1000, Math.round(v)));
             elements.push({
                 ...el,

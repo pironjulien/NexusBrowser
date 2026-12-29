@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.4] - 2026-12-29
+
+### Security
+- `browser_axtree`: the value of a card or code field no longer appears in the name of the row, cell, link or label around it, in the
+  snapshot and in the full tree. The previous version masked it in the element searches only.
+
+### Fixed
+- Positions and sizes announced for the elements of an iframe of another site follow the size the page gives that iframe with a CSS
+  transform (`browser_find`, `browser_interactive_map`, `browser_content`). Clicks already landed in the right place.
+
 ## [2.51.3] - 2026-12-29
 
 ### Fixed
@@ -3302,7 +3312,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...HEAD
+[2.51.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...v2.51.4
 [2.51.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...v2.51.3
 [2.51.2]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.1...v2.51.2
 [2.51.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.0...v2.51.1

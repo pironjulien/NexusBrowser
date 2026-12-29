@@ -39,6 +39,7 @@ pwsh -NoProfile -File scripts/store-package.ps1 -OutDir dist
 - **Category**: Developer Tools. **Language**: English.
 - **Homepage**: https://julienpiron.fr/nexusbrowser/ · **Support**: https://github.com/pironjulien/NexusBrowser/issues
 - **Privacy policy**: https://julienpiron.fr/en/nexusbrowser/confidentialite/ (from `store/PRIVACY.md`: tell the site session when it changes)
+- **Global promo video**: https://www.youtube.com/watch?v=RjfNzPDaxSw (unlisted on YouTube; dashboard only, no API)
 - **Visibility**: Public. **Regions**: all. **Price**: free.
 
 ### Description
