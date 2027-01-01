@@ -2872,6 +2872,14 @@ public sealed partial class McpServer : IDisposable
                     await Task.Delay(TimeSpan.FromSeconds(ReloadPollSeconds), ct);
                     continue;
                 }
+                catch (InvalidOperationException ex) when (ex.Message.StartsWith("Command 'find' timed out after", StringComparison.Ordinal))
+                {
+                    // The page is frozen or busy: one unanswered read (20 s at most) never ends a longer wait.
+                    if (EmergencyStop.NowMonotonic() + 0.25 > deadline)
+                        return ErrorJson($"Timeout after {timeoutMs} ms waiting for {wanted.ToJsonString(CompactJson)}: the page did not answer the last read (frozen or busy).");
+                    await Task.Delay(250, ct);
+                    continue;
+                }
                 // A dialog opened while waiting blocks the page: said as such (browser_handle_dialog), like every read.
                 if (found is not null && GetBool(found, "dialogOpened", false)) return PageEnvelope(found, identity, findParams);
                 if (found is null || TryGetInt(found, "count") is not { } count)

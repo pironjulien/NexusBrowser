@@ -430,6 +430,27 @@ public sealed partial class McpParityTests
     }
 
     [Fact]
+    public async Task WaitForOutlastsAReadThePageDidNotAnswer()
+    {
+        // A frozen page: the first read gets no answer in its 20 s, the page is back before the 45 s asked.
+        const string unanswered = "Command 'find' timed out after 20s (no other command pending in the extension).";
+        int finds = 0;
+        using var session = new EngineSession((_, _) => ++finds == 1
+            ? throw new InvalidOperationException(unanswered) : new JsonObject { ["count"] = 1 });
+        var found = await session.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":45000}"""));
+        Assert.False((bool)found["isError"]!, Payload(found).ToJsonString());
+        Assert.Equal(2, finds);
+
+        // Still frozen at the end of the wait: said as such.
+        finds = 0;
+        using var frozen = new EngineSession((_, _) => { finds++; throw new InvalidOperationException(unanswered); });
+        var answer = Payload(await frozen.CallAsync("browser_wait_for", Args("""{"tab_id":7,"text":"Done","timeout_ms":700}""")));
+        Assert.Equal("Timeout after 700 ms waiting for {\"text\":\"Done\"}: the page did not answer the last read (frozen or busy).", (string?)answer["error"]);
+        Assert.True((bool)answer["retry_safe"]!);
+        Assert.InRange(finds, 2, 4);
+    }
+
+    [Fact]
     public async Task ABatchStopsAtItsTimeLimitAndSaysWhereToContinue()
     {
         int scrolls = 0;
@@ -849,6 +870,52 @@ public sealed partial class McpParityTests
         var zoomed = await session.CallAsync("browser_screenshot", With(inline, ("region", new JsonArray(0, 0, 100, 100))));
         Assert.False((bool)zoomed["isError"]!, zoomed.ToJsonString());
         Assert.Equal(200, (int)session.Commands[^1]["params"]!["region"]!["width"]!);
+    }
+
+    [Theory]
+    [InlineData("browser_screenshot", "dataUrl")]
+    [InlineData("browser_vision_inspect", "screenshotDataUrl")]
+    public async Task InlineCaptureWithOutputPathIsAttachedAndWritten(string tool, string key)
+    {
+        byte[] png;
+        using (var bitmap = new SKBitmap(40, 20))
+        {
+            bitmap.Erase(SKColors.White);
+            using var encoded = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+            png = encoded.ToArray();
+        }
+        using var dir = new TempDir();
+        using var session = new EngineSession((_, _) => new JsonObject
+            { [key] = "data:image/png;base64," + Convert.ToBase64String(png), ["devicePixelRatio"] = 1, ["zoom"] = 1 });
+        string first = dir[Path.Join("new", "a.png")], second = dir["b.png"];
+        var result = await session.CallAsync(tool, With(Args("""{"tab_id":7,"inline":true}"""), ("output_path", first)));
+        Assert.Equal(2, result["content"]!.AsArray().Count);
+        Assert.Equal(first, (string?)Payload(result)["data"]!["output_path"]);
+        Assert.Equal(png.Length, (int)Payload(result)["data"]!["size_bytes"]!);
+        Assert.Equal(png, File.ReadAllBytes(first));
+
+        // An unchanged view is not attached again, but its file is still written.
+        var again = await session.CallAsync(tool, With(Args("""{"tab_id":7,"inline":true}"""), ("output_path", second)));
+        Assert.Single(again["content"]!.AsArray());
+        Assert.Equal(png, File.ReadAllBytes(second));
+
+        // A client that fills its optional fields with nothing gets the image alone.
+        var blank = await session.CallAsync(tool, Args("""{"tab_id":7,"inline":true,"force":true,"output_path":""}"""));
+        Assert.Equal(2, blank["content"]!.AsArray().Count);
+        Assert.Null(Payload(blank)["data"]!["output_path"]);
+
+        // A protected folder or a runnable file is refused like any output file, before the capture.
+        int captures = session.Commands.Count;
+        string home = BridgeSecurity.HomeDir();
+        Assert.StartsWith(Path.GetFullPath(Path.GetTempPath()), Path.GetFullPath(home), StringComparison.OrdinalIgnoreCase);
+        foreach (string refused in new[] { Path.Join(home, ".claude", "a.png"), dir["a.exe"] })
+        {
+            var answer = await session.CallAsync(tool, With(Args("""{"tab_id":7,"inline":true}"""), ("output_path", refused)));
+            Assert.True((bool)answer["isError"]!);
+            Assert.Contains("output_path refused", (string?)Payload(answer)["error"], StringComparison.Ordinal);
+            Assert.False(File.Exists(refused));
+        }
+        Assert.Equal(captures, session.Commands.Count);
     }
 
     [Fact]

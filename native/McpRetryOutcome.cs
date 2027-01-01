@@ -17,8 +17,11 @@ public sealed partial class McpServer
 
     // A failure after the command left: it may have acted, so it is never resent blindly (outcome "unknown").
     internal static readonly Regex UnknownOutcomeError = new(
-        @"timed out after|no response after|may have run|outcome unknown|disconnected while processing|cancelled while running|inspected target navigated or closed",
+        @"timed out after|no response after|may have run|outcome unknown|disconnected while processing|cancelled while running|inspected target navigated or closed|detached while handling command",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    // Chrome's raw answer when it drops the debugger of a tab while a command runs there.
+    private const string DetachedError = "Detached while handling command";
 
     // A key-by-key typing the extension stopped at its time limit: the characters it names were typed, nothing after
     // them (outcome "partial": send only the rest).
@@ -79,6 +82,8 @@ public sealed partial class McpServer
         }
         else if (UnknownOutcomeError.IsMatch(error))
         {
+            if (error.StartsWith(DetachedError, StringComparison.OrdinalIgnoreCase))
+                failure["error"] = $"Chrome cut the control of the tab while the command ran ({DetachedError}): it may have run. Read the page before resending anything.";
             failure["outcome"] = "unknown";
             failure["retry_safe"] = false;
         }

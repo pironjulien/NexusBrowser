@@ -63,6 +63,7 @@ public sealed class RetryOutcomeTests
     [InlineData("Command 'type-keys' cancelled while running: emergency stop")]
     // Chrome's raw answer when the page navigates under a running command (browser_cdp_send, an older extension).
     [InlineData("{\"code\":-32000,\"message\":\"Inspected target navigated or closed\"}")]
+    [InlineData("Detached while handling command.")]
     // browser_eval during a reload, as the extension now says it.
     [InlineData("The page navigated, reloaded or closed while browser_eval ran (often the script's own doing: a location change, a form submitted): its result is lost and the script may have run in part. Read the page (browser_content, browser_wait_load) before resending anything.")]
     [InlineData("The tab is back on https://a.example/ after opening https://b.example/: Chrome refused it, or the site loaded it and redirected back (the navigation may have run). Read the page before resending.")]
@@ -152,6 +153,23 @@ public sealed class RetryOutcomeTests
         Assert.Equal(outcome, (string?)answer["outcome"]);
         Assert.False((bool)answer["retry_safe"]!);
         Assert.Contains(note, (string?)answer["note"]);
+    }
+
+    [Fact]
+    public async Task AScriptCutByADetachedDebuggerIsUnknownAloneAndAsTheFirstStepOfABatch()
+    {
+        using var session = new EngineSession((action, _) => action == "eval"
+            ? throw new InvalidOperationException("Detached while handling command.") : new JsonObject());
+        foreach (var (tool, args) in new[] { ("browser_eval", """{"tab_id":5,"script":"1"}"""),
+            ("browser_batch", """{"tab_id":5,"steps":[{"tool":"browser_eval","args":{"script":"1"}}]}""") })
+        {
+            var result = await session.CallAsync(tool, (JsonObject)JsonNode.Parse(args)!);
+            var answer = (JsonObject)JsonNode.Parse((string)result["content"]![0]!["text"]!)!;
+            Assert.Equal("unknown", (string?)answer["outcome"]);
+            Assert.False((bool)answer["retry_safe"]!);
+            var failed = tool == "browser_batch" ? answer["steps"]![0]!["result"]! : answer;
+            Assert.Contains("it may have run. Read the page before resending", (string?)failed["error"], StringComparison.Ordinal);
+        }
     }
 
     [Fact]

@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.6] - 2027-01-01
+
+### Fixed
+- `browser_wait_for` waits for the whole time asked when the page is frozen or busy: one read left without an answer ended the wait after
+  20 seconds. If the page still does not answer at the end, the error says so.
+- `browser_screenshot` and `browser_vision_inspect` with both `inline=True` and `output_path` also write the file: the path was ignored
+  without a word. Protected folders stay refused, and a relative path is refused too.
+- A command cut because Chrome detached from the tab ("Detached while handling command") now answers with the outcome `unknown`: it may
+  have run, so the page must be read before sending it again.
+
 ## [2.51.5] - 2026-12-29
 
 ### Fixed
@@ -3324,7 +3334,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...HEAD
+[2.51.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...v2.51.6
 [2.51.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...v2.51.5
 [2.51.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...v2.51.4
 [2.51.3]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.2...v2.51.3

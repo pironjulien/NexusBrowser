@@ -29,6 +29,8 @@ public sealed partial class McpServer
         string? selector = GetString(args, "selector");
         int? mark = TryGetInt(args, "mark");
         bool full = GetBool(args, "full_page", false);
+        // inline with output_path: both, and a refused path is said before the capture.
+        string? copy = inline && GetString(args, "output_path") is { Length: > 0 } wanted ? OutputFile(wanted) : null;
         string? regionNote = null;
         if (!vision)
         {
@@ -134,6 +136,11 @@ public sealed partial class McpServer
             ["width"] = widthOut, ["height"] = heightOut, ["source_width"] = source.Width, ["source_height"] = source.Height, ["scale"] = Math.Round(scale, 6) };
         if (factor.HasValue) { meta["css_origin"] = origin; meta["css_per_image_px"] = Math.Round(factor.Value, 6); }
         data["image"] = meta;
+        if (copy is not null)
+        {
+            data["size_bytes"] = await WriteOutputAsync(copy, input, ct);
+            data["output_path"] = copy;
+        }
         if (factor is > 0 && data["markers"] is JsonArray markers)
             foreach (var (marker, r) in markers.OfType<JsonObject>().Select(m => (m, m["rect"] as JsonObject)).Where(p => p.Item2 is not null))
                 {
