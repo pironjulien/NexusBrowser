@@ -7366,6 +7366,136 @@ test('site déjà ouvert par Julien (connexion faite à la demande de l\'agent) 
     assert.equal(h.owners()[7], undefined);
 });
 
+/** Un onglet de Julien sur ovh.com (place 4), que les IA peuvent reprendre ; les autres ouvrent à partir de 300. */
+function userTabHarness() {
+    let next = 300;
+    const moves = [];
+    const tab = {id: 7, index: 4, windowId: 10, groupId: -1, active: false, lastAccessed: 5, title: 'OVH', url: 'https://www.ovh.com/manager/'};
+    const h = harness({}, {autoOwn: false, tabs: {
+        create: async (p) => ({id: next++, url: p.url, active: false, windowId: 10}),
+        query: async () => [{...tab}],
+        get: async (id) => id === 7 ? {...tab} : {id, url: 'https://example.invalid', windowId: 10},
+        group: async ({tabIds}) => { if (tabIds[0] === 7) tab.groupId = 101; return 101; },
+        ungroup: async (id) => { moves.push(['ungroup', id]); tab.groupId = -1; },
+        move: async (id, {index}) => { moves.push(['move', id, index]); tab.index = index; },
+        remove: async () => { throw new Error('closed'); }
+    }});
+    return {h, tab, moves, open: (client) => h.run('create_tab', {url: 'https://www.ovh.com/manager/', group: false}, client)};
+}
+
+test('fin de tour : l\'onglet de Julien est proposé aux autres IA, et revient à la sienne tant qu\'il est libre', async () => {
+    const {h, open} = userTabHarness();
+    assert.equal((await open(AGENT_A)).data.id, 7);
+    const own = (await h.run('create_tab', {url: 'https://a.example/', group: false}, AGENT_A)).data.id;
+    // Pendant le tour : jamais pris.
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+    // Un autre client ne propose jamais l'onglet de celui-ci.
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_B);
+    assert.equal(h.owners()[7].available, undefined);
+    await h.run('heartbeat', {idleTabs: [7, own, 999]}, AGENT_A);
+    assert.equal(h.owners()[7].available, true);
+    assert.equal(h.owners()[own].available, undefined);  // ouvert par l'agent : pas concerné
+    // Une autre conversation de la même IA (même identité) a son propre onglet.
+    assert.notEqual((await open(AGENT_A)).data.id, 7);
+    // Tour suivant : sa commande passe, et l'onglet n'est plus à prendre.
+    assert.equal((await h.run('logs', {tabId: 7}, AGENT_A)).error, undefined);
+    assert.equal(h.owners()[7].available, undefined);
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+    // De nouveau proposé : l'autre IA le prend, l'ancienne est refusée sans rien toucher.
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_A);
+    const taken = await open(AGENT_B);
+    assert.equal(taken.data.id, 7);
+    assert.equal(taken.data.reused_user_tab, true);
+    assert.equal(h.owners()[7].available, undefined);
+    assert.match((await h.run('logs', {tabId: 7}, AGENT_A)).error, /driven by/);
+    await h.run('heartbeat', {idleTabs: [7], endedTabs: [7]}, AGENT_A);
+    assert.equal(h.owners()[7].agent, AGENT_B.agent);
+});
+
+test('onglet proposé : jamais pris pendant une commande, un envoi, une boîte ou un enregistrement ; adopté seulement si Julien le demande', async () => {
+    const {h, moves, open} = userTabHarness();
+    await h.run('adopt_tab', {tabId: 7, userAsked: true, group: 'Claude'}, AGENT_A);
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_A);
+    for (const [busy, free] of [
+        ['tabCommandsInFlight.set(7, 1)', 'tabCommandsInFlight.delete(7)'],
+        ['activeUploads.add(7)', 'activeUploads.delete(7)'],
+        ['pendingDialogs.set(7, {type: "confirm", message: "?"})', 'pendingDialogs.delete(7)'],
+        ['networkRecording.set(7, Date.now() + 60000)', 'networkRecording.delete(7)']
+    ]) {
+        h.evalInContext(busy);
+        assert.notEqual((await open(AGENT_B)).data.id, 7, busy);
+        assert.match((await h.run('adopt_tab', {tabId: 7, userAsked: true}, AGENT_B)).error, /driven by/, busy);
+        h.evalInContext(free);
+    }
+    assert.match((await h.run('adopt_tab', {tabId: 7}, AGENT_B)).error, /refused by default/);
+    assert.equal((await h.run('adopt_tab', {tabId: 7, userAsked: true}, AGENT_B)).data.adopted, true);
+    // Rendu par la seconde IA : la place où Julien l'avait, pas celle que la première lui a donnée.
+    assert.equal((await h.run('release_tab', {tabId: 7}, AGENT_B)).data.restored, true);
+    assert.deepEqual(moves, [['ungroup', 7], ['move', 7, 4]]);
+});
+
+test('onglet proposé où l\'IA a agi : son brouillon n\'est jamais écrasé par une autre, sauf si Julien le demande ; page neuve : de nouveau libre', async () => {
+    const {h, open} = userTabHarness();
+    assert.equal((await open(AGENT_A)).data.id, 7);
+    await h.run('fill', {tabId: 7, selector: '#x', value: 'brouillon'}, AGENT_A);
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_A);
+    assert.equal(h.owners()[7].available, true);
+    h.evalInContext('writeGestures.clear()');  // extension rechargée : la trace reste avec le propriétaire
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+    assert.equal(h.owners()[7].agent, AGENT_A.agent);
+    // Lu au tour suivant, sans rien y toucher : le brouillon y est toujours.
+    await h.run('logs', {tabId: 7}, AGENT_A);
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_A);
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+    await h.emit(7, 'Page.frameNavigated', {frame: {id: 'MAIN', url: 'https://www.ovh.com/manager/'}});
+    assert.equal((await open(AGENT_B)).data.id, 7);
+    await h.run('eval', {tabId: 7, expression: '1'}, AGENT_B);
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_B);
+    assert.notEqual((await open(AGENT_A)).data.id, 7);
+    assert.equal((await h.run('adopt_tab', {tabId: 7, userAsked: true}, AGENT_A)).data.adopted, true);
+    // Le brouillon suit l'onglet chez son nouveau propriétaire.
+    await h.run('heartbeat', {idleTabs: [7]}, AGENT_A);
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+});
+
+test('session finie : l\'onglet de Julien revient à sa place, après ce qui l\'occupe encore, et la conversation relancée le garde', async () => {
+    const {h, tab, moves, open} = userTabHarness();
+    await h.run('adopt_tab', {tabId: 7, userAsked: true, group: 'Claude'}, AGENT_A);
+    const own = (await h.run('create_tab', {url: 'https://a.example/', group: false}, AGENT_A)).data.id;
+    h.evalInContext('pendingDialogs.set(7, {type: "confirm", message: "?"})');
+    await h.run('heartbeat', {endedTabs: [7, own]}, AGENT_A);
+    assert.deepEqual(moves, []);
+    h.evalInContext('pendingDialogs.delete(7)');
+    await h.run('heartbeat', {}, AGENT_A);  // battement suivant
+    assert.deepEqual(moves, [['ungroup', 7], ['move', 7, 4]]);
+    assert.equal(h.owners()[own].available, undefined);
+    // Remis une seule fois, même si Julien le range ensuite ailleurs.
+    tab.groupId = 101;
+    await h.run('heartbeat', {}, AGENT_A);
+    await h.run('heartbeat', {endedTabs: [7]}, AGENT_A);
+    assert.equal(moves.length, 2);
+    // Processus relancé par l'appli : sa commande passe, sans user_asked, et l'onglet n'est plus à prendre.
+    assert.equal((await h.run('logs', {tabId: 7}, AGENT_A)).error, undefined);
+    assert.equal(h.owners()[7].available, undefined);
+    assert.notEqual((await open(AGENT_B)).data.id, 7);
+    // Restée fermée : une autre IA peut le prendre.
+    await h.run('heartbeat', {endedTabs: [7]}, AGENT_A);
+    assert.equal((await open(AGENT_B)).data.id, 7);
+});
+
+test('session finie : une commande arrivée pendant la remise en place reprend l\'onglet', async () => {
+    const {h} = userTabHarness();
+    await h.run('adopt_tab', {tabId: 7, userAsked: true, group: 'Claude'}, AGENT_A);
+    const ending = h.run('heartbeat', {endedTabs: [7]}, AGENT_A);
+    for (let i = 0; i < 200 && !(h.owners()[7].ended && !h.owners()[7].available); i++) await Promise.resolve();
+    assert.equal(h.owners()[7].ended, true);
+    assert.equal((await h.run('logs', {tabId: 7}, AGENT_A)).error, undefined);
+    await ending;
+    assert.equal(h.owners()[7].agent, AGENT_A.agent);
+    assert.equal(h.owners()[7].available, undefined);
+    assert.equal(h.owners()[7].ended, undefined);
+});
+
 test('onglet où Julien travaille (affiché dans la fenêtre Chrome qui a le focus) : laissé ; Julien écrit à l\'IA : repris', async () => {
     let next = 300;
     let chromeFocused = true;

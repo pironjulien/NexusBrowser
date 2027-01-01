@@ -155,7 +155,7 @@ const DOWNLOAD_OWNERS_MAX = 200;  // téléchargements attribués gardés en mé
 // Silence au-delà duquel une session est morte : 1,618 x 60 s (battement des serveurs MCP : 60 / 1,618 s).
 const SESSION_DEAD_MS = Math.round(1.618 * 60000);
 const SEEN_SAVE_MS = 15000;  // date de vie écrite au plus toutes les 15 s par session (pas une écriture par commande)
-const tabOwners = new Map();  // tabId -> { agent, client, adopted, since }
+const tabOwners = new Map();  // tabId -> { agent, client, adopted, since, available?, ended?, edited? } (voir offerTabs)
 const quietTabs = new Set();  // onglets chargés comme visibles, ni vus ni touchés depuis (applySound)
 const clientSeen = new Map();  // clientKey -> dernier signe de vie (ms) ; 0 : session morte (processus disparu)
 const seenSaved = new Map();  // clientKey -> date de vie déjà écrite dans chrome.storage.local
@@ -294,7 +294,7 @@ const extensionStateReady = (typeof chrome !== "undefined" && chrome.storage?.lo
 async function rememberTabOwner(tabId, client, how = "created", extra = {}, previous = undefined) {
     if (!Number.isInteger(tabId) || !validClient(client)) return;
     if (previous !== undefined && (tabOwners.get(tabId) || null) !== previous) return null;
-    const owner = { agent: client.agent, client: client.id, adopted: how === "adopted", since: Date.now(), ...extra };
+    const owner = { agent: client.agent, client: client.id, adopted: how === "adopted", since: Date.now(), ...(previous?.edited ? { edited: true } : {}), ...extra };
     tabOwners.set(tabId, owner);
     await saveExtensionState();
     return owner;  // l'objet écrit par CET appel, même si la Map a changé pendant la sauvegarde
@@ -314,6 +314,91 @@ async function rememberDownloadOwner(downloadId, client) {
     downloadOwners.set(downloadId, { agent: client.agent, client: client.id });
     while (downloadOwners.size > DOWNLOAD_OWNERS_MAX) downloadOwners.delete(downloadOwners.keys().next().value);
     await saveExtensionState();
+}
+
+// -----------------------------------------------------------------------------
+// Fin de tour d'une conversation (crochets du plugin Claude, transmis par le service dans son battement) : ses onglets
+// de Julien deviennent DISPONIBLES, sans lui être retirés. Une autre IA peut alors prendre l'onglet (browser_new_tab sur
+// ce site, ou adoption demandée par Julien) ; encore libre, il revient tout seul à sa première commande : ni une tâche en
+// plusieurs tours ni un sous-agent au travail ne le perdent. Session finie (ended) : remis aussi à sa place, mais toujours
+// repris par sa première commande (l'appli Claude arrête le processus d'une conversation au repos, puis le relance).
+// Une page où l'agent a agi (edited) peut porter un brouillon que Julien relit : prise seulement s'il le demande.
+// Un onglet ouvert par l'agent n'est jamais concerné.
+// -----------------------------------------------------------------------------
+
+/** Onglet occupé : commande en cours (own : celles de l'appelant), envoi de fichier, boîte à laquelle répondre ou enregistrement réseau demandé. */
+function tabInUse(tabId, own = 0) {
+    return (tabCommandsInFlight.get(tabId) || 0) > own || activeUploads.has(tabId) || pendingDialogs.has(tabId)
+        || (networkRecording.get(tabId) || 0) > Date.now();
+}
+
+/** Onglet de Julien qu'une AUTRE IA a fini d'utiliser, et que ce client peut prendre. */
+function offeredTo(tabId, owner, client, own = 0) {
+    // Jamais entre conversations de la même IA : elles ont la même identité, la première reprendrait l'onglet sous l'autre.
+    return !!(owner?.available && validClient(client) && owner.agent !== client.agent && !tabInUse(tabId, own));
+}
+
+/** Le même, sans que Julien l'ait demandé (browser_new_tab, qui peut y naviguer) : jamais une page où l'agent a agi. */
+function freelyOfferedTo(tabId, owner, client) {
+    return offeredTo(tabId, owner, client) && !owner.edited;
+}
+
+/** Commande qui a pu changer la page d'un onglet de Julien : gardé avec son propriétaire (survit à un rechargement de l'extension). */
+function noteEdited(tabId, action, client) {
+    const owner = tabOwners.get(tabId);
+    if (!owner?.adopted || owner.edited || !ownedBy(owner, client) || !(WRITE_GESTURES.has(action) || SCRIPT_ACTIONS.has(action))) return;
+    owner.edited = true;
+    saveExtensionState().catch(error => swallowed("edited tab", error));
+}
+
+/** Nouvelle page dans l'onglet : plus rien de ce que l'agent y avait saisi. */
+function forgetEdited(tabId) {
+    const owner = tabOwners.get(tabId);
+    if (!owner?.edited) return;
+    delete owner.edited;
+    saveExtensionState().catch(error => swallowed("edited tab", error));
+}
+
+/** Tour (ou session, ended) fini : ses onglets de Julien sont proposés, et remis à leur place dès qu'ils ne sont plus occupés. */
+async function offerTabs(client, idle, ended) {
+    let changed = false;
+    for (const [ids, over] of [[idle, false], [ended, true]]) {
+        for (const tabId of Array.isArray(ids) ? ids : []) {
+            const owner = tabOwners.get(tabId);
+            if (!ownedBy(owner, client) || !owner.adopted || (over ? owner.ended : owner.available)) continue;
+            tabOwners.set(tabId, { ...owner, available: true, ...(over ? { ended: true } : {}) });
+            changed = true;
+        }
+    }
+    if (changed) await saveExtensionState();
+    for (const [tabId, owner] of [...tabOwners.entries()]) {
+        if (!owner.ended || tabOwners.get(tabId) !== owner || !ownedBy(owner, client) || tabInUse(tabId)) continue;
+        const moving = { ...withoutOffer(owner), ended: true };  // plus à prendre pendant qu'il est remis à sa place
+        tabOwners.set(tabId, moving);
+        await putBack(tabId, moving);
+        if (tabOwners.get(tabId) !== moving) continue;  // repris par une commande entre-temps, ou fermé
+        letSound(tabId);
+        const { agentGroupId, ...restore } = moving.restore || {};  // remis : plus rien à remettre
+        tabOwners.set(tabId, { ...withoutOffer(moving), available: true, ...(moving.restore ? { restore } : {}) });
+        await saveExtensionState();
+    }
+}
+
+function withoutOffer(owner) {
+    const { available, ended, ...kept } = owner;
+    return kept;
+}
+
+/** Commande de l'IA sur son onglet proposé : il n'est plus à prendre (nouvel objet : une prise en cours échoue). */
+function keepOfferedTabs(params, client) {
+    let changed = false;
+    for (const id of [requestedTabId(params), ...(Array.isArray(params.tabIds) ? params.tabIds.map(Number) : [])]) {
+        const owner = id === null ? null : tabOwners.get(id);
+        if (!(owner?.available || owner?.ended) || !ownedBy(owner, client)) continue;
+        tabOwners.set(id, withoutOffer(owner));
+        changed = true;
+    }
+    if (changed) saveExtensionState().catch(error => swallowed("offered tab kept", error));
 }
 
 function ownerLabel(owner) {
@@ -891,6 +976,7 @@ chrome.debugger.onEvent.addListener(async (source, method, /** @type {any} */ pa
         if (!params?.frame?.parentId && !source.sessionId) {
             resetNetworkTracking(source.tabId);
             writeGestures.delete(source.tabId);
+            forgetEdited(source.tabId);
             unsavedGestures.delete(source.tabId);
             mainDocumentArrived(source.tabId);
         }
@@ -1289,6 +1375,7 @@ async function handleCommand(req) {
     if (refusal) return { error: await refusalOfGoneTab(refusal) };
     // Rechargement en cours : refus immédiat (rien n'a été fait), sans attente entre ce contrôle et le compte ci-dessous.
     if (reloadDraining && !RELOAD_ADMITTED_ACTIONS.has(action)) return { error: RELOADING_MESSAGE };
+    keepOfferedTabs(params, client);
     const counted = action !== "reload_extension";
     if (counted) commandsRunning++;
     try {
@@ -1315,6 +1402,7 @@ async function runAdmittedCommand(action, params, client) {
     const gestureAt = Date.now();
     // Avant le geste : une navigation qu'il déclenche efface la trace (page neuve).
     if (tabId !== null && WRITE_GESTURES.has(action)) writeGestures.set(tabId, gestureAt);
+    if (tabId !== null) noteEdited(tabId, action, client);
     if (tabId !== null && GESTURE_ACTIONS.has(action) && !SILENT_GESTURES.has(action)) letSound(tabId);
     let result;
     try {
@@ -1408,6 +1496,8 @@ const unsavedGestures = new Map();
 // wait_saved répondait « enregistré » à une page muette, sans avoir rien vu partir (webmail du banc, 18/12/2026).
 const writeGestures = new Map();
 const WRITE_GESTURES = new Set([...SAVE_WATCHED_ACTIONS, "fill", "type_keys", "check", "select_option", "upload"]);
+// Code libre : rien ne dit s'il a changé la page (noteEdited le suppose).
+const SCRIPT_ACTIONS = new Set(["eval", "cdp_send"]);
 // Page qui n'a jamais averti : temps laissé à une écriture pour partir avant de dire qu'on n'en a vu aucune.
 const SAVED_QUIET_MS = 3000;
 
@@ -4909,8 +4999,7 @@ async function detachIdleDebugger(tabId) {
     if (!attachedDebuggers.has(tabId)) return;
     // Jamais pendant une commande sur CET onglet, un téléversement, une boîte de dialogue à laquelle l'agent doit
     // répondre, ni pendant l'enregistrement réseau demandé (borné à NETWORK_RECORD_MAX_S).
-    const recording = (networkRecording.get(tabId) || 0) > Date.now();
-    if ((tabCommandsInFlight.get(tabId) || 0) > 0 || activeUploads.has(tabId) || pendingDialogs.has(tabId) || recording) {
+    if (tabInUse(tabId)) {
         scheduleDebuggerDetach(tabId);
         return;
     }
@@ -5348,7 +5437,8 @@ function accountSelector(parsed) {
 }
 
 /**
- * Onglet de l'utilisateur déjà ouvert sur le site demandé (même origine, même compte), libre de tout agent : celui où
+ * Onglet de l'utilisateur déjà ouvert sur le site demandé (même origine, même compte), libre de tout agent ou proposé par
+ * une autre IA qui a fini son tour (freelyOfferedTo ; seulement à défaut d'un onglet libre) : celui où
  * il vient de se connecter quand l'agent le lui a demandé. Le plus récemment utilisé ; null s'il n'y en a pas.
  */
 /**
@@ -5364,14 +5454,14 @@ async function userBusyTabs() {
     } catch (error) { swallowed("focused tab", error); return new Set(); }
 }
 
-async function userTabForSite(url) {
+async function userTabForSite(url, client) {
     let wanted;
     try { wanted = new URL(url); } catch (_) { return null; }
     if (wanted.protocol !== "https:" && wanted.protocol !== "http:") return null;
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (error) { swallowed("tabs for reuse", error); return null; }
     const candidates = tabs.filter(tab => {
-        if (!Number.isInteger(tab.id) || tabOwners.has(tab.id) || tab.incognito || isProtectedUrl(tab.url)) return false;
+        if (!Number.isInteger(tab.id) || (tabOwners.has(tab.id) && !freelyOfferedTo(tab.id, tabOwners.get(tab.id), client)) || tab.incognito || isProtectedUrl(tab.url)) return false;
         try {
             const seen = new URL(tab.url || tab.pendingUrl || "");
             return seen.origin === wanted.origin && accountSelector(seen) === accountSelector(wanted);
@@ -5379,7 +5469,7 @@ async function userTabForSite(url) {
     });
     const busy = await userBusyTabs();
     const free = candidates.filter(tab => !busy.has(tab.id));
-    free.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+    free.sort((a, b) => Number(tabOwners.has(a.id)) - Number(tabOwners.has(b.id)) || (b.lastAccessed || 0) - (a.lastAccessed || 0));
     return { tabs: free, busy: candidates.length > free.length };
 }
 
@@ -5410,13 +5500,16 @@ async function createTab(params, client = null) {
     // refaire, contrôle anti-robot). reuse=false : toujours un nouvel onglet.
     let userBusy = false;
     if (params.reuse !== false && validClient(client)) {
-        const found = await userTabForSite(url);
+        const found = await userTabForSite(url, client);
         userBusy = Boolean(found?.busy && !found.tabs.length);
         for (const mine of found?.tabs || []) {
-            const restore = Number.isInteger(mine.index)
+            const offered = tabOwners.get(mine.id) || null;
+            if (offered && !freelyOfferedTo(mine.id, offered, client)) continue;
+            // Proposé par une autre IA : sa place d'origine, chez Julien, reste celle où le remettre.
+            const restore = offered ? offered.restore : Number.isInteger(mine.index)
                 ? { windowId: mine.windowId, index: mine.index, groupId: Number.isInteger(mine.groupId) ? mine.groupId : -1 } : null;
             // Pris par un autre agent pendant la recherche : le suivant, sinon un nouvel onglet.
-            if (await rememberTabOwner(mine.id, client, "adopted", restore ? { restore } : {}, null) === null) continue;
+            if (await rememberTabOwner(mine.id, client, "adopted", restore ? { restore } : {}, offered) === null) continue;
             return { data: { ...newTabFields({ ...mine, url: maskUrl(mine.url || "") }), adopted: true, reused_user_tab: true,
                 owner: client.agent, note: "The user's own tab on this site was taken over as it is (their session, the page " +
                 "they left it on); it stays where it is. browser_navigate moves it if needed; browser_close_tab hands it back " +
@@ -5519,7 +5612,8 @@ async function adoptTab(params = {}, client = null) {
         const reclaimed = await reclaimOrphan(tabId, owner, client);
         return reclaimed ? { data: reclaimed } : await adoptTab(params, client);
     }
-    if (owner) return { error: foreignTabMessage(tabId, owner, client) };
+    // 1 : cette adoption, elle-même une commande sur l'onglet.
+    if (owner && !offeredTo(tabId, owner, client, 1)) return { error: foreignTabMessage(tabId, owner, client) };
     if (params.userAsked !== true) {
         return { error: `Adoption of tab ${tabId} refused by default: it is the user's tab. Only if the user explicitly asked for it, retry with user_asked=True.` };
     }
@@ -5528,10 +5622,10 @@ async function adoptTab(params = {}, client = null) {
     if (tab && isProtectedUrl(tab.url)) return { error: `Tab ${tabId} is protected (${tab.url}): never handed to an agent.` };
     // Place d'origine gardée (fenêtre, position, groupe) : l'onglet rejoint le groupe de l'agent, comme ceux qu'il ouvre,
     // et release_tab le remet où Julien l'avait.
-    const restore = tab && Number.isInteger(tab.index)
+    const restore = owner ? owner.restore : tab && Number.isInteger(tab.index)
         ? { windowId: tab.windowId, index: tab.index, groupId: Number.isInteger(tab.groupId) ? tab.groupId : -1 } : null;
     // Pris par un autre agent pendant la lecture de l'onglet : jugé de nouveau avec son propriétaire du moment.
-    if (await rememberTabOwner(tabId, client, "adopted", restore ? { restore } : {}, null) === null) return await adoptTab(params, client);
+    if (await rememberTabOwner(tabId, client, "adopted", restore ? { restore } : {}, owner || null) === null) return await adoptTab(params, client);
     let groupId = null;
     if (params.group && chrome.tabGroups && chrome.tabs?.group) {
         try { groupId = (await groupTabs({ tabIds: [tabId], title: String(params.group), color: "purple" }))?.data?.groupId ?? null; }
@@ -5580,9 +5674,11 @@ async function reclaimOrphan(tabId, owner, client) {
  * Battement d'une session (serveur MCP) : son signe de vie est déjà noté par handleCommand. reclaim=true (premier
  * battement après démarrage) : si cette session ne possède encore aucun onglet, elle reprend les orphelins de son
  * agent. Jamais ceux d'un autre agent ni d'une session vivante.
+ * idleTabs, endedTabs : onglets d'une conversation dont le tour, ou la session, vient de finir (offerTabs).
  */
 async function heartbeat(params = {}, client = null) {
     const reclaimed = [];
+    if (validClient(client)) await offerTabs(client, params.idleTabs, params.endedTabs);
     if (params.reclaim === true && validClient(client)) {
         const owners = [...tabOwners.entries()];
         if (!owners.some(([, owner]) => ownedBy(owner, client))) {
@@ -5594,10 +5690,8 @@ async function heartbeat(params = {}, client = null) {
     return { data: { alive: true, sessionDeadAfterS: Math.round(SESSION_DEAD_MS / 1000), reclaimed } };
 }
 
-/** L'agent rend son onglet à Julien sans le fermer : propriété retirée, débogueur détaché. */
-async function releaseTab(params = {}) {
-    const tabId = requestedTabId(params);
-    const owner = tabOwners.get(tabId);
+/** Onglet de Julien laissé comme avant l'agent : débogueur détaché, remis à sa place s'il en avait été déplacé. */
+async function putBack(tabId, owner) {
     networkRecording.delete(tabId);
     await detachDebugger(tabId);
     // Jamais déplacé par l'agent (repris par browser_new_tab, ou adopté sans groupe) : rien à remettre, rien à en dire.
@@ -5607,8 +5701,15 @@ async function releaseTab(params = {}) {
         try { restored = await restoreAdoptedPlace(tabId, owner.restore); }
         catch (error) { console.log("[NexusBrowser] Released tab not put back:", error?.message || error); }
     }
+    return moved ? { restored } : {};
+}
+
+/** L'agent rend son onglet à Julien sans le fermer : propriété retirée, débogueur détaché. */
+async function releaseTab(params = {}) {
+    const tabId = requestedTabId(params);
+    const placed = await putBack(tabId, tabOwners.get(tabId));
     await forgetTabOwner(tabId);
-    return { data: { tabId, released: true, ...(moved ? { restored } : {}) } };
+    return { data: { tabId, released: true, ...placed } };
 }
 
 async function closeTab(params = {}) {

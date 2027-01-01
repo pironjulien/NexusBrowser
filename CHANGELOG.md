@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.8] - 2027-01-01
+
+### Fixed
+- A tab of yours that Claude took over and forgot to hand back no longer stays its own until Chrome closes. When Claude finishes its turn,
+  another AI may take that tab; as long as none has, Claude's next command simply continues in it. A page Claude clicked or typed in, or
+  ran a script on, is kept for it, since it may hold a draft you are reading: another AI takes that one only when you ask. When Claude's
+  session ends, the tab also goes back where you had it, and the conversation finds it again if it resumes. Never during a command, an
+  upload, an open dialog or a network recording, nor while one of Claude's sub-agents is still working. The Claude plugin says so to the
+  local NexusBrowser service, without starting a program. Codex and Antigravity keep the tabs they take as before.
+
 ## [2.51.7] - 2027-01-01
 
 ### Fixed
@@ -3341,7 +3351,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.8...HEAD
+[2.51.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.7...v2.51.8
 [2.51.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...v2.51.7
 [2.51.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...v2.51.6
 [2.51.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...v2.51.5

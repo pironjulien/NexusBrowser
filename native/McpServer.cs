@@ -555,6 +555,8 @@ public sealed partial class McpServer : IDisposable
 
                 foreach (var old in lastBeat.Keys.Except(live.Keys).ToList())
                     lastBeat.Remove(old);
+                foreach (var gone in _tabOffers.Keys.Where(k => !live.Values.Any(v => v.Id == k.Identity)))
+                    _tabOffers.TryRemove(gone, out _);
 
                 // Retry a final-session close if the bridge or extension was unavailable during the immediate
                 // announcement. Live sessions already carry the pending list with each command and heartbeat.
@@ -567,7 +569,9 @@ public sealed partial class McpServer : IDisposable
 
                 foreach (var (sid, ident) in live)
                 {
-                    if (lastBeat.TryGetValue(sid, out double prev) && now - prev < HeartbeatIntervalSeconds)
+                    // What a finished turn has to say of its tabs (TurnHooks.cs) goes at once.
+                    var offers = OffersOf(ident.Id);
+                    if (offers.Length == 0 && lastBeat.TryGetValue(sid, out double prev) && now - prev < HeartbeatIntervalSeconds)
                         continue;
                     try
                     {
@@ -575,7 +579,8 @@ public sealed partial class McpServer : IDisposable
                         // deviennent orphelins sans attendre SESSION_DEAD_MS. Jamais de reprise automatique ici : plusieurs
                         // conversations du même agent partagent le démon, et la première à battre volait les onglets d'une
                         // autre (30/10). La conversation qui en a besoin les reprend (adopt_tab) ou les ferme.
-                        await CallBridgeRawAsync("heartbeat", new JsonObject { ["reclaim"] = false }, 5.0, ident, _processPid, ct, recover: false);
+                        await CallBridgeRawAsync("heartbeat", HeartbeatWith(offers), 5.0, ident, _processPid, ct, recover: false);
+                        foreach (var said in offers) _tabOffers.TryRemove(said);
                         // Only a delivered beat starts the next interval.
                         lastBeat[sid] = now;
                     }
@@ -685,7 +690,9 @@ public sealed partial class McpServer : IDisposable
                 });
                 return;
             }
-            if (requestPath != "/mcp") { await WriteHttpPlainAsync(stream, 404, "Not Found"); return; }
+            bool hook = requestPath == "/hook";
+            if (hook && method != "POST") { await WriteHttpPlainAsync(stream, 405, "Method Not Allowed"); return; }
+            if (requestPath != "/mcp" && !hook) { await WriteHttpPlainAsync(stream, 404, "Not Found"); return; }
             if (headers.ContainsKey("Origin")) { await WriteHttpPlainAsync(stream, 403, "Browser origins are not allowed"); return; }
             if (headers.ContainsKey("Transfer-Encoding")) { await WriteHttpPlainAsync(stream, 400, "Transfer-Encoding is not supported"); return; }
 
@@ -779,6 +786,13 @@ public sealed partial class McpServer : IDisposable
             JsonNode? parsed;
             try { parsed = JsonNode.Parse(bodyJson, documentOptions: BridgeAuth.StrictJson); }
             catch (JsonException) { parsed = null; }
+            if (hook)
+            {
+                // Answered at once: an agent's turn never waits for Chrome.
+                if (parsed is JsonObject fired) NoteHook(agentDisplay, fired);
+                await WriteHttpPlainAsync(stream, 200, "");
+                return;
+            }
             string? rpcMethod = parsed is JsonObject rpc ? GetString(rpc, "method") : null;
             // MCP 2026-07-28 on HTTP: an unknown version or headers that do not repeat the body are refused (400), a
             // method the revision does not have answers 404, and no session id is ever named.
@@ -3357,6 +3371,7 @@ public sealed partial class McpServer : IDisposable
         timeout = WithinBatch(timeout);
         bool sent = false;
         var p = @params ?? new JsonObject();
+        KeepTab(identity.Id, p);
         if (BridgeSecurity.IsUploadAction(action, p)) BridgeSecurity.CheckUploadFiles(p["files"]);
         if (!BridgeSecurity.IsReadOnlyAction(action)) _emergencyStop.ThrowIfActive();
         string token;

@@ -1,7 +1,7 @@
 {
   "name": "nexus-browser",
   "displayName": "NexusBrowser",
-  "version": "2.51.7",
+  "version": "2.51.8",
   "description": "Your real Chrome (your sessions) driven in background tabs: forms, network, dialogs, cross-origin iframes, exports, downloads. Served by the local NexusBrowser daemon; requires its Chrome extension, both installed by NexusSystem (or NexusBrowser's get.ps1).",
   "author": {
     "name": "Julien Piron",
@@ -20,5 +20,111 @@
   "icon": "./assets/logo.png",
   "documentationUrl": "https://github.com/pironjulien/NexusBrowser#readme",
   "privacyPolicyUrl": "https://github.com/pironjulien/NexusBrowser#privacy",
-  "supportUrl": "https://github.com/pironjulien/NexusBrowser/issues"
+  "supportUrl": "https://github.com/pironjulien/NexusBrowser/issues",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__(plugin_nexus-browser_)?nexus-browser__browser_",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^mcp__(plugin_nexus-browser_)?nexus-browser__browser_",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:16182/hook?agent=claude",
+            "headers": {
+              "Authorization": "Bearer ${NEXUS_MCP_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "NEXUS_MCP_TOKEN"
+            ],
+            "timeout": 1
+          }
+        ]
+      }
+    ]
+  }
 }
