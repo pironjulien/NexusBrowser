@@ -18,8 +18,8 @@ $data = $page.Substring($start, $page.IndexOf('</script>', $start) - $start)
 $listing = [IO.File]::ReadAllText((Join-Path $root 'store\README.md'))
 $description = [regex]::Match($listing, '(?s)### Description\s+```text\r?\n(.*?)\r?\n```').Groups[1].Value
 if (-not $description) { throw 'store/README.md: description not found.' }
-# This item's pictures, then its description as one JSON string: the page also carries the listings of other extensions.
-$found = [regex]::Match($data, '\[(?:\[\d+,"https://lh3\.googleusercontent\.com/[^\]]*\],?)+\],("(?:[^"\\]|\\.)*")')
+# This item's video if any, its pictures, then its description as one JSON string: the page also carries the listings of other extensions.
+$found = [regex]::Match($data, '\[(?:\[\d+,"https://www\.youtube\.com/[^\]]*\],)?(?:\[\d+,"https://lh3\.googleusercontent\.com/[^\]]*\],?)+\],("(?:[^"\\]|\\.)*")')
 if (-not $found.Success) { throw 'The store page has changed: the pictures and the description were not found in it.' }
 function Get-Lines([string]$Text) { $Text -split '\r?\n' | ForEach-Object Trim | Where-Object { $_ } }
 $here = @(Get-Lines $description)
