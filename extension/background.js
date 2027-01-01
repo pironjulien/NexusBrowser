@@ -4704,6 +4704,11 @@ async function performMouseAction(params, options) {
         report.trusted_events = probe ? probe.seen.filter(type => type !== "pointerdown") : null;
         if (report.trusted_click === false && proofEvent === "dblclick" && probe.seen.includes("click")) {
             report.warning = "The clicks reached the element but no dblclick did (element re-rendered after the first click?): check the effect.";
+        } else if (report.trusted_click === false && probe.seen.includes("pointerdown")) {
+            // Un menu qui s'ouvre (ou un choix pris) dès l'appui : ce qui vient d'apparaître reçoit le relâché, jamais l'élément
+            // (Select2, 01/01/2027 : huit clics utiles annoncés « aucun événement »).
+            report.trusted_press = true;
+            report.warning = "The press reached the element, its release went to what appeared there: usual for a menu that opens, or an option taken, on press. Check the effect, do not click again blindly.";
         } else if (report.trusted_click === false) {
             report.warning = "No trusted event reached the element (re-rendered during the click?): check the effect.";
         } else if (report.trusted_click === null) {

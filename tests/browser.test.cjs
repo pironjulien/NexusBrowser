@@ -1903,6 +1903,28 @@ test('double clic sans dblclick arrivé : trusted_click false avec avertissement
     assert.equal(right.data.trusted_click, true);
 });
 
+test('menu ouvert dès l\'appui : appui reçu, relâché pris par le menu, jamais renvoyé', async () => {
+    // Select2 : l'appui ouvre la liste et pose un masque plein écran, qui reçoit le relâché ; aucun click sur l'élément.
+    let ref = null;
+    const h = harness({}, {debuggerSendCommand: async (target, method, params) => {
+        if (method !== 'Input.dispatchMouseEvent' || params.type !== 'mousePressed') return;
+        const button = ref.page.document.elementFromPoint(5, 5);
+        fireTrusted(ref.page.document, 'pointerdown', button, []);
+        const mask = {tagName: 'DIV', id: 'mask', parentNode: null};
+        ref.page.document.elementFromPoint = () => mask;
+    }});
+    ref = h;
+    const res = await h.run('click', {tabId: 1, selector: 'button'});
+    assert.equal(res.data.trusted_click, false, JSON.stringify(res));
+    assert.equal(res.data.trusted_press, true);
+    assert.match(res.data.warning, /^The press reached the element/);
+    assert.equal(h.mouse().filter(e => e.type === 'mousePressed').length, 1);
+    // Rien reçu du tout : l'avertissement d'avant.
+    const gone = await harness({}, {debuggerSendCommand: async (target, method) => method === 'Input.dispatchMouseEvent' ? {} : undefined}).run('click', {tabId: 1, selector: 'button'});
+    assert.equal('trusted_press' in gone.data, false);
+    assert.match(gone.data.warning, /^No trusted event/);
+});
+
 test('clic droit : bouton right, buttons 2, contextmenu de confiance', async () => {
     const h = harness();
     const res = await h.run('click', {tabId: 1, selector: 'button', button: 'right'});

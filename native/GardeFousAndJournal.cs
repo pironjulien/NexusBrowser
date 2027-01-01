@@ -1479,7 +1479,7 @@ public static class Journal
     /// <summary>
     /// Why an answer's issue is "~" (unknown), for the shared journal's preuve and detail fields: "impossible" when
     /// the effect could not be read back (a dialog blocked the page, the page changed during the click), "absente"
-    /// when it was read and nothing proved it (no trusted event reached the element, synthetic events only, a value
+    /// when it was read and nothing proved it (no trusted event reached the element, or only the press, synthetic events only, a value
     /// not matched). The detail is a fixed short cause, never page text. Null for any other issue.
     /// </summary>
     public static (string Preuve, string Detail)? Incertitude(JsonObject? answer)
@@ -1494,7 +1494,7 @@ public static class Journal
         if (GardeFous.Text(data?["method"]) == "js_fallback")
             return ("absente", "debugger unavailable: synthetic events only");
         if (data?["trusted_click"] is JsonValue tc && tc.GetValueKind() == JsonValueKind.False)
-            return ("absente", "no trusted event reached the element");
+            return ("absente", IsTrue(data["trusted_press"]) ? "press received, its release went to what appeared there" : "no trusted event reached the element");
         return ("impossible", "page changed during the click, effect not read back");
     }
 

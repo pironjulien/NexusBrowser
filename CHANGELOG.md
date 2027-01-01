@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.51.7] - 2027-01-01
+
+### Fixed
+- `browser_click` on a menu that opens, or an option taken, as soon as the button goes down (Select2 and similar lists): the click worked, but the
+  answer said that no trusted event had reached the element. It now says that the press was received (`trusted_press`) and that its release
+  went to what appeared there, so that the effect is checked and the click not repeated.
+
 ## [2.51.6] - 2027-01-01
 
 ### Fixed
@@ -3334,7 +3341,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.7...HEAD
+[2.51.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...v2.51.7
 [2.51.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...v2.51.6
 [2.51.5]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.4...v2.51.5
 [2.51.4]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.3...v2.51.4

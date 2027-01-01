@@ -83,6 +83,7 @@ public sealed class ErreurFieldTests
     [Theory]
     // 06-13/12: 44 clicks "~" with neither erreur nor detail.
     [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":false}}""", "absente", "no trusted event reached the element")]
+    [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":false,"trusted_press":true}}""", "absente", "press received, its release went to what appeared there")]
     [InlineData("""{"status":"success","data":{"method":"cdp","trusted_click":null}}""", "impossible", "page changed during the click, effect not read back")]
     [InlineData("""{"status":"success","data":{"method":"js_fallback","trusted_click":false}}""", "absente", "debugger unavailable: synthetic events only")]
     [InlineData("""{"status":"success","data":{"dialogOpened":true,"trusted_click":null}}""", "impossible", "a dialog opened during the gesture")]
