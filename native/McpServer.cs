@@ -33,16 +33,21 @@ public sealed partial class McpServer : IDisposable
     internal const string BridgeTaskName = "NexusBrowser Bridge";
     public const double HeartbeatIntervalSeconds = 60.0 / 1.618;
     public const double TransportMarginSeconds = 5.0;
-    // The AI apps stop waiting for a tool call after 60 s: Claude ("The operation timed out." at 60.0 s, the MCP SDK's
-    // request timeout) and Codex (tool_timeout_sec, 60 by default); a 115 s limit let waits of 60 to 115 s be cut by
-    // the client with no answer at all (27/11 to 03/12). Every call answers before, the same for the three apps.
+    // Claude stops waiting for a tool call after 60 s ("The operation timed out." at 60.0 s, the MCP SDK's request
+    // timeout); a 115 s limit let waits of 60 to 115 s be cut by the client with no answer at all (27/11 to 03/12).
+    // Codex waits longer (tool_timeout_sec, 300 by default), Antigravity too: every call answers before 60 s, the same
+    // for the three apps.
     public const double MaxTransportSeconds = 55.0;
     /// <summary>Longest timeout_ms a wait accepts: its answer, margin included, comes within <see cref="MaxTransportSeconds"/>.</summary>
     public const int MaxWaitMs = (int)((MaxTransportSeconds - TransportMarginSeconds) * 1000);
     /// <summary>Time a browser_batch may take: read before each step and each until; past it, the batch answers what ran
     /// and where to continue. The step under way then ends within <see cref="TransportMarginSeconds"/>.</summary>
     internal double BatchBudgetSeconds { get; init; } = MaxTransportSeconds - TransportMarginSeconds;
-    public const int ExportTextLimit = 100_000;
+    // Claude Code puts an answer of more than 50,000 characters in a file of its own and shows only its path: a longer
+    // text is written to a file here, with its start in the answer (ReadShaping.cs, SpillExportAsync).
+    public const int ExportTextLimit = 45_000;
+    // The most the extension gives (export_kit.js, HARD_MAX_CHARS).
+    private const int WholeExportChars = 2_000_000;
 
     // Claude Code cuts the server instructions at 4,096 characters: safety rules first, the rest is in the tools.
     public const string Instructions =
@@ -1040,7 +1045,7 @@ public sealed partial class McpServer : IDisposable
                 "initialize" => HandleInitialize(@params, _relayed),
                 "server/discover" => HandleDiscover(),
                 "ping" => new JsonObject(),
-                "tools/list" => HandleToolsList(),
+                "tools/list" => HandleToolsList(HasTurnEndedTool(identity)),
                 "tools/call" => await HandleToolsCallAsync(@params, identity, pid, ct),
                 _ => throw new InvalidOperationException($"Method not found: {method}"),
             };
@@ -1130,10 +1135,27 @@ public sealed partial class McpServer : IDisposable
         ["instructions"] = Instructions,
     };
 
-    private static JsonObject HandleToolsList() => new()
+    private static JsonObject HandleToolsList(bool turnEnded)
     {
-        ["tools"] = (JsonArray)EmbeddedTools.Value.ToolsArray.DeepClone(),
-    };
+        var tools = (JsonArray)EmbeddedTools.Value.ToolsArray.DeepClone();
+        // visibility without "model": Codex never shows it to its model, and its hooks call it all the same.
+        if (turnEnded)
+            tools.Add((JsonNode)new JsonObject
+            {
+                ["name"] = TurnEndedTool,
+                ["description"] = "Internal: called by the plugin's hooks when a turn ends.",
+                ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject { ["event"] = new JsonObject { ["type"] = "string" } } },
+                ["annotations"] = new JsonObject { ["readOnlyHint"] = true, ["destructiveHint"] = false, ["idempotentHint"] = true, ["openWorldHint"] = false },
+                ["_meta"] = new JsonObject { ["ui"] = new JsonObject { ["visibility"] = new JsonArray("app") } },
+            });
+        return new JsonObject { ["tools"] = tools };
+    }
+
+    private static bool ReadsOnly(string tool) => EmbeddedTools.Value.ToolsArray.OfType<JsonObject>().FirstOrDefault(t => GetString(t, "name") == tool) is { } descriptor &&
+        GetBool(descriptor["annotations"] as JsonObject ?? [], "readOnlyHint", false);
+
+    /// <summary>Codex on the shared service, where its plugin's hooks come: not its stdio entry, which has none.</summary>
+    private bool HasTurnEndedTool((string Agent, string Id) identity) => identity.Agent == "Codex" && identity.Id != _processIdentity.Id;
 
     // -------------------------------------------------------------------------
     // Tool Execution & Bridge Communication
@@ -1147,7 +1169,14 @@ public sealed partial class McpServer : IDisposable
     {
         string name = @params?["name"]?.GetValue<string>() ?? "";
         JsonObject args = (@params?["arguments"] as JsonObject)?.DeepClone() as JsonObject ?? new JsonObject();
+        if (name == TurnEndedTool && HasTurnEndedTool(identity))
+        {
+            NoteCodexTurnEnd(identity.Agent, @params);
+            // Codex reads any other text as the hook's JSON output, and reports it as invalid.
+            return new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "" }), ["isError"] = false };
+        }
         _imageBlocks.Value = new List<JsonObject>();
+        CallStarts(identity.Agent, @params);
 
         double started = EmergencyStop.NowMonotonic();
         string appel = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
@@ -1210,6 +1239,7 @@ public sealed partial class McpServer : IDisposable
                 ["isError"] = true,
             };
         }
+        finally { CallEnds(identity.Agent, args); }
     }
 
     private void WriteJournalLine(
@@ -1376,11 +1406,13 @@ public sealed partial class McpServer : IDisposable
             try { TransportTimeout(waitMs); }
             catch (ArgumentException ex) { return ErrorJson(ex.Message); }
         }
+        if (TabsRefusal(name, args, identity, acts: !ReadsOnly(name)) is { } taken) return ErrorJson(taken);
         Accords.Hold? hold = null;
         try
         {
             hold = await CheckGestureAsync(name, args, identity, pid, ct);
             string answer = await ShapeReadAnswerAsync(name, args, await ExecuteToolCoreAsync(name, args, identity, pid, appel, ct), ct);
+            NoteTabAnswer(name, args, identity, answer);
             if (EmbeddedTools.Value.StructuredTools.Contains(name) && JsonNode.Parse(answer) is JsonObject value && GetString(value, "status") != "error")
             {
                 var issues = new List<string>();
@@ -1420,7 +1452,7 @@ public sealed partial class McpServer : IDisposable
         switch (name)
         {
             case "browser_list_tabs":
-                return await CallBridgeFormattedAsync("list-tabs", new JsonObject(), 20.0, identity, pid, ct: ct);
+                return MarkOtherConversations(await CallBridgeFormattedAsync("list-tabs", new JsonObject(), 20.0, identity, pid, ct: ct), identity);
 
             case "browser_active_tab":
                 return await CallBridgeFormattedAsync("active-tab", new JsonObject(), 20.0, identity, pid, ct: ct);
@@ -1823,7 +1855,7 @@ public sealed partial class McpServer : IDisposable
             {
                 var p = RequireTabParams(args);
                 p["format"] = GetString(args, "format") ?? "markdown";
-                p["maxChars"] = GetInt(args, "max_chars", ExportTextLimit);
+                p["maxChars"] = GetInt(args, "max_chars", WholeExportChars);
                 if (GetString(args, "selector") is { } sel) p["selector"] = sel;
                 if (args["locator"] is not null) p["locator"] = args["locator"]!.DeepClone();
                 return await CallBridgeFormattedAsync("export-content", p, 30.0, identity, pid, checkPageNote: true, ct: ct);
@@ -1843,7 +1875,7 @@ public sealed partial class McpServer : IDisposable
             {
                 var p = RequireTabParams(args);
                 p["format"] = GetString(args, "format") ?? "json3";
-                p["maxChars"] = GetInt(args, "max_chars", ExportTextLimit);
+                p["maxChars"] = GetInt(args, "max_chars", WholeExportChars);
                 p["enableCaptions"] = GetBool(args, "enable_captions", true);
                 if (GetString(args, "lang") is { } lang) p["lang"] = lang;
                 return await CallBridgeFormattedAsync("export-youtube-transcript", p, 45.0, identity, pid, checkPageNote: true, ct: ct);

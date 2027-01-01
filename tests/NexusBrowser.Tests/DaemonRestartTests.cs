@@ -169,7 +169,7 @@ public sealed class HttpRestartRaceTests : IDisposable
             using var response = await responseTask;
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.NotNull(JsonNode.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["result"]);
-            if (!initialize) Assert.Equal(49, JsonNode.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["result"]!["tools"]!.AsArray().Count);
+            if (!initialize) Assert.Equal(49, JsonNode.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["result"]!["tools"]!.AsArray().Count(t => ((string)t!["name"]!).StartsWith("browser_", StringComparison.Ordinal)));
             if (initialize)
             {
                 server.BeforeHttpReplyAsync = null;

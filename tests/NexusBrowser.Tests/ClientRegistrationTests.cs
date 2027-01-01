@@ -726,6 +726,8 @@ public sealed class ClientRegistrationTests : IDisposable
         Assert.Equal(0, ClientRegistration.Register(Context(), "antigravity", true, output, updateOnly: true));
         Assert.Equal(before, File.ReadAllText(config));
         Assert.True(File.Exists(Path.Join(plugin, "skills", "nexus-browser", "SKILL.md")));
+        foreach (string file in new[] { "hooks.json", Path.Join("scripts", "start.cmd") })
+            Assert.Equal(File.ReadAllBytes(Repo.File("plugin", "antigravity", file)), File.ReadAllBytes(Path.Join(plugin, file)));
         File.WriteAllText(Path.Join(folder, "config.json"), "{\"plugins\":{\"nexus-browser\":{\"enabled\":false}}}");
         File.WriteAllText(Path.Join(plugin, "plugin.json"), "{\"version\":\"do-not-change\"}");
         Assert.Equal(0, ClientRegistration.Register(Context(), "antigravity", true, output, updateOnly: true));

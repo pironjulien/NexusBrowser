@@ -33,7 +33,8 @@ Do not create a question card just to report progress.
   Only your own tabs (opened or adopted) show their full title and URL; the user's and other agents' tabs show their
   origin only (`redacted: true`), enough to designate one by id for `browser_adopt_tab`.
 - On the shared HTTP service, conversations of the same agent can share one identity: use and close only the `tab_id`
-  values this conversation opened.
+  values this conversation opened. A tab another of your conversations is using is refused until its turn ends
+  (`other_conversation` in `browser_list_tabs`): open your own.
 - After a server restart, your old tabs show as `orphan`: `browser_adopt_tab(tab_id)` takes them back.
 - `browser_new_tab(url, auto_close=True)` for a page you will only read: it closes by itself 10 min after its last command,
   so the work ends without a closing call. Once anything else ran there (a click, a field, a key, `browser_eval`...), an agreement
@@ -54,6 +55,8 @@ Do not create a question card just to report progress.
   A closed drop-down of more than 10 options shows its first 5, the selected one and how many are left out:
   `browser_select_option` picks any of them by its text, `selector="#4"` (the list's mark) reads them all. Past
   `max_lines` (400, up to 2000), open dialogs and the main content are kept first and a line says what is left out.
+- `browser_export`, `browser_export_gsuite` and `browser_youtube_transcript` answer with the start of a text of more than
+  45,000 characters and write all of it in a file (`output_path` in the answer): read the rest there.
 - Large reads to a file: `output_path` (absolute) on `browser_export`, `browser_export_gsuite`, `browser_axtree`,
   `browser_network_response` and `browser_logs` writes the payload there and answers only its path, size and an
   excerpt. `json_path="$.data.items[*].id"` returns one part of a JSON response body (secrets already masked).

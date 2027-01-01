@@ -39,7 +39,8 @@ $init = Invoke-WebRequest -UseBasicParsing -Method Post 'http://127.0.0.1:16182/
 if ($init.Headers['mcp-session-id']) { $headers['mcp-session-id'] = [string]$init.Headers['mcp-session-id'] }
 $list = Invoke-RestMethod -Method Post 'http://127.0.0.1:16182/mcp?agent=codex' -Headers $headers -ContentType 'application/json' `
     -Body '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
-if (@($list.result.tools).Count -ne 49) { throw "daemon tools/list: $(@($list.result.tools).Count)" }
+$tools = @($list.result.tools | Where-Object name -like 'browser_*')  # Codex also gets the tool of its plugin's hooks
+if ($tools.Count -ne 49) { throw "daemon tools/list: $($tools.Count)" }
 try { Invoke-RestMethod -Method Post 'http://127.0.0.1:16182/mcp?agent=codex' -ContentType 'application/json' -Body '{}' | Out-Null; throw 'no token accepted' }
 catch { if ($_.Exception.Message -eq 'no token accepted') { throw } }
 Write-Host 'Daemon: health, token, 49 tools OK'

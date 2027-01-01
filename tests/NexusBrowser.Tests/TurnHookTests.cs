@@ -54,7 +54,7 @@ public sealed class TurnHookTests : IDisposable
     }
 
     [Fact]
-    public async Task ATurnCutByAnErrorOffersItsTabsLikeAnInterruption()
+    public async Task ATurnCutByAnErrorWaitsForItsSubAgentsOwnEnd()
     {
         using var bridge = new FakeBridge((action, _) => action == "list-tabs" ? new JsonArray() : new JsonObject());
         using var daemon = await Daemon.StartAsync(bridge, _dir);
@@ -63,14 +63,69 @@ public sealed class TurnHookTests : IDisposable
         var child = Used("one", 12); child["agent_id"] = "helper";
         await HookAsync(daemon, child);
         var itsEnd = Event("StopFailure", "one"); itsEnd["agent_id"] = "helper";
-        await HookAsync(daemon, itsEnd);                                   // the sub-agent's own: the conversation works on
-        await HookAsync(daemon, Event("StopFailure", "one", "subagent"));  // one still works
+        await HookAsync(daemon, itsEnd);                       // the sub-agent's own: the conversation works on
         await Task.Delay(1500, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(bridge.Requests, r => Tabs(r, "idleTabs") is not null);
-        await HookAsync(daemon, Event("StopFailure", "one"));              // does not say: the sub-agent's tab is left out
+        await HookAsync(daemon, Event("StopFailure", "one"));  // does not say whether the sub-agent still works
         await SaidAsync(bridge, "idleTabs", "11", identity);
-        await HookAsync(daemon, Event("StopFailure", "one", "shell"));
-        await SaidAsync(bridge, "idleTabs", "11,12", identity);
+        var done = Event("SubagentStop", "one", "subagent"); done["agent_id"] = "helper";  // the list still has itself
+        await HookAsync(daemon, done);
+        await SaidAsync(bridge, "idleTabs", "12", identity);
+    }
+
+    [Fact]
+    public async Task ASubAgentDoneDuringTheTurnLeavesItsTabToTheConversation()
+    {
+        using var bridge = new FakeBridge((action, _) => action == "list-tabs" ? new JsonArray() : new JsonObject());
+        using var daemon = await Daemon.StartAsync(bridge, _dir);
+        string identity = await IdentityAsync(daemon, bridge);
+        var child = Used("one", 12); child["agent_id"] = "helper";
+        await HookAsync(daemon, child);
+        var done = Event("SubagentStop", "one", "subagent"); done["agent_id"] = "helper";
+        await HookAsync(daemon, done);
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(bridge.Requests, r => Tabs(r, "idleTabs") is not null);
+        await HookAsync(daemon, Event("Interrupt", "one"));
+        await SaidAsync(bridge, "idleTabs", "12", identity);
+    }
+
+    [Theory]
+    [InlineData("plugin:nexus-relay:nexus-relay", true)]
+    [InlineData("plugin:nexus-browser:nexus-browser", false)]
+    [InlineData(null, false)]
+    public async Task ALongCallToAnotherServerDoesNotKeepTheTabs(string? server, bool offered)
+    {
+        using var bridge = new FakeBridge((action, _) => action == "list-tabs" ? new JsonArray() : new JsonObject());
+        using var daemon = await Daemon.StartAsync(bridge, _dir);
+        string identity = await IdentityAsync(daemon, bridge);
+        await HookAsync(daemon, Used("one", 11));
+        var stop = Event("Stop", "one", "MCP task");
+        if (server is not null) stop["background_tasks"]![0]!["server"] = server;
+        await HookAsync(daemon, stop);
+        if (offered) { await SaidAsync(bridge, "idleTabs", "11", identity); return; }
+        await Task.Delay(1500, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(bridge.Requests, r => Tabs(r, "idleTabs") is not null);
+    }
+
+    /// <summary>A conversation opened before the plugin had PreToolUse, which reads a tab another one works in.</summary>
+    [Fact]
+    public async Task ATabOnlyReadIsNotHeldByAnOlderConversationEither()
+    {
+        using var bridge = new FakeBridge((_, _) => new JsonObject { ["ok"] = true });
+        using var daemon = await Daemon.StartAsync(bridge, _dir);
+        async Task<string> ReloadAsync(string id)
+        {
+            await HookAsync(daemon, new JsonObject { ["hook_event_name"] = "PreToolUse", ["session_id"] = "new", ["tool_use_id"] = id });
+            var call = JsonNode.Parse(EngineSession.Request(2, "browser_reload", new JsonObject { ["tab_id"] = 11 }))!;
+            call["params"]!["_meta"] = new JsonObject { ["claudecode/toolUseId"] = id };
+            using var answer = await daemon.SendAsync(HttpMethod.Post, "claude", call.ToJsonString());
+            return await answer.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        }
+        await HookAsync(daemon, Used("old", 11, "browser_content"));
+        Assert.DoesNotContain("another Claude conversation", await ReloadAsync("toolu_1"));
+        await HookAsync(daemon, Event("Stop", "new"));
+        await HookAsync(daemon, Used("old", 11));  // a click
+        Assert.Contains("another Claude conversation", await ReloadAsync("toolu_2"));
     }
 
     [Fact]
@@ -145,12 +200,12 @@ public sealed class TurnHookTests : IDisposable
     {
         var manifest = JsonNode.Parse(File.ReadAllText(Repo.File("plugin", ".claude-plugin", "plugin.json")))!;
         var hooks = manifest["hooks"]!.AsObject();
-        Assert.Equal(["Interrupt", "PostToolUse", "PostToolUseFailure", "SessionEnd", "Stop", "StopFailure"], hooks.Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(["Interrupt", "PreToolUse", "SessionEnd", "Stop", "StopFailure", "SubagentStop"], hooks.Select(p => p.Key).Order(StringComparer.Ordinal));
         var server = JsonNode.Parse(File.ReadAllText(Repo.File("plugin", ".mcp.json")))!["mcpServers"]!["nexus-browser"]!;
         foreach (var (name, groups) in hooks)
         {
             var group = Assert.Single(groups!.AsArray())!;
-            if (name.StartsWith("PostToolUse", StringComparison.Ordinal)) Assert.Matches((string)group["matcher"]!, Prefix + "browser_click");
+            if (name == "PreToolUse") Assert.Matches((string)group["matcher"]!, Prefix + "browser_click");
             var hook = Assert.Single(group["hooks"]!.AsArray())!;
             Assert.Equal("http", (string?)hook["type"]);
             Assert.Equal(((string)server["url"]!).Replace("/mcp?", "/hook?", StringComparison.Ordinal), (string?)hook["url"]);

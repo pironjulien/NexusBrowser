@@ -20,6 +20,9 @@ foreach ($item in 'extension', 'install.ps1', 'get.ps1', 'verify.ps1', 'VERSION'
 New-Item -ItemType Directory -Force (Join-Path $stage 'plugin\skills') | Out-Null
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'plugin\plugin.json'), (Join-Path $repositoryRoot 'plugin\logo.png') -Destination (Join-Path $stage 'plugin')
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'plugin\skills\nexus-browser') -Destination (Join-Path $stage 'plugin\skills') -Recurse
+New-Item -ItemType Directory -Force (Join-Path $stage 'plugin\antigravity\scripts') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'plugin\antigravity\hooks.json') -Destination (Join-Path $stage 'plugin\antigravity')
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'plugin\antigravity\scripts\start.cmd') -Destination (Join-Path $stage 'plugin\antigravity\scripts')
 New-Item -ItemType Directory -Force (Join-Path $stage 'scripts'), (Join-Path $stage 'native\resources') | Out-Null
 Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1 | Where-Object Name -notin 'package-release.ps1', 'build-native.ps1' |
     Copy-Item -Destination (Join-Path $stage 'scripts')

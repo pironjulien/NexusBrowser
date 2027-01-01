@@ -99,6 +99,40 @@ public sealed class ReadShapingTests : IDisposable
         Assert.Equal(content, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
     }
 
+    /// <summary>Past 50,000 characters, Claude Code puts the answer in a file of its own, as JSON: the text is written here instead.</summary>
+    [Fact]
+    public async Task ALongExportIsWrittenWholeWithItsStartInTheAnswer()
+    {
+        string content = string.Concat(Enumerable.Repeat("0123456789", 6000)), timed = new('t', 30_000), plain = new('p', 30_000);
+        using var session = new EngineSession((action, _) => action switch
+        {
+            "export-content" => new JsonObject { ["url"] = "https://example.com", ["title"] = "Long page", ["format"] = "markdown", ["content"] = content, ["chars"] = content.Length, ["total_chars"] = content.Length, ["truncated"] = false },
+            "export-gsuite" => new JsonObject { ["text"] = content, ["filename"] = "doc.md", ["extension"] = "md" },
+            _ => new JsonObject { ["title"] = "Video", ["timed_text"] = timed, ["text"] = plain, ["truncated"] = false, ["total_chars"] = new JsonObject { ["timed_text"] = timed.Length, ["text"] = plain.Length } },
+        });
+        foreach (var (tool, field, whole) in new[] { ("browser_export", "content", content), ("browser_export_gsuite", "text", content), ("browser_youtube_transcript", "timed_text", timed) })
+        {
+            var result = await session.CallAsync(tool, Args("{\"tab_id\":1}"));
+            Assert.InRange(((string)result["content"]![0]!["text"]!).Length, 40_000, 49_000);
+            var data = Payload(result)["data"]!;
+            string file = (string)data["output_path"]!;
+            Assert.StartsWith(TestEnvironment.Root, Path.GetFullPath(file), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(whole, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+            Assert.StartsWith((string)data[field]!, whole, StringComparison.Ordinal);
+            Assert.True((bool)data["truncated"]!);
+            File.Delete(file);
+        }
+        // A limit given is the caller's: the extension cuts there, and the answer is left as it is.
+        int given = session.Commands.Count;
+        foreach (string tool in new[] { "browser_export", "browser_youtube_transcript" })
+            Assert.Null(Payload(await session.CallAsync(tool, Args("{\"tab_id\":1,\"max_chars\":70000}")))["data"]!["output_path"]);
+        Assert.All(session.Commands.Skip(given), c => Assert.Equal(70_000, (int)c["params"]!["maxChars"]!));
+        // With output_path, the file has the whole text too.
+        string chosen = Path.Join(_folder, "whole.md");
+        var moved = Payload(await session.CallAsync("browser_export", Args($$"""{"tab_id":1,"output_path":{{System.Text.Json.JsonSerializer.Serialize(chosen)}}}""")))["data"]!;
+        Assert.Equal((chosen, content.Length), ((string)moved["output_path"]!, (int)new FileInfo(chosen).Length));
+    }
+
     [Fact]
     public async Task OutputPathWritesThePayloadAndAnswersPathSizeAndExcerpt()
     {

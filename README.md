@@ -246,9 +246,9 @@ the extension before creating the tab. Read tools and idle heartbeats leave a cl
 | Folder | Role |
 | --- | --- |
 | [`extension/`](extension) | Chrome MV3 extension "NexusBrowser": CDP actions, locators, network, dialogs, cross-origin iframes, exports, tab ownership |
-| [`native/`](native) | The engine, `NexusBrowser.exe` (C#, .NET 11): native host `com.nexus.browser_auth` (`--auth-host`), local bridge (`--bridge`: WebSocket 9224 for the extension, HTTP 9225 for the agents), the 49 MCP tools over stdio (`--mcp`) or as the shared HTTP daemon (`--http 16182`), client registration (`--register`), extension check (`--refresh-extension`), stdio relay to the shared daemon for the Antigravity Marketplace plugin (`--stdio-relay`); shared policy and page probes in `native/resources/` |
+| [`native/`](native) | The engine, `NexusBrowser.exe` (C#, .NET 11): native host `com.nexus.browser_auth` (`--auth-host`), local bridge (`--bridge`: WebSocket 9224 for the extension, HTTP 9225 for the agents), the 49 MCP tools over stdio (`--mcp`) or as the shared HTTP daemon (`--http 16182`), client registration (`--register`), extension check (`--refresh-extension`), stdio relay to the shared daemon for the Antigravity Marketplace plugin (`--stdio-relay`), end-of-turn hook of the Antigravity plugin (`--turn-ended antigravity`); shared policy and page probes in `native/resources/` |
 | [`launcher/`](launcher) | The stable launcher `%LOCALAPPDATA%\NexusBrowser\NexusBrowser.exe` the AI clients declare (Native AOT, a few lines): runs the engine `current.json` names, same arguments, streams and exit code |
-| [`plugin/`](plugin) | Plugin with the skill (`plugin/skills`) and the Antigravity plugin (`plugin/antigravity`, whose `scripts/start.cmd` runs the installed engine with `--stdio-relay`); `install.ps1` copies the skill into that plugin only |
+| [`plugin/`](plugin) | Plugin with the skill (`plugin/skills`) and the Antigravity plugin (`plugin/antigravity`, whose `scripts/start.cmd` runs the installed engine with `--stdio-relay`, and with `--turn-ended` for its `hooks.json`); `install.ps1` copies the skill into that plugin only |
 | [`tests/`](tests) | Engine tests (xUnit v3, `dotnet test`), extension tests (`node --test`), the clean-Windows install check |
 | [`tsconfig.json`](tsconfig.json), [`types/`](types), [`package.json`](package.json) | Type check of the extension's service worker (`tsc`, Chrome and DevTools Protocol types, versions locked in `package-lock.json`), run by `test.ps1`; development only, nothing ships |
 | [`benchmarks/`](benchmarks/README.md) | Comparative bench against Playwright MCP, Chrome DevTools MCP, agent-browser, Playwriter and browser-use (`benchmarks/Compare`, C#; method and results in its README) |
@@ -296,7 +296,8 @@ Guard rails are held by the extension and the bridge, not by the agent.
   `tab_id` is mandatory on every page tool. A session whose MCP process is gone (or silent for 1.618 x 60 s; servers beat
   every 37 s) leaves **orphan** tabs: the same agent can reclaim (`browser_adopt_tab`, also
   automatically at startup), close or release them; never another agent. MCP 2026-07-28 has no session id: on the shared
-  HTTP service, all conversations of one agent then count as one session and can reach each other's tabs. A stdio server has its own identity per process.
+  HTTP service, all conversations of one agent then count as one session: a command that acts on a tab another conversation is using, its turn not over, is refused
+  (Claude Code and Codex with their plugin, Antigravity); reading it is not, nor is a call whose app does not say which conversation makes it. A stdio server has its own identity per process.
 - **Tab listing per client**: `browser_list_tabs` and `browser_active_tab` give the full title and URL only of the
   caller's own tabs (opened or adopted). The user's and other agents' tabs show their domain only (`url` = origin,
   `title` null, `redacted: true`): enough to designate one by `id` and domain for `browser_adopt_tab`, never a token
@@ -472,6 +473,8 @@ Questions or concerns: open an issue on this repository, or see [SECURITY.md](SE
 - Windows and Chrome only (Manifest V3, `chrome.debugger`). While the debugger is attached, Chrome shows its "is
   being debugged" banner on the agent tab. Protected pages (`chrome://`, the Web Store) cannot be scripted.
 - Tab ownership is per MCP session (see *Tab ownership* in Security): sub-agents of one conversation share it.
+- Claude Code 2.1.340 and later may block a browser action in its auto mode, even one your rules allow: that is Claude Code's own
+  safety check, not a fault of NexusBrowser. Approve the action, or use another permission mode.
 - The YouTube transcript reads the page's own player (page world).
 - The outward-action check reads the trigger just before the gesture: a page that rewrites its form or its button
   in between is not seen. It recognizes `<form>`, dialogs and the blocks holding a field and a button (at most

@@ -105,7 +105,7 @@ internal sealed class Daemon : IDisposable
     {
         using var response = await SendAsync(HttpMethod.Post, agent, """{"jsonrpc":"2.0","id":2,"method":"tools/list"}""", session);
         if (response.StatusCode == HttpStatusCode.OK)
-            Assert.Equal(49, JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(49, JsonNode.Parse(await response.Content.ReadAsStringAsync())!["result"]!["tools"]!.AsArray().Count(t => ((string)t!["name"]!).StartsWith("browser_", StringComparison.Ordinal)));  // Codex also gets the one of its hooks
         return response.StatusCode;
     }
 

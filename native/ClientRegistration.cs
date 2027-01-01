@@ -342,6 +342,18 @@ public static partial class ClientRegistration
         return $"declared in {config}";
     }
 
+    /// <summary>The Stop hook of Antigravity's plugin and the script it runs, as in the Marketplace copy. Only beside the shared
+    /// service, which it tells: a stdio server of its own would hear nothing.</summary>
+    internal static void CopyAntigravityHook(string source, string plugin)
+    {
+        foreach (string file in new[] { "hooks.json", Path.Join("scripts", "start.cmd") })
+        {
+            string target = Path.Join(plugin, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(Path.Join(source, "antigravity", file), target, overwrite: true);
+        }
+    }
+
     public static string? Antigravity(Context c)
     {
         // Antigravity has used both folders; the one that exists is the one it reads.

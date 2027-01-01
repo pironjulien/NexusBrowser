@@ -118,6 +118,13 @@ public static class Program
                 GetArgValue(args, "--product") ?? StdioRelay.DefaultProduct, StdioRelay.ResolveToken(), handler, StdioRelay.SharedFileToken);
         }
 
+        if (args.Contains("--turn-ended", StringComparer.OrdinalIgnoreCase))
+        {
+            using var handler = new SocketsHttpHandler { UseProxy = false };
+            using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            return await AntigravityStop.RunAsync(stdin, Console.Out, new Uri(GetArgValue(args, "--url") ?? AntigravityStop.DefaultUrl), McpServer.ConfiguredToken(), handler);
+        }
+
         if (args.Contains("--bridge", StringComparer.OrdinalIgnoreCase))
         {
             logFile ??= Path.Join(BridgeSecurity.DefaultDataDir(), "bridge.log");
@@ -173,6 +180,7 @@ public static class Program
         {
             if (a.Equals("--bridge", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("--stdio-relay", StringComparison.OrdinalIgnoreCase) ||
+                a.Equals("--turn-ended", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("--shutdown-bridge", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("--engine-processes", StringComparison.OrdinalIgnoreCase) ||
                 a.Equals("--restart-daemon", StringComparison.OrdinalIgnoreCase) ||

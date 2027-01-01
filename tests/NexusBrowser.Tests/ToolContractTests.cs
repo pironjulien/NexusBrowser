@@ -14,7 +14,7 @@ public sealed partial class ToolContractTests
     private static readonly Lazy<Dictionary<string, JsonObject>> Listed = new(() =>
     {
         using var server = new McpServer(agent: "Codex", bridgeHttpPort: 1);
-        var response = server.HandleJsonRpcLineAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", ("Codex", "codex-toolcontract"), null).GetAwaiter().GetResult();
+        var response = server.HandleJsonRpcLineAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}""", ("Claude", "claude-toolcontract"), null).GetAwaiter().GetResult();
         return response!["result"]!["tools"]!.AsArray().Select(t => (JsonObject)t!).ToDictionary(t => (string)t["name"]!);
     });
 
@@ -604,7 +604,7 @@ public sealed partial class ToolContractTests
     [Fact]
     public void EveryCallAnswersBeforeTheAIAppsStopWaiting()
     {
-        // Claude cuts a tool call at 60.0 s ("The operation timed out."), Codex at its tool_timeout_sec (60 by default):
+        // Claude cuts a tool call at 60.0 s ("The operation timed out."), Codex only at its tool_timeout_sec (300 by default):
         // waits of 60 to 115 s announced by the descriptions were cut with no answer (27/11 to 03/12).
         Assert.True(McpServer.MaxTransportSeconds <= 55.0, $"{McpServer.MaxTransportSeconds} s");
         Assert.Equal((int)((McpServer.MaxTransportSeconds - McpServer.TransportMarginSeconds) * 1000), McpServer.MaxWaitMs);

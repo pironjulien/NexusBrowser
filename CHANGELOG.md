@@ -5,6 +5,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.52.0] - 2027-01-01
+
+### Added
+- Codex and Antigravity free your tabs at the end of their turn too, as Claude does since 2.51.8: another AI may then take the tab, and the
+  conversation's next command simply continues in it. The plugins say so to the local NexusBrowser service: Codex without starting a
+  program, Antigravity with a short one that sends neither your messages nor your folders. For Antigravity, this needs the plugin to use the
+  shared service.
+
+### Changed
+- Two conversations of the same AI no longer step on each other: a command that acts on a tab another conversation is using is refused until
+  that one's turn ends, and the answer says to open a new tab. A conversation and its sub-agents share their tabs. `browser_list_tabs` shows
+  such a tab as `other`, with `other_conversation`. Reading a tab does not reserve it. Claude Code and Codex need their plugin for this.
+- The Claude Code, Codex and Antigravity plugins of this version need the NexusBrowser engine of this version or later: install the engine first.
+  With an older one, your tabs are not freed at the end of a turn and Codex reports a failed hook.
+- `browser_export`, `browser_export_gsuite` and `browser_youtube_transcript`: a text of more than 45,000 characters is written whole to a file,
+  and the answer has its start and the path (`output_path`). Longer answers were replaced by a file of raw data in Claude Code. A `max_chars` you give
+  is still followed.
+- The Claude plugin no longer sends the answer of each browser tool back to the service, only the call's identifiers and arguments before it runs.
+
+### Fixed
+- Claude: a tab used by a sub-agent is freed when that sub-agent ends after an interruption or an error, without waiting for the next turn.
+- Claude: a long call to another MCP server left running in the background no longer keeps the tab.
+
 ## [2.51.8] - 2027-01-01
 
 ### Fixed
@@ -3351,7 +3374,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.52.0...HEAD
+[2.52.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.8...v2.52.0
 [2.51.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.7...v2.51.8
 [2.51.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...v2.51.7
 [2.51.6]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.5...v2.51.6

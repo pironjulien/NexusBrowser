@@ -71,6 +71,7 @@ public static partial class ClientRegistration
             string source = Path.Join(c.SourceRoot, "plugin");
             WriteAtomic(Path.Join(plugin, "plugin.json"), File.ReadAllText(Path.Join(source, "plugin.json")));
             WriteAtomic(Path.Join(plugin, "skills", Name, "SKILL.md"), File.ReadAllText(Path.Join(source, "skills", Name, "SKILL.md")));
+            if (daemon) CopyAntigravityHook(source, plugin);
             return "updated existing plugin (transport and enablement preserved)";
         }
         return "kept (not installed)";

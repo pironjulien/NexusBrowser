@@ -264,7 +264,7 @@ public sealed partial class NativeProcessTests : IDisposable
         using (var own = await Post("/mcp?agent=codex", list, session))
         {
             Assert.Equal(HttpStatusCode.OK, own.StatusCode);
-            Assert.Equal(49, JsonNode.Parse(await own.Content.ReadAsStringAsync(ct))!["result"]!["tools"]!.AsArray().Count);
+            Assert.Equal(49, JsonNode.Parse(await own.Content.ReadAsStringAsync(ct))!["result"]!["tools"]!.AsArray().Count(t => ((string)t!["name"]!).StartsWith("browser_", StringComparison.Ordinal)));  // Codex also gets the one of its hooks
         }
         // Idle expiry has its own test (ExpiredSessionAnswers404AndIsLogged), which waits for the
         // daemon's expiry evidence. A subsecond lease here races agent-isolation assertions on busy runners.

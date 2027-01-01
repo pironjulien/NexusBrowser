@@ -51,7 +51,7 @@ public sealed class RepositoryTests
         Assert.Equal(["/d", "/c", @"${PLUGIN_ROOT}\scripts\start.cmd", "--stdio-relay"], args.Take(4));
         Assert.Equal(StdioRelay.DefaultUrl, args[args.IndexOf("--url") + 1]);
         Assert.Equal(StdioRelay.DefaultProduct, args[args.IndexOf("--product") + 1]);
-        Assert.Equal(["logo.png", "mcp_config.json", "plugin.json", "README.md", Path.Join("scripts", "start.cmd"), Path.Join("skills", "nexus-browser", "SKILL.md")],
+        Assert.Equal(["hooks.json", "logo.png", "mcp_config.json", "plugin.json", "README.md", Path.Join("scripts", "start.cmd"), Path.Join("skills", "nexus-browser", "SKILL.md")],
             Directory.EnumerateFiles(Repo.File("plugin", "antigravity"), "*", SearchOption.AllDirectories)
                 .Select(f => Path.GetRelativePath(Repo.File("plugin", "antigravity"), f)).Order(StringComparer.OrdinalIgnoreCase));
     }

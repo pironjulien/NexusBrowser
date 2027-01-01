@@ -714,6 +714,7 @@ internal sealed class Installer(InstallLayout layout, IInstallHost host, TextWri
                 },
             },
         }.ToJsonString(Files.Indented));
+        ClientRegistration.CopyAntigravityHook(pluginSource, plugin);
         string oldSkill = Path.Join(agyRoot, "skills", "nexus-browser");
         if (Directory.Exists(oldSkill))
         {

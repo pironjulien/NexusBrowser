@@ -288,13 +288,25 @@ public sealed partial class McpServer
         if (bytes is null) data["excerpt"] = Head(text, OutputExcerptChars);
     }
 
+    /// <summary>A text too long for the answer, as the extension gave it (secrets already masked), written in the exports folder.</summary>
+    private static async Task SpillExportAsync(JsonObject data, string text, string extension, CancellationToken ct)
+    {
+        byte[] content = Encoding.UTF8.GetBytes(text);
+        data["output_path"] = await WriteExportAsync(content, new JsonObject { ["title"] = GetString(data, "title"), ["extension"] = extension }, ct);
+        data["size_bytes"] = content.Length;
+        string earlier = GetString(data, "note") is { Length: > 0 } note ? note + " " : "";
+        data["note"] = earlier + (GetBool(data, "truncated", false) ? $"Only the start is here; the first {WholeExportChars} characters are in the file output_path."
+            : "Only the start is here; the whole text is in the file output_path.");
+        data["truncated"] = true;
+    }
+
     /// <summary>
     /// Answer of a read tool reshaped after the call: console filters, json_path, then output_path. A failed answer is
     /// returned as it is.
     /// </summary>
     private static async Task<string> ShapeReadAnswerAsync(string name, JsonObject args, string answer, CancellationToken ct)
     {
-        if (name is not ("browser_logs" or "browser_network_response" or "browser_axtree" or "browser_export" or "browser_export_gsuite"))
+        if (name is not ("browser_logs" or "browser_network_response" or "browser_axtree" or "browser_export" or "browser_export_gsuite" or "browser_youtube_transcript"))
             return answer;
         if (JsonNode.Parse(answer) is not JsonObject envelope || GetString(envelope, "status") != "success") return answer;
         string? outputPath = GetString(args, "output_path");
@@ -345,8 +357,25 @@ public sealed partial class McpServer
                 }
                 case "browser_export":
                 {
-                    if (outputPath is null || envelope["data"] is not JsonObject data || GetString(data, "content") is not { } content) break;
-                    await MoveToOutputAsync(data, "content", content, outputPath, ct);
+                    if (envelope["data"] is not JsonObject data || GetString(data, "content") is not { } content) break;
+                    if (outputPath is not null) await MoveToOutputAsync(data, "content", content, outputPath, ct);
+                    else if (args["max_chars"] is null && content.Length > ExportTextLimit)
+                    {
+                        await SpillExportAsync(data, content, GetString(data, "format") switch { "html" => "html", "text" => "txt", _ => "md" }, ct);
+                        string start = Head(content, ExportTextLimit);
+                        data["content"] = start;
+                        data["chars"] = start.Length;
+                    }
+                    break;
+                }
+                case "browser_youtube_transcript":
+                {
+                    if (args["max_chars"] is not null || envelope["data"] is not JsonObject data ||
+                        GetString(data, "timed_text") is not { } timed || GetString(data, "text") is not { } plain || timed.Length + plain.Length <= ExportTextLimit) break;
+                    // The same words twice: the file has the ones with their times, and the answer the start of both.
+                    await SpillExportAsync(data, timed, "txt", ct);
+                    data["timed_text"] = Head(timed, ExportTextLimit / 2);
+                    data["text"] = Head(plain, ExportTextLimit / 2);
                     break;
                 }
                 case "browser_export_gsuite":

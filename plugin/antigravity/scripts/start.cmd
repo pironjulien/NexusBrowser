@@ -1,7 +1,7 @@
 @echo off
 rem Antigravity Marketplace launcher. Antigravity expands only ${PLUGIN_ROOT}, so this file finds the NexusBrowser
 rem engine installed on this PC and runs it with the plugin's arguments (--stdio-relay: stdio to the shared local
-rem service). The engine in use is the one current.json names, as for every other caller (scripts\runtime.ps1,
+rem service; --turn-ended: its Stop hook, hooks.json). The engine in use is the one current.json names, as for every other caller (scripts\runtime.ps1,
 rem Get-CurrentExe): the installer writes it only once a build is verified, and a rollback rewrites it. Its build
 rem folder is %LOCALAPPDATA%\NexusBrowser\versions\<first 16 characters of its fingerprint>, built here from the hex
 rem fingerprint rather than from the "exe" field, so that the path keeps any non-ASCII character of the user profile.

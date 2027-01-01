@@ -1,0 +1,11 @@
+{
+  "nexus-browser": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "call scripts\\start.cmd --turn-ended antigravity 2>nul || echo {}",
+        "timeout": 3
+      }
+    ]
+  }
+}

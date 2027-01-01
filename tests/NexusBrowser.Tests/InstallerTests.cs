@@ -745,8 +745,13 @@ public sealed class InstallerTests : IDisposable
         File.WriteAllText(Path.Join(package, "plugin", "plugin.json"), "{}");
         File.WriteAllText(Path.Join(package, "plugin", "logo.png"), "png");
         File.WriteAllText(Path.Join(package, "plugin", "skills", "nexus-browser", "SKILL.md"), "skill");
+        Directory.CreateDirectory(Path.Join(package, "plugin", "antigravity", "scripts"));
+        File.WriteAllText(Path.Join(package, "plugin", "antigravity", "hooks.json"), "{\"hook\":1}");
+        File.WriteAllText(Path.Join(package, "plugin", "antigravity", "scripts", "start.cmd"), "start");
 
         Make().Switch(package, From(package, Options()), null, sandbox: false);
+        Assert.Equal("{\"hook\":1}", File.ReadAllText(Path.Join(agy, "plugins", "nexus-browser", "hooks.json")));
+        Assert.Equal("start", File.ReadAllText(Path.Join(agy, "plugins", "nexus-browser", "scripts", "start.cmd")));
         var spec = Files.ReadObject(_layout.DaemonSpec)!;
         Assert.Equal(Current()["exe"]!.ToString(), spec["exe"]!.ToString());
         Assert.Equal(16182, spec["port"]!.GetValue<int>());

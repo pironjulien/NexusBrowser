@@ -1,6 +1,6 @@
 {
   "name": "nexus-browser",
-  "version": "2.51.8",
+  "version": "2.52.0",
   "description": "Your real Chrome (your sessions) driven in background tabs: forms, network, dialogs, cross-origin iframes, exports, downloads. Served by the local NexusBrowser daemon; requires its Chrome extension, both installed by NexusSystem (or NexusBrowser's get.ps1).",
   "author": {
     "name": "Julien Piron",
@@ -18,6 +18,55 @@
   ],
   "mcpServers": "./.codex-mcp.json",
   "skills": "./skills/",
+  "hooks": {
+    "hooks": {
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-browser",
+              "tool": "turn_ended",
+              "input": {
+                "event": "Stop"
+              },
+              "timeout": 3
+            }
+          ]
+        }
+      ],
+      "Interrupt": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-browser",
+              "tool": "turn_ended",
+              "input": {
+                "event": "Interrupt"
+              },
+              "timeout": 3
+            }
+          ]
+        }
+      ],
+      "SubagentStop": [
+        {
+          "hooks": [
+            {
+              "type": "mcp_tool",
+              "server": "nexus-browser",
+              "tool": "turn_ended",
+              "input": {
+                "event": "SubagentStop"
+              },
+              "timeout": 3
+            }
+          ]
+        }
+      ]
+    }
+  },
   "interface": {
     "displayName": "NexusBrowser",
     "shortDescription": "Your real Chrome in background tabs (extension required)",
