@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.52.1] - 2027-01-02
+
+### Fixed
+- Claude app: in Bypass permissions, opening a session you asked Claude for no longer shows the "Allow Claude to start the session" card because of this plugin. Its hook on tool starts chose its tools with a pattern,
+  which the app takes for one that may cover every tool; it now names each of them. The tools covered are the same.
+
 ## [2.52.0] - 2027-01-01
 
 ### Added
@@ -3374,7 +3380,8 @@ request (cause not found, not reproduced since); the failure now prints the log 
 
 Versions up to 2.4.0 were published as "Antigravity Browser Bridge" in the same public repository; see its git history.
 
-[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.52.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusBrowser/compare/v2.52.1...HEAD
+[2.52.1]: https://github.com/pironjulien/NexusBrowser/compare/v2.52.0...v2.52.1
 [2.52.0]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.8...v2.52.0
 [2.51.8]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.7...v2.51.8
 [2.51.7]: https://github.com/pironjulien/NexusBrowser/compare/v2.51.6...v2.51.7

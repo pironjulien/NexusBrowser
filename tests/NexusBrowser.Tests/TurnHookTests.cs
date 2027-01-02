@@ -205,7 +205,15 @@ public sealed class TurnHookTests : IDisposable
         foreach (var (name, groups) in hooks)
         {
             var group = Assert.Single(groups!.AsArray())!;
-            if (name == "PreToolUse") Assert.Matches((string)group["matcher"]!, Prefix + "browser_click");
+            if (name == "PreToolUse")
+            {
+                // Exact names only: with any other sign, the Claude app takes the hook for one that may cover every tool, and asks
+                // before each session Claude opens, even in Bypass permissions.
+                string matcher = (string)group["matcher"]!;
+                Assert.Matches("^[a-zA-Z0-9_|, -]+$", matcher);
+                var tools = JsonNode.Parse(File.ReadAllText(Repo.File("native", "tools.json")))!.AsArray().Select(t => (string)t!["name"]!);
+                Assert.Equal(tools.SelectMany(t => new[] { Prefix + t, "mcp__nexus-browser__" + t }).Order(StringComparer.Ordinal), matcher.Split('|').Order(StringComparer.Ordinal));
+            }
             var hook = Assert.Single(group["hooks"]!.AsArray())!;
             Assert.Equal("http", (string?)hook["type"]);
             Assert.Equal(((string)server["url"]!).Replace("/mcp?", "/hook?", StringComparison.Ordinal), (string?)hook["url"]);
